@@ -1,0 +1,136 @@
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 210 33% 99%;
+    --foreground: 222 30% 14%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 222 30% 14%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 30% 14%;
+
+    --primary: 209 83% 38%;
+    --primary-foreground: 210 40% 98%;
+
+    --secondary: 214 32% 95%;
+    --secondary-foreground: 222 30% 18%;
+
+    --muted: 214 28% 94%;
+    --muted-foreground: 215 17% 42%;
+
+    --accent: 205 68% 93%;
+    --accent-foreground: 210 52% 24%;
+
+    --destructive: 0 72% 47%;
+    --destructive-foreground: 210 40% 98%;
+
+    --border: 214 23% 88%;
+    --input: 214 23% 88%;
+    --ring: 209 83% 38%;
+
+    --radius: 0.625rem;
+
+    --sidebar-background: 214 28% 97%;
+    --sidebar-foreground: 222 30% 16%;
+    --sidebar-primary: 209 83% 38%;
+    --sidebar-primary-foreground: 210 40% 98%;
+    --sidebar-accent: 209 52% 94%;
+    --sidebar-accent-foreground: 210 52% 24%;
+    --sidebar-border: 214 23% 88%;
+    --sidebar-ring: 209 83% 38%;
+  }
+
+  .dark {
+    --background: 222 35% 8%;
+    --foreground: 212 24% 92%;
+
+    --card: 222 30% 11%;
+    --card-foreground: 212 24% 92%;
+
+    --popover: 222 30% 11%;
+    --popover-foreground: 212 24% 92%;
+
+    --primary: 203 82% 54%;
+    --primary-foreground: 210 40% 98%;
+
+    --secondary: 220 20% 17%;
+    --secondary-foreground: 212 24% 92%;
+
+    --muted: 220 20% 16%;
+    --muted-foreground: 214 14% 68%;
+
+    --accent: 209 40% 18%;
+    --accent-foreground: 202 78% 86%;
+
+    --destructive: 0 63% 50%;
+    --destructive-foreground: 210 40% 98%;
+
+    --border: 220 18% 22%;
+    --input: 220 18% 22%;
+    --ring: 203 82% 54%;
+
+    --sidebar-background: 221 24% 10%;
+    --sidebar-foreground: 212 24% 88%;
+    --sidebar-primary: 203 82% 54%;
+    --sidebar-primary-foreground: 210 40% 98%;
+    --sidebar-accent: 220 20% 16%;
+    --sidebar-accent-foreground: 212 24% 92%;
+    --sidebar-border: 220 18% 22%;
+    --sidebar-ring: 203 82% 54%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-family: "Public Sans", "Segoe UI", "Helvetica Neue", sans-serif;
+    font-feature-settings: "rlig" 1, "calt" 1;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+}
+
+@layer utilities {
+  .surface-card {
+    @apply rounded-xl border border-border bg-card shadow-sm;
+  }
+
+  .surface-elevated {
+    @apply rounded-xl border border-border bg-card shadow-md;
+  }
+
+  .glass-effect {
+    @apply border border-border/70 bg-background/85 backdrop-blur-md shadow-sm;
+  }
+
+  .app-shell {
+    background:
+      radial-gradient(circle at 0% 0%, hsl(var(--accent) / 0.55), transparent 45%),
+      radial-gradient(circle at 100% 0%, hsl(var(--primary) / 0.06), transparent 42%),
+      hsl(var(--background));
+  }
+
+  .scrollbar-hide {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+}
