@@ -5,6 +5,7 @@ import { ArrowLeft, Code2, Save, Play, ArrowUp, ArrowDown, ArrowRight, Plus, Tes
 import { useToast } from '@/hooks/use-toast';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { buildApiUrl } from '@/config/api';
+import { getStoredUserEmail } from '@/auth/session';
 
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -62,15 +63,7 @@ const CreatePageSectionBlock: React.FC<{
   const [extensionXPaths, setExtensionXPaths] = useState<Array<{id: number, element_name: string, xpath: string, page_name: string, created_at: string}>>([]);
   const [isLoadingExtensionXPaths, setIsLoadingExtensionXPaths] = useState(false);
   const getCurrentUserEmail = (): string => {
-    try {
-      const savedUser = localStorage.getItem('qfast_user');
-      if (!savedUser) return 'extension_user';
-      const parsedUser = JSON.parse(savedUser);
-      return (parsedUser?.email || 'extension_user').toString();
-    } catch (error) {
-      console.warn('Could not parse qfast_user from localStorage:', error);
-      return 'extension_user';
-    }
+    return getStoredUserEmail() || 'extension_user';
   };
 
   const loadPages = async () => {
@@ -260,7 +253,6 @@ const CreatePageSectionBlock: React.FC<{
 
       const response = await fetch(buildApiUrl('/api/extension-xpaths'), {
         headers: {
-          'X-User-Email': getCurrentUserEmail()
         }
       });
 
@@ -270,7 +262,7 @@ const CreatePageSectionBlock: React.FC<{
       }
 
       const data = await response.json();
-      let allXPaths = Array.isArray(data) ? data : (data.xpaths || []);
+      const allXPaths = Array.isArray(data) ? data : (data.xpaths || []);
       console.log('âœ… Unimplemented XPaths loaded from database:', allXPaths.length);
 
       if (allXPaths.length > 0) {
@@ -1403,7 +1395,7 @@ const AutomationDevelopmentDashboard: React.FC<AutomationDevelopmentDashboardPro
               1. Select Project & Module â†’ 2. Choose/Create Test Case â†’ 3. Build Test Steps with Full CRUD â†’ 4. Save to Planning
             </p>
             <div className="mb-6 p-4 bg-gradient-to-r from-green-50 to-blue-50 border border-green-200 rounded-lg">
-              <h4 className="font-semibold text-green-800 mb-2">ðŸ› ï¸ CRUD Operations Available:</h4>
+              <h4 className="font-semibold text-green-800 mb-2">CRUD Operations Available:</h4>
               <div className="grid grid-cols-2 gap-2 text-sm">
                 <div><strong>Test Cases:</strong> Create, Read, Update, Delete test cases</div>
                 <div><strong>Test Steps:</strong> Full manipulation of test steps with API integration</div>
@@ -1787,4 +1779,3 @@ const AutomationDevelopmentDashboard: React.FC<AutomationDevelopmentDashboardPro
 };
 
 export default AutomationDevelopmentDashboard;
-

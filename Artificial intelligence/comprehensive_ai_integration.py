@@ -9,18 +9,29 @@ import json
 import os
 import traceback
 from datetime import datetime
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+
+ROOT_ENV = Path(__file__).resolve().parents[1] / ".env"
+if ROOT_ENV.exists():
+    load_dotenv(ROOT_ENV, override=False)
 
 class EnhancedAIEngine:
     """
     Enhanced AI engine for comprehensive test case generation from BRD documents
     """
     
-    def __init__(self, api_key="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"):
+    def __init__(self, api_key=None):
         """
         Initialize the AI engine with Groq client
         """
-        self.client = Groq(api_key=api_key)
-        self.model = "llama-3.3-70b-versatile"
+        resolved_api_key = api_key or os.getenv("AI_GROQ_API_KEY", "")
+        if not resolved_api_key:
+            raise ValueError("AI_GROQ_API_KEY is not configured")
+        self.client = Groq(api_key=resolved_api_key)
+        self.model = os.getenv("AI_GROQ_MODEL_BRD", "llama-3.3-70b-versatile")
         self.enhanced_parameters = {
             "max_tokens": 8000,      # Increased from 4000
             "temperature": 0.1,      # More deterministic

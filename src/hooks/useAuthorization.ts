@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react';
-import { buildApiUrl } from '../config/api';
+import { useEffect, useState } from 'react';
+import { useAuth } from '@/auth/useAuth';
+import { getStoredSession } from '@/auth/session';
 
 interface AuthorizationResult {
   authorized: boolean;
@@ -8,81 +9,50 @@ interface AuthorizationResult {
 }
 
 export const useAuthorization = (functionName: string): AuthorizationResult => {
+  const { hasPermission, isAuthenticated, isLoading } = useAuth();
   const [authorized, setAuthorized] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const getErrorMessage = (err: unknown): string => {
+    return err instanceof Error ? err.message : 'Authorization check failed';
+  };
+
   useEffect(() => {
-    const checkAuthorization = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-
-        // Get current user email from localStorage
-        const savedUser = localStorage.getItem('qfast_user');
-        if (!savedUser) {
-          setAuthorized(false);
-          setLoading(false);
-          return;
-        }
-
-        const user = JSON.parse(savedUser);
-        const userEmail = user.email;
-
-        const response = await fetch(buildApiUrl(`/api/user-authorization/${functionName}`), {
-          method: 'GET',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-User-Email': userEmail,
-          },
-        });
-
-        const result = await response.json();
-
-        if (response.ok) {
-          setAuthorized(result.authorized);
-        } else {
-          setError(result.error || 'Failed to check authorization');
-          setAuthorized(false);
-        }
-      } catch (err: any) {
-        setError(err.message || 'Network error');
-        setAuthorized(false);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    if (functionName) {
-      checkAuthorization();
+    if (!functionName) {
+      setAuthorized(false);
+      setLoading(false);
+      return;
     }
-  }, [functionName]);
+
+    if (isLoading) {
+      setLoading(true);
+      return;
+    }
+
+    try {
+      setError(null);
+      setAuthorized(isAuthenticated && hasPermission(functionName));
+    } catch (err: unknown) {
+      setError(getErrorMessage(err));
+      setAuthorized(false);
+    } finally {
+      setLoading(false);
+    }
+  }, [functionName, hasPermission, isAuthenticated, isLoading]);
 
   return { authorized, loading, error };
 };
 
-// Utility function to check authorization synchronously (for cases where we need immediate check)
 export const checkAuthorization = async (functionName: string): Promise<boolean> => {
   try {
-    const savedUser = localStorage.getItem('qfast_user');
-    if (!savedUser) {
+    const session = getStoredSession();
+    if (!session?.access_token) {
       return false;
     }
 
-    const user = JSON.parse(savedUser);
-    const userEmail = user.email;
-
-    const response = await fetch(buildApiUrl(`/api/user-authorization/${functionName}`), {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-User-Email': userEmail,
-      },
-    });
-
-    const result = await response.json();
-    return response.ok && result.authorized;
-  } catch (err) {
+    return session.user.role === 'Admin' || (session.permissions ?? []).includes(functionName);
+  } catch (err: unknown) {
     console.error('Authorization check failed:', err);
     return false;
   }

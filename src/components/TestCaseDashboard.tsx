@@ -486,7 +486,6 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'X-User-Email': localStorage.getItem('qfast_user') ? JSON.parse(localStorage.getItem('qfast_user')!).email : '',
                 },
                 body: JSON.stringify({
                     brd_files: selectedBrdFiles.map(file => ({ id: file.id, name: file.file_name })),
@@ -560,9 +559,6 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
         try {
             const response = await fetch(buildApiUrl('/api/brd/files'), {
                 method: 'GET',
-                headers: {
-                    'X-User-Email': localStorage.getItem('qfast_user') ? JSON.parse(localStorage.getItem('qfast_user')!).email : '',
-                },
             });
 
             if (response.ok) {
@@ -578,9 +574,6 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
         try {
             const response = await fetch(buildApiUrl(`/api/brd/download/${fileId}`), {
                 method: 'GET',
-                headers: {
-                    'X-User-Email': localStorage.getItem('qfast_user') ? JSON.parse(localStorage.getItem('qfast_user')!).email : '',
-                },
             });
 
             if (response.ok) {

@@ -208,15 +208,10 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
                 description: "Starting test re-execution...",
             });
 
-            // Get current user email from localStorage
-            const savedUser = localStorage.getItem('qfast_user');
-            const userEmail = savedUser ? JSON.parse(savedUser).email : null;
-
             const response = await fetch(buildApiUrl(`/api/execute/${selectedTestCase.name}`), {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    ...(userEmail && { 'X-User-Email': userEmail }),
                 },
                 body: JSON.stringify({
                     suite_type: selectedTestCase.test_mode || 'regression'  // Use test_mode from the test case or default to regression

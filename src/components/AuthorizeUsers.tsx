@@ -69,7 +69,6 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-Email': currentUser.email,
         },
       });
       const result = await response.json();
@@ -107,7 +106,6 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-Email': currentUser.email,
         },
         body: JSON.stringify({ user_id: selectedUserForApproval.id, role: selectedRole }),
       });
@@ -132,7 +130,6 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
          method: 'PUT',
          headers: {
            'Content-Type': 'application/json',
-           'X-User-Email': currentUser.email,
          },
          body: JSON.stringify({ user_id: userId }),
        });
@@ -162,7 +159,6 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-Email': currentUser.email,
         },
         body: JSON.stringify(newUser),
       });
@@ -205,7 +201,6 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-Email': currentUser.email,
         },
         body: JSON.stringify(editUser),
       });
@@ -236,7 +231,6 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-Email': currentUser.email,
         },
       });
       const result = await response.json();

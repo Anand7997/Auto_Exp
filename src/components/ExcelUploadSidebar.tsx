@@ -45,12 +45,7 @@ const ExcelUploadSidebar: React.FC<ExcelUploadSidebarProps> = ({
   const loadUploadedFiles = async () => {
     try {
       setIsLoadingFiles(true);
-      const userEmail = localStorage.getItem('userEmail') || 'anonymous';
-      const response = await fetch(buildApiUrl('/api/excel-files'), {
-        headers: {
-          'X-User-Email': userEmail
-        }
-      });
+      const response = await fetch(buildApiUrl('/api/excel-files'));
 
       if (!response.ok) {
         throw new Error('Failed to load files');
@@ -102,16 +97,12 @@ const ExcelUploadSidebar: React.FC<ExcelUploadSidebarProps> = ({
 
     try {
       setIsUploading(true);
-      const userEmail = localStorage.getItem('userEmail') || 'anonymous';
 
       const formData = new FormData();
       formData.append('file', file);
 
       const response = await fetch(buildApiUrl('/api/excel-files/upload'), {
         method: 'POST',
-        headers: {
-          'X-User-Email': userEmail
-        },
         body: formData
       });
 
@@ -158,12 +149,7 @@ const ExcelUploadSidebar: React.FC<ExcelUploadSidebarProps> = ({
     try {
       setIsMapping(true);
 
-      const userEmail = localStorage.getItem('userEmail') || 'anonymous';
-      const response = await fetch(buildApiUrl(`/api/excel-files/${selectedFileId}/parse`), {
-        headers: {
-          'X-User-Email': userEmail
-        }
-      });
+      const response = await fetch(buildApiUrl(`/api/excel-files/${selectedFileId}/parse`));
 
       if (!response.ok) {
         const errorData = await response.json();
@@ -185,8 +171,7 @@ const ExcelUploadSidebar: React.FC<ExcelUploadSidebarProps> = ({
       const updateResponse = await fetch(buildApiUrl(`/api/testcases/${encodeURIComponent(testCaseName)}/mapped-excel`), {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          'X-User-Email': userEmail
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({
           excelFileId: excelFileId,
@@ -236,12 +221,8 @@ const ExcelUploadSidebar: React.FC<ExcelUploadSidebarProps> = ({
     }
 
     try {
-      const userEmail = localStorage.getItem('userEmail') || 'anonymous';
       const response = await fetch(buildApiUrl(`/api/excel-files/${fileId}`), {
-        method: 'DELETE',
-        headers: {
-          'X-User-Email': userEmail
-        }
+        method: 'DELETE'
       });
 
       if (!response.ok) {

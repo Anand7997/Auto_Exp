@@ -12,13 +12,7 @@
     "backend": "cd new_backend && python app.py",
     "start": "concurrently \"npm run backend\" \"npm run dev\"",
     "install-backend": "cd new_backend && pip install -r requirements.txt",
-    "setup": "npm install && npm run install-backend",
-    "env:local": "node switch-env.js local",
-    "env:team": "node switch-env.js team",
-    "env:server": "node switch-env.js server",
-    "start:local": "npm run env:local && npm run start",
-    "start:team": "npm run env:team && npm run start",
-    "start:server": "npm run env:server && npm run start"
+    "setup": "npm install && npm run install-backend"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.9.0",

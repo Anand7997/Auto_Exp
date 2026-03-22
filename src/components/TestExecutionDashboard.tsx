@@ -10,6 +10,7 @@ import { ArrowLeft, Play, CheckCircle, XCircle, Clock, Target, Settings, Shield,
 import { useToast } from '@/hooks/use-toast';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { buildApiUrl } from '@/config/api';
+import { getStoredUser, getStoredUserEmail } from '@/auth/session';
 import { testSuiteService as TestSuiteService } from '@/services/testSuiteService';
  
 // Removed SuiteType as we're only using created test suites now
@@ -88,25 +89,17 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
   const [isKillingVNC, setIsKillingVNC] = useState(false);
   const [currentUserEmail, setCurrentUserEmail] = useState<string | null>(null);
 
-  // Check authorization for test-lab function
-  const { authorized, loading: authLoading, error: authError } = useAuthorization('test-lab');
+  // Check authorization for test_lab function
+  const { authorized, loading: authLoading, error: authError } = useAuthorization('test_lab');
 
   const { toast } = useToast();
   
   // Initialize current user email
   useEffect(() => {
-    const savedUser = localStorage.getItem('qfast_user');
-    if (savedUser) {
-      try {
-        const user = JSON.parse(savedUser);
-        setCurrentUserEmail(user.email);
-        // Check VNC status on component mount
-        if (user.email) {
-          checkVNCStatus(user.email);
-        }
-      } catch (e) {
-        console.error('Error parsing user from localStorage:', e);
-      }
+    const email = getStoredUserEmail();
+    if (email) {
+      setCurrentUserEmail(email);
+      checkVNCStatus(email);
     }
   }, []);
  
@@ -570,10 +563,9 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
 
     const worker = async () => {
       while (true) {
-        let i: number;
         // fetch next index atomically
         if (idx >= testCases.length) return;
-        i = idx;
+        const i = idx;
         idx += 1;
 
         const tc = testCases[i];
@@ -690,10 +682,6 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
     try {
       console.log(`🚀 Executing test case ${testIndex + 1}/${totalTests}: ${testCase.name}`);
 
-      // Get current user email from localStorage
-      const savedUser = localStorage.getItem('qfast_user');
-      const userEmail = savedUser ? JSON.parse(savedUser).email : null;
-
       // Call the backend API to execute the test case
       const sourceSuite = selectedSuites.find(s => s.id === testCase.sourceSuite);
       const suiteTypeToUse = sourceSuite?.name || testCase.sourceSuiteName || 'general';
@@ -708,7 +696,6 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            ...(userEmail && { 'X-User-Email': userEmail }),
           },
           signal: controller.signal,
           body: JSON.stringify({
@@ -1029,9 +1016,6 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
     const pollIntervalMs = 5000;
     const maxAttempts = 180; // 15 minutes
 
-    const savedUser = localStorage.getItem('qfast_user');
-    const userEmail = savedUser ? JSON.parse(savedUser).email : null;
-
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         const statusResponse = await fetch(
@@ -1040,7 +1024,6 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
             method: 'GET',
             headers: {
               'Content-Type': 'application/json',
-              ...(userEmail && { 'X-User-Email': userEmail }),
             }
           }
         );
@@ -1316,16 +1299,11 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
         totalIterations: totalIterations
       });
 
-      // Get current user email from localStorage
-      const savedUser = localStorage.getItem('qfast_user');
-      const userEmail = savedUser ? JSON.parse(savedUser).email : null;
-
       // Start server execution with live streaming
       const response = await fetch(buildApiUrl('/api/execute/server'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(userEmail && { 'X-User-Email': userEmail }),
         },
         body: JSON.stringify({
           test_cases: expandedTestCases,
@@ -1625,8 +1603,9 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
       executionResults.push(...executionResult.results);
       successCount = executionResult.successCount;
       failureCount = executionResult.failureCount;
-      // Legacy code - keeping for compatibility but will be skipped
-      if (false) {
+      // Legacy code path retained for reference but disabled by default.
+      const runLegacyExecutionPath = false;
+      if (runLegacyExecutionPath) {
         for (let i = 0; i < selectedTestCases.length; i++) {
         const testCaseId = selectedTestCases[i];
         const testCase = createdSuiteTestCases.find(tc => tc.id.toString() === testCaseId);
@@ -1652,10 +1631,6 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
           const suiteTypeToUse = sourceSuite?.name || testCase.sourceSuiteName || 'general';
           const suitesToSend = [suiteTypeToUse];
 
-          // Get current user email from localStorage
-          const savedUser = localStorage.getItem('qfast_user');
-          const userEmail = savedUser ? JSON.parse(savedUser).email : null;
-
           // Create an AbortController for timeout handling
           const controller = new AbortController();
           const timeoutId = setTimeout(() => controller.abort(), 300000); // 5 minute timeout
@@ -1665,7 +1640,6 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
-                ...(userEmail && { 'X-User-Email': userEmail }),
               },
               signal: controller.signal,
               body: JSON.stringify({

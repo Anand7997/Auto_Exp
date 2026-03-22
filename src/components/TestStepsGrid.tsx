@@ -508,18 +508,12 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
     }
 
     const caseNameToUse = testCaseName || 'Unknown Test Case';
-    const userEmail = localStorage.getItem('userEmail') || 'anonymous';
     setMappedExcelSheet(sheetName);
     setIsUpdatingMappedSheet(true);
 
     try {
       const parseResponse = await fetch(
-        buildApiUrl(`/api/excel-files/${mappedExcelFileId}/parse?sheet_name=${encodeURIComponent(sheetName)}`),
-        {
-          headers: {
-            'X-User-Email': userEmail
-          }
-        }
+        buildApiUrl(`/api/excel-files/${mappedExcelFileId}/parse?sheet_name=${encodeURIComponent(sheetName)}`)
       );
 
       if (!parseResponse.ok) {
@@ -533,8 +527,7 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
       const updateResponse = await fetch(buildApiUrl(`/api/testcases/${encodeURIComponent(caseNameToUse)}/mapped-excel`), {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          'X-User-Email': userEmail
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({
           excelFileId: mappedExcelFileId,
@@ -588,8 +581,7 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
       const res = await fetch(buildApiUrl(`/api/testcases/${encodeURIComponent(caseNameToUse)}/mapped-excel`), {
         method: 'DELETE',
         headers: {
-          'Content-Type': 'application/json',
-          'X-User-Email': localStorage.getItem('userEmail') || 'anonymous'
+          'Content-Type': 'application/json'
         }
       });
 

@@ -25,7 +25,7 @@
   initialize();
 
   function initialize() {
-    console.log('QFast Extension: Content script initialized on', window.location.href);
+    console.log('QA-talyst Extension: Content script initialized on', window.location.href);
     setupMessageListener();
   }
 
@@ -35,7 +35,7 @@
         chrome.runtime.onMessage.addListener(handleMessage);
       }
     } catch (error) {
-      console.log('QFast Extension: Error setting up message listener:', error);
+      console.log('QA-talyst Extension: Error setting up message listener:', error);
     }
   }
 
@@ -108,7 +108,7 @@
     document.addEventListener('change', handleElementChange, true);
     document.addEventListener('input', handleElementInput, true);
 
-    console.log('QFast Extension: Capture mode enabled');
+    console.log('QA-talyst Extension: Capture mode enabled');
   }
 
   function disableCaptureMode() {
@@ -124,7 +124,7 @@
 
     resetTransientCaptureStyles();
 
-    console.log('QFast Extension: Capture mode disabled');
+    console.log('QA-talyst Extension: Capture mode disabled');
   }
 
   function resetTransientCaptureStyles() {
@@ -175,7 +175,7 @@
       action: 'ELEMENT_CAPTURED',
       xpathData: selectorData
     }).catch(err => {
-      console.log('QFast Extension: Error sending capture to background:', err);
+      console.log('QA-talyst Extension: Error sending capture to background:', err);
     });
   }
 

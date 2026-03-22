@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { ArrowLeft, FolderPlus, Lightbulb, Target, AlertTriangle, RefreshCw } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { useAuthorization } from '@/hooks/useAuthorization';
+import { buildApiUrl } from '@/config/api';
 
 // Import existing components
 import ProjectDashboard from './ProjectDashboard';
@@ -45,13 +46,13 @@ const AutomationPlanningDashboard: React.FC<AutomationPlanningDashboardProps> = 
   const fetchProjectAndModule = async (projectId: number, moduleId: number) => {
     try {
       // Fetch project data
-      const projectResponse = await fetch(`http://localhost:5000/api/projects/${projectId}`);
+      const projectResponse = await fetch(buildApiUrl(`/api/projects/${projectId}`));
       if (projectResponse.ok) {
         const project = await projectResponse.json();
         setSelectedProject(project);
         
         // Fetch module data
-        const moduleResponse = await fetch(`http://localhost:5000/api/modules/${moduleId}`);
+        const moduleResponse = await fetch(buildApiUrl(`/api/modules/${moduleId}`));
         if (moduleResponse.ok) {
           const module = await moduleResponse.json();
           setSelectedModule(module);

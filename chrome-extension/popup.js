@@ -10,6 +10,7 @@ let currentMode = 'capture';
 document.addEventListener('DOMContentLoaded', function() {
     console.log('Smart XPath Capture popup loaded');
     setupEventListeners();
+    void loadApiBaseUrl();
     updateAPIStatus();
     updateModeUI();
 });
@@ -45,6 +46,13 @@ function setupEventListeners() {
     if (testBtn) {
         testBtn.addEventListener('click', handleTestXPath);
         console.log('Test XPath button listener added');
+    }
+
+    const saveApiBaseUrlBtn = document.getElementById('saveApiBaseUrlBtn');
+    if (saveApiBaseUrlBtn) {
+        saveApiBaseUrlBtn.addEventListener('click', () => {
+            void saveApiBaseUrl();
+        });
     }
 }
 
@@ -202,9 +210,9 @@ async function updateAPIStatus() {
     const apiStatusEl = document.getElementById('apiStatus');
     if (!apiStatusEl) return;
     
-    // Try server first, then localhost fallback
+    const healthUrl = await getApiUrl('/api/health');
     const healthUrls = [
-        'http://10.30.3.85:5000/api/health'
+        healthUrl
     ];
     
     let response;
@@ -233,5 +241,27 @@ async function updateAPIStatus() {
         console.log('API not available: All endpoints failed');
         apiStatusEl.textContent = 'Not Connected';
         apiStatusEl.className = 'status status-disconnected';
+    }
+}
+
+async function loadApiBaseUrl() {
+    const input = document.getElementById('apiBaseUrlInput');
+    if (!input) return;
+
+    input.value = await getConfiguredApiBaseUrl();
+}
+
+async function saveApiBaseUrl() {
+    const input = document.getElementById('apiBaseUrlInput');
+    if (!input) return;
+
+    try {
+        const savedUrl = await setConfiguredApiBaseUrl(input.value);
+        input.value = savedUrl;
+        updateStatus(`Backend URL saved: ${savedUrl}`, 'inactive');
+        await updateAPIStatus();
+    } catch (error) {
+        console.error('Failed to save API base URL:', error);
+        updateStatus('Failed to save backend URL', 'error');
     }
 }

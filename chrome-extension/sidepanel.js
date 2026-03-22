@@ -130,7 +130,7 @@
           showNotification('Run scrape first', 'error');
           return;
         }
-        downloadFile(`qfast-scrape-${todayStamp()}.json`, JSON.stringify(lastScrapePayload, null, 2), 'application/json');
+        downloadFile(`qa-talyst-scrape-${todayStamp()}.json`, JSON.stringify(lastScrapePayload, null, 2), 'application/json');
       });
     }
 
@@ -142,7 +142,7 @@
           return;
         }
         const csv = buildCsvFromScrape(lastScrapePayload);
-        downloadFile(`qfast-scrape-${todayStamp()}.csv`, csv, 'text/csv');
+        downloadFile(`qa-talyst-scrape-${todayStamp()}.csv`, csv, 'text/csv');
       });
     }
 
@@ -167,9 +167,17 @@
         target: { tabId: activeTab.id },
         func: () => {
           try {
-            const raw = window.localStorage.getItem('qfast_user');
-            if (!raw) return 'extension_user';
-            const parsed = JSON.parse(raw);
+            const sessionRaw = window.localStorage.getItem('qfast_session');
+            if (sessionRaw) {
+              const session = JSON.parse(sessionRaw);
+              if (session?.user?.email) {
+                return session.user.email;
+              }
+            }
+
+            const legacyRaw = window.localStorage.getItem('qfast_user');
+            if (!legacyRaw) return 'extension_user';
+            const parsed = JSON.parse(legacyRaw);
             return parsed?.email || 'extension_user';
           } catch (e) {
             return 'extension_user';
@@ -180,7 +188,7 @@
       const value = result && result[0] ? result[0].result : 'extension_user';
       return (value || 'extension_user').toString();
     } catch (error) {
-      console.warn('Failed to read qfast_user from active tab localStorage:', error);
+      console.warn('Failed to read auth session from active tab localStorage:', error);
       return 'extension_user';
     }
   }

@@ -13,10 +13,14 @@ from datetime import datetime
 from typing import List, Dict, Any, Optional
 import logging
 
+from common.db import get_db_connection as shared_get_db_connection
+from config import get_settings
+
 class ExecutionLogAnalyzer:
     def __init__(self, allure_results_dir: str = "allure-results-new", log_storage_dir: str = "execution_logs"):
         backend_dir = os.path.dirname(os.path.abspath(__file__))
         project_root = os.path.dirname(backend_dir)
+        self.settings = get_settings()
 
         if os.path.isabs(allure_results_dir):
             self.allure_results_dir = allure_results_dir
@@ -41,16 +45,19 @@ class ExecutionLogAnalyzer:
     def get_db_connection(self):
         """Get database connection"""
         try:
-            conn = pyodbc.connect(
-                r'DRIVER={ODBC Driver 17 for SQL Server};'
-                'SERVER=LPT2084-B1;'
-                'DATABASE=Ixigo_TestAutomation;'
-                'Trusted_Connection=yes;'
-            )
-            return conn
+            return shared_get_db_connection()
         except Exception as e:
             self.logger.error(f"Database connection error: {e}")
             return None
+
+    def _public_backend_url(self) -> str:
+        return self.settings.backend_public_url.rstrip("/")
+
+    def _frontend_url(self) -> str:
+        return self.settings.frontend_url.rstrip("/")
+
+    def _vnc_url(self, port: str | int) -> str:
+        return f"http://{self.settings.vnc_server_host}:{port}/vnc.html?autoconnect=true&resize=remote&path=websockify"
     
     def get_recent_executions(self, limit: int = 10) -> List[Dict]:
         """Get recent executions from selenium_results table"""
@@ -227,14 +234,14 @@ class ExecutionLogAnalyzer:
         raw_logs = []
         
         # Add server startup logs (based on your reference logs)
-        raw_logs.append("➜  Network: http://10.30.3.85:8081/")
+        raw_logs.append(f"Network: {self._frontend_url()}/")
         raw_logs.append("[0] Werkzeug appears to be used in a production deployment. Consider switching to a production web server instead.")
         raw_logs.append("[0] [WARNING] Could not import from main app, using local implementations")
         raw_logs.append("[0] [VNC_MGR] Initialized")
         raw_logs.append("[0] [SUCCESS] selenium_results table created/verified")
         raw_logs.append("[0] [START] Starting Flask API Server with Selenium & Playwright Integration")
-        raw_logs.append("[0] [DATABASE] Database: Ixigo_TestAutomation on LPT2084-B1")
-        raw_logs.append("[0] [SERVER] Server: http://localhost:5000")
+        raw_logs.append(f"[0] [DATABASE] Database: {self.settings.database.name} on {self.settings.database.host}")
+        raw_logs.append(f"[0] [SERVER] Server: {self._public_backend_url()}")
         raw_logs.append("[0] [INFO] API Endpoints:")
         raw_logs.append("[0]    - Health Check: /api/health")
         raw_logs.append("[0]    - Projects: /api/projects")
@@ -282,7 +289,7 @@ class ExecutionLogAnalyzer:
         raw_logs.append("WARNING: This is a development server. Do not use it in a production deployment. Use a production WSGI server instead.")
         raw_logs.append("  * Running on all addresses (0.0.0.0)")
         raw_logs.append("  * Running on http://127.0.0.1:5000")
-        raw_logs.append("  * Running on http://10.30.3.85:5000")
+        raw_logs.append(f"  * Running on {self._public_backend_url()}")
         raw_logs.append("Press CTRL+C to quit")
         
         # Add execution-specific logs
@@ -312,9 +319,9 @@ class ExecutionLogAnalyzer:
         raw_logs.append("[0] [VNC_MGR] x11vnc listening on 5905")
         raw_logs.append("[0] [VNC_MGR] Starting noVNC proxy: /usr/bin/websockify --web /usr/share/novnc 0.0.0.0:6080 127.0.0.1:5905")
         raw_logs.append("[0] [VNC_MGR] noVNC proxy listening on 6080")
-        raw_logs.append(f"[0] [VNC_MGR] Started session {session_id}_vncsession: http://10.30.3.85:6080/vnc.html?autoconnect=true&resize=remote&path=websockify")
+        raw_logs.append(f"[0] [VNC_MGR] Started session {session_id}_vncsession: {self._vnc_url(6080)}")
         raw_logs.append(f"[0] [VNC_SESSION] VNC session started successfully: {session_id}_vncsession")
-        raw_logs.append(f"[0] [VNC_SESSION] noVNC URL: http://10.30.3.85:6080/vnc.html?autoconnect=true&resize=remote&path=websockify")
+        raw_logs.append(f"[0] [VNC_SESSION] noVNC URL: {self._vnc_url(6080)}")
         
         # Add browser automation logs
         raw_logs.append("[0] [EXECUTE] Executing 1 test cases on server")
@@ -322,7 +329,7 @@ class ExecutionLogAnalyzer:
         raw_logs.append("[0] [INIT] Selenium Test Executor initialized with isolation mode: ENABLED")
         raw_logs.append("[0] [INIT] Remote viewing mode: DISABLED")
         raw_logs.append("[0] [INIT] Server execution mode: ENABLED")
-        raw_logs.append("[0] [INIT] Grid URL: http://10.30.3.85:4444/wd/hub")
+        raw_logs.append(f"[0] [INIT] Grid URL: {self.settings.selenium_grid_url}")
         raw_logs.append("[0] [INIT] Headless mode: DISABLED")
         raw_logs.append("[0] [INIT] Window management enabled with 10s timeout")
         raw_logs.append("[0] [INIT] Grid capabilities configured for remote execution")
@@ -539,9 +546,9 @@ class ExecutionLogAnalyzer:
         logs.append("   - Xvfb Display: :15")
         logs.append("   - x11vnc Port: 5905")
         logs.append("   - noVNC Port: 6080")
-        logs.append("   - noVNC URL: http://10.30.3.85:6080/vnc.html?autoconnect=true&resize=remote&path=websockify")
+        logs.append(f"   - noVNC URL: {self._vnc_url(6080)}")
         logs.append("   - Websockify: Running on 0.0.0.0:6080")
-        logs.append("   - Server Grid: http://10.30.3.85:4444/wd/hub")
+        logs.append(f"   - Server Grid: {self.settings.selenium_grid_url}")
         logs.append("=" * 80)
         
         # Generate step-by-step execution logs
@@ -654,7 +661,7 @@ class ExecutionLogAnalyzer:
         logs.append("   - Xvfb Display: :15")
         logs.append("   - x11vnc Port: 5905")
         logs.append("   - noVNC Port: 6080")
-        logs.append("   - noVNC URL: http://10.30.3.85:6080/vnc.html")
+        logs.append(f"   - noVNC URL: {self._vnc_url(6080)}")
         logs.append("   - Websockify: Running on 0.0.0.0:6080")
         
         logs.append(f"{start_time.replace(second=start_time.second + 5).strftime('%I:%M:%S %p')}")
@@ -769,7 +776,7 @@ class ExecutionLogAnalyzer:
         # Extract VNC URL
         url_match = re.search(r'http://[^/]+:(\d+)/vnc\.html', raw_logs)
         if url_match:
-            vnc_info['vnc_url'] = f"http://10.30.3.85:{url_match.group(1)}/vnc.html?autoconnect=true&resize=remote&path=websockify"
+            vnc_info['vnc_url'] = self._vnc_url(url_match.group(1))
         
         return vnc_info
     
@@ -817,3 +824,4 @@ class ExecutionLogAnalyzer:
 
 # Global analyzer instance
 analyzer = ExecutionLogAnalyzer()
+

@@ -19,6 +19,7 @@ import {
 import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '../config/api';
+import { getStoredUser } from '@/auth/session';
 
 interface Function {
   id: string;
@@ -68,16 +69,11 @@ export function UserManagement({ selectedFunction, onBack }: UserManagementProps
 
   const { toast } = useToast();
 
-  // Get current user from localStorage
+  // Get current user from session
   useEffect(() => {
-    const savedUser = localStorage.getItem('qfast_user');
-    if (savedUser) {
-      try {
-        const parsedUser = JSON.parse(savedUser);
-        setCurrentUser(parsedUser);
-      } catch (error) {
-        console.error('Error parsing saved user:', error);
-      }
+    const parsedUser = getStoredUser();
+    if (parsedUser) {
+      setCurrentUser(parsedUser);
     }
   }, []);
 
@@ -105,7 +101,6 @@ export function UserManagement({ selectedFunction, onBack }: UserManagementProps
       method: 'GET',
       headers: {
         'Content-Type': 'application/json',
-        'X-User-Email': currentUser?.email || '',
       },
     });
     const result = await response.json();
@@ -275,7 +270,6 @@ export function UserManagement({ selectedFunction, onBack }: UserManagementProps
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'X-User-Email': currentUser?.email || '',
           },
           body: JSON.stringify({
             function_name: selectedFunction.id,
@@ -295,7 +289,6 @@ export function UserManagement({ selectedFunction, onBack }: UserManagementProps
           method: 'DELETE',
           headers: {
             'Content-Type': 'application/json',
-            'X-User-Email': currentUser?.email || '',
           },
         });
 

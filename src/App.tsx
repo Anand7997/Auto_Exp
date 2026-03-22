@@ -1,5 +1,4 @@
-
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -10,64 +9,32 @@ import Login from "./components/Login";
 import Signup from "./components/Signup";
 import Dashboard from "./components/Dashboard";
 import PendingUser from "./components/PendingUser";
-import EnvDebug from "./components/EnvDebug";
-
-interface User {
-  id: number;
-  username: string;
-  email: string;
-  status?: string;
-  role?: string;
-  last_login: string;
-}
+import { AuthSession } from "./auth/session";
+import { useAuth } from "./auth/useAuth";
 
 const App = () => {
-  const [user, setUser] = useState<User | null>(null);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
+  const { user, isAuthenticated, isLoading, completeLogin, logout } = useAuth();
 
-  useEffect(() => {
-    // Check if user is already logged in (from localStorage)
-    const savedUser = localStorage.getItem('qfast_user');
-    if (savedUser) {
-      try {
-        const parsedUser = JSON.parse(savedUser);
-        setUser(parsedUser);
-        setIsAuthenticated(true);
-      } catch (error) {
-        console.error('Error parsing saved user:', error);
-        localStorage.removeItem('qfast_user');
-      }
-    }
-    setIsLoading(false);
-  }, []);
-
-  const handleLoginSuccess = (userData: User) => {
-    setUser(userData);
-    setIsAuthenticated(true);
-    localStorage.setItem('qfast_user', JSON.stringify(userData));
+  const handleLoginSuccess = (session: AuthSession) => {
+    completeLogin(session);
   };
 
   const handleSignupSuccess = () => {
-    // After successful signup, user will be redirected to login
-    // The Login component will handle the flow
-  };
-
-  const handleLogout = () => {
-    setUser(null);
-    setIsAuthenticated(false);
-    localStorage.removeItem('qfast_user');
+    // Signup already redirects back into the login flow.
   };
 
   const handleEnterApp = () => {
-    // Navigate to the main application
     window.location.href = '/app';
   };
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-blue-500"></div>
+      <div className="min-h-screen mesh-gradient flex items-center justify-center">
+        <div className="relative">
+          <div className="absolute inset-0 bg-purple-600/20 rounded-full blur-xl animate-pulse-glow" />
+          <div className="relative animate-spin-slow rounded-full h-20 w-20 border-2 border-transparent border-t-purple-500 border-r-cyan-500"></div>
+          <div className="absolute inset-3 animate-spin-slow rounded-full border-2 border-transparent border-b-pink-500 border-l-violet-500" style={{ animationDirection: 'reverse', animationDuration: '5s' }}></div>
+        </div>
       </div>
     );
   }
@@ -78,7 +45,6 @@ const App = () => {
         <Toaster />
         <Sonner />
         <Routes>
-          {/* Authentication Routes */}
           <Route
             path="/login"
             element={
@@ -105,21 +71,25 @@ const App = () => {
               )
             }
           />
-
-          {/* Protected Routes */}
           <Route
             path="/dashboard"
             element={
-              isAuthenticated ? (
-                user!.status === 'Pending' ? (
+              isAuthenticated && user ? (
+                user.status === 'Pending' ? (
                   <PendingUser
-                    user={user!}
-                    onLogout={handleLogout}
+                    user={user}
+                    onLogout={() => { void logout(); }}
                   />
                 ) : (
                   <Dashboard
-                    user={user!}
-                    onLogout={handleLogout}
+                    user={{
+                      id: user.id,
+                      username: user.username,
+                      email: user.email,
+                      role: user.role ?? undefined,
+                      last_login: user.last_login ?? '',
+                    }}
+                    onLogout={() => { void logout(); }}
                     onEnterApp={handleEnterApp}
                   />
                 )
@@ -128,20 +98,10 @@ const App = () => {
               )
             }
           />
-
-          {/* Main Application Route */}
           <Route
             path="/app"
-            element={
-              isAuthenticated ? (
-                <Index />
-              ) : (
-                <Navigate to="/login" replace />
-              )
-            }
+            element={isAuthenticated ? <Index /> : <Navigate to="/login" replace />}
           />
-
-          {/* Default Route */}
           <Route
             path="/"
             element={
@@ -152,7 +112,6 @@ const App = () => {
               )
             }
           />
-
           <Route path="*" element={<NotFound />} />
         </Routes>
       </TooltipProvider>

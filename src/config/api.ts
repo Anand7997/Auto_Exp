@@ -1,24 +1,27 @@
-// API Configuration with debugging
-console.log('🔍 Environment variables:', {
-  VITE_API_BASE_URL: import.meta.env.VITE_API_BASE_URL,
-  VITE_ENV: import.meta.env.VITE_ENV,
-  NODE_ENV: import.meta.env.NODE_ENV,
-  MODE: import.meta.env.MODE
-});
+const normalizeBaseUrl = (value: string | undefined): string => {
+  if (!value) {
+    return '';
+  }
 
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://10.30.3.85:5000'; // Default fallback
-
-console.log('🎯 Final API_BASE_URL:', API_BASE_URL);
-
-// Helper function to build API URLs
-export const buildApiUrl = (endpoint: string): string => {
-  const fullUrl = `${API_BASE_URL}${endpoint}`;
-  console.log('🔗 Building API URL:', endpoint, '->', fullUrl);
-  return fullUrl;
+  return value.trim().replace(/\/+$/, '');
 };
 
-// Export for easy access
+export const API_BASE_URL = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL);
+
+export const buildApiUrl = (endpoint: string): string => {
+  if (/^https?:\/\//i.test(endpoint)) {
+    return endpoint;
+  }
+
+  if (!API_BASE_URL) {
+    return endpoint;
+  }
+
+  const normalizedEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  return `${API_BASE_URL}${normalizedEndpoint}`;
+};
+
 export default {
   BASE_URL: API_BASE_URL,
-  buildUrl: buildApiUrl
+  buildUrl: buildApiUrl,
 };

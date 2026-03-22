@@ -3,12 +3,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import {
   AlertTriangle,
-  UserCheck,
-  Settings,
   FileText,
-  Upload,
-  CheckCircle,
-  XCircle,
   Download,
   File,
   Calendar,
@@ -18,8 +13,11 @@ import {
   Trash2
 } from 'lucide-react';
 import { useAuthorization } from '@/hooks/useAuthorization';
+import { useAuth } from '@/auth/useAuth';
+import { getStoredUser } from '@/auth/session';
 import AuthorizeUsers from './AuthorizeUsers';
 import AuthorizeFunctions from './AuthorizeFunctions';
+import OwnershipAssignmentPanel from './OwnershipAssignmentPanel';
 import { API_BASE_URL } from '@/config/api';
 
 interface User {
@@ -56,11 +54,28 @@ interface LogEntry {
 interface RequirementsAnalysisDashboardProps {
   onBack?: () => void;
   onNext?: () => void;
+  initialPage?: RequirementsAnalysisDashboardPage;
   onFunctionSelect?: (func: any) => void;
 }
 
-const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps> = ({ onBack, onNext, onFunctionSelect }) => {
-  const [currentPage, setCurrentPage] = useState<'blocks' | 'authorize-users' | 'authorize-functions' | 'brd-upload' | 'brd-upload-document' | 'brd-upload-pdf' | 'brd-upload-excel' | 'test-analysis' | 'execution-list' | 'execution-log-analysis'>('blocks');
+export type RequirementsAnalysisDashboardPage =
+  | 'blocks'
+  | 'authorize-users'
+  | 'authorize-functions'
+  | 'assigning-tests'
+  | 'brd-upload'
+  | 'brd-upload-document'
+  | 'brd-upload-pdf'
+  | 'brd-upload-excel'
+  | 'test-analysis'
+  | 'execution-list'
+  | 'execution-log-analysis';
+
+const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps> = ({
+  initialPage = 'blocks',
+  onFunctionSelect,
+}) => {
+  const [currentPage, setCurrentPage] = useState<RequirementsAnalysisDashboardPage>(initialPage);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [uploadStatus, setUploadStatus] = useState<{[key: string]: 'idle' | 'uploading' | 'success' | 'error'}>({
     document: 'idle',
@@ -92,28 +107,24 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
 
   // Check authorization for requirements function
   const { authorized, loading: authLoading, error: authError } = useAuthorization('requirements');
+  const { user: authUser, hasPermission } = useAuth();
+  const canManageOwnership = authUser?.role === 'Admin' || hasPermission('admin_permissions');
 
-  // Load current user from localStorage
   useEffect(() => {
-    const savedUser = localStorage.getItem('qfast_user');
-    if (savedUser) {
-      try {
-        const parsedUser = JSON.parse(savedUser);
-        setCurrentUser(parsedUser);
-      } catch (error) {
-        console.error('Error parsing saved user:', error);
-      }
+    setCurrentPage(initialPage);
+  }, [initialPage]);
+
+  useEffect(() => {
+    const parsedUser = getStoredUser();
+    if (parsedUser) {
+      setCurrentUser(parsedUser);
     }
   }, []);
 
-  // Load uploaded files when component mounts or current user changes
+  // Load uploaded files when component mounts
   useEffect(() => {
-    if (currentUser?.email) {
-      loadUploadedFiles('document');
-      loadUploadedFiles('pdf');
-      loadUploadedFiles('excel');
-    }
-  }, [currentUser]);
+    loadUploadedFiles();
+  }, []);
 
   // Load test executions when needed
   useEffect(() => {
@@ -230,9 +241,6 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
       
       const response = await fetch(`${API_BASE_URL}/api/execution-details/${executionId}`, {
         method: 'GET',
-        headers: {
-          'X-User-Email': currentUser?.email || '',
-        },
       });
       
       if (!response.ok) {
@@ -390,9 +398,6 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
 
       const response = await fetch(`${API_BASE_URL}/api/brd/upload`, {
         method: 'POST',
-        headers: {
-          'X-User-Email': currentUser?.email || '',
-        },
         body: formData,
       });
 
@@ -413,7 +418,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
         if (fileInput) fileInput.value = '';
 
         // Refresh the uploaded files list
-        await loadUploadedFiles(fileType);
+        await loadUploadedFiles();
 
       } else {
         throw new Error(result.error || 'Upload failed');
@@ -424,25 +429,21 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
     }
   };
 
-  // Load uploaded files for a specific file type
-  const loadUploadedFiles = async (fileType: string) => {
+  // Load uploaded files once and fan them out by type client-side
+  const loadUploadedFiles = async () => {
     try {
       const response = await fetch(`${API_BASE_URL}/api/brd/files`, {
         method: 'GET',
-        headers: {
-          'X-User-Email': currentUser?.email || '',
-        },
       });
 
       if (response.ok) {
         const result = await response.json();
         const files = result.files || [];
-        // Filter files by type
-        const filteredFiles = files.filter((file: any) => file.file_type === fileType);
-        setUploadedFiles(prev => ({
-          ...prev,
-          [fileType]: filteredFiles
-        }));
+        setUploadedFiles({
+          document: files.filter((file: any) => file.file_type === 'document'),
+          pdf: files.filter((file: any) => file.file_type === 'pdf'),
+          excel: files.filter((file: any) => file.file_type === 'excel')
+        });
       }
     } catch (error) {
       console.error('Error loading uploaded files:', error);
@@ -454,9 +455,6 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
     try {
       const response = await fetch(`${API_BASE_URL}/api/brd/download/${fileId}`, {
         method: 'GET',
-        headers: {
-          'X-User-Email': currentUser?.email || '',
-        },
       });
 
       if (response.ok) {
@@ -478,7 +476,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
   };
 
   // Handle file delete
-  const handleDelete = async (fileId: number, fileType: string) => {
+  const handleDelete = async (fileId: number) => {
     if (!confirm('Are you sure you want to delete this file? This action cannot be undone.')) {
       return;
     }
@@ -486,14 +484,11 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
     try {
       const response = await fetch(`${API_BASE_URL}/api/brd/delete/${fileId}`, {
         method: 'DELETE',
-        headers: {
-          'X-User-Email': currentUser?.email || '',
-        },
       });
 
       if (response.ok) {
         // Refresh the uploaded files list
-        await loadUploadedFiles(fileType);
+        await loadUploadedFiles();
       } else {
         console.error('Delete failed');
         alert('Failed to delete the file. Please try again.');
@@ -562,7 +557,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="mb-8">
           <h2 className="text-2xl font-bold text-gray-900 mb-2">Requirements Analysis Dashboard</h2>
-          <p className="text-gray-600 mb-8">Manage user authorizations and function permissions</p>
+          <p className="text-gray-600 mb-8">Manage requirement documents and review execution analysis</p>
         </div>
 
         {/* Content */}
@@ -570,8 +565,8 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
           {currentPage === 'blocks' && (
             <div className="p-8">
               <h2 className="text-2xl font-bold text-gray-900 mb-6">Requirements Analysis</h2>
-              <p className="text-gray-600 mb-8">Select an option to manage authorizations</p>
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+              <p className="text-gray-600 mb-8">Select a requirement analysis tool</p>
+              <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
                 <Card
                   className="cursor-pointer hover:shadow-lg transition-shadow"
                   onClick={() => setCurrentPage('brd-upload')}
@@ -582,34 +577,6 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                       <div>
                         <h3 className="text-lg font-semibold">Upload Document</h3>
                         <p className="text-gray-600">Upload Business Requirements Documents</p>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-                <Card
-                  className="cursor-pointer hover:shadow-lg transition-shadow"
-                  onClick={() => setCurrentPage('authorize-users')}
-                >
-                  <CardContent className="p-6">
-                    <div className="flex items-center space-x-4">
-                      <UserCheck className="w-8 h-8 text-blue-600" />
-                      <div>
-                        <h3 className="text-lg font-semibold">Authorize Users</h3>
-                        <p className="text-gray-600">Manage user authorizations for requirements analysis</p>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-                <Card
-                  className="cursor-pointer hover:shadow-lg transition-shadow"
-                  onClick={() => setCurrentPage('authorize-functions')}
-                >
-                  <CardContent className="p-6">
-                    <div className="flex items-center space-x-4">
-                      <Settings className="w-8 h-8 text-green-600" />
-                      <div>
-                        <h3 className="text-lg font-semibold">Authorize Functions</h3>
-                        <p className="text-gray-600">Configure function authorizations</p>
                       </div>
                     </div>
                   </CardContent>
@@ -806,7 +773,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                               <span>Download</span>
                             </Button>
                             <Button
-                              onClick={() => handleDelete(file.id, 'document')}
+                              onClick={() => handleDelete(file.id)}
                               variant="outline"
                               size="sm"
                               className="flex items-center space-x-2 text-red-600 hover:text-red-700 hover:bg-red-50"
@@ -923,7 +890,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                               <span>Download</span>
                             </Button>
                             <Button
-                              onClick={() => handleDelete(file.id, 'pdf')}
+                              onClick={() => handleDelete(file.id)}
                               variant="outline"
                               size="sm"
                               className="flex items-center space-x-2 text-red-600 hover:text-red-700 hover:bg-red-50"
@@ -1040,7 +1007,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                               <span>Download</span>
                             </Button>
                             <Button
-                              onClick={() => handleDelete(file.id, 'excel')}
+                              onClick={() => handleDelete(file.id)}
                               variant="outline"
                               size="sm"
                               className="flex items-center space-x-2 text-red-600 hover:text-red-700 hover:bg-red-50"
@@ -1066,6 +1033,18 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
               </div>
               <div className="p-6">
                 <AuthorizeFunctions onFunctionSelect={onFunctionSelect} />
+              </div>
+            </div>
+          )}
+          {currentPage === 'assigning-tests' && canManageOwnership && (
+            <div>
+              <div className="p-4 border-b border-gray-200">
+                <Button variant="ghost" onClick={() => setCurrentPage('blocks')} className="mb-2">
+                  â† Back to Options
+                </Button>
+              </div>
+              <div className="p-6">
+                <OwnershipAssignmentPanel />
               </div>
             </div>
           )}

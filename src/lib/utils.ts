@@ -44,7 +44,7 @@ export function formatExecutionDate(
         const fractionalPart = parts[1];
         const hasTimezone = fractionalPart.includes('Z') || fractionalPart.includes('+') || fractionalPart.includes('-');
         if (hasTimezone) {
-          const timezoneMatch = fractionalPart.match(/[Z+\-].*/);
+          const timezoneMatch = fractionalPart.match(/[Z+-].*/);
           const timezone = timezoneMatch ? timezoneMatch[0] : '';
           dateToFormat = parts[0] + '.' + fractionalPart.substring(0, 3) + timezone;
         } else {

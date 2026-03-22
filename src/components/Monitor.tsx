@@ -56,8 +56,8 @@ const Monitor: React.FC<MonitorProps> = ({ onBack }) => {
   const [recordedVideos, setRecordedVideos] = useState<RecordedVideo[]>([]);
   const [isLoadingVideos, setIsLoadingVideos] = useState(false);
 
-  // Check authorization for test-lab function
-  const { authorized, loading: authLoading, error: authError } = useAuthorization('test-lab');
+  // Check authorization for test_lab function
+  const { authorized, loading: authLoading, error: authError } = useAuthorization('test_lab');
 
   const { toast } = useToast();
 

@@ -27,6 +27,8 @@ pandas==2.1.4
 groq==0.9.0
 httpx==0.28.0
 textract==1.6.3
+python-dotenv==1.0.1
+PyJWT==2.9.0
 # Cypress is a Node.js test runner (not a Python package).
 # Install Cypress separately using npm in the repository root:
 #   npm install --save-dev cypress

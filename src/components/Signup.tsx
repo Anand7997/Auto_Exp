@@ -93,7 +93,7 @@ const Signup: React.FC<SignupProps> = ({ onSignupSuccess, onSwitchToLogin }) => 
             Create Account
           </CardTitle>
           <CardDescription className="text-muted-foreground">
-            Join QFast - Quinnox's AI-Driven Smart Testing Framework
+            Join QA-talyst - AI-Driven Smart Testing Framework
           </CardDescription>
         </CardHeader>
         <CardContent>

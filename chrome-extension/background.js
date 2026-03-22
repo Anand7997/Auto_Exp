@@ -1,4 +1,6 @@
-console.log('QFast Extension: Background script loading at', new Date().toISOString());
+importScripts('config.js');
+
+console.log('QA-talyst Extension: Background script loading at', new Date().toISOString());
 
 let panelState = {
   selectedXPaths: [],
@@ -6,7 +8,7 @@ let panelState = {
 };
 
 chrome.runtime.onInstalled.addListener((details) => {
-   console.log('QFast Extension: Installed', details);
+   console.log('QA-talyst Extension: Installed', details);
   
   try {
     chrome.storage.local.get(['captureCount']).then(result => {
@@ -24,7 +26,7 @@ chrome.runtime.onInstalled.addListener((details) => {
 });
 
 chrome.runtime.onStartup.addListener(() => {
-   console.log('QFast Extension: Started');
+   console.log('QA-talyst Extension: Started');
  });
 
 // Handle keyboard commands
@@ -280,39 +282,39 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         page_domain: xpath.page_domain || 'Unknown Domain'
       }));
 
-      const apiUrl = 'http://10.30.3.85:5000/api/extension-xpaths';
       const requestData = {
         xpaths: enrichedXpaths,
         session_id: request.session_id,
         user_email: userEmail
       };
 
-      fetch(apiUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-User-Email': userEmail
-        },
-        body: JSON.stringify(requestData)
-      })
-      .then(response => {
-        console.log('API Response status:', response.status);
-        if (response.ok) {
-          return response.json().then(result => {
+      (async () => {
+        try {
+          const apiUrl = await getApiUrl('/api/extension-xpaths');
+          const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(requestData)
+          });
+
+          console.log('API Response status:', response.status);
+          if (response.ok) {
+            const result = await response.json();
             console.log('XPaths saved successfully:', result);
             if (sendResponse) sendResponse({ success: true, session_id: request.session_id });
-          });
-        } else {
-          return response.text().then(errorText => {
-            console.error('Failed to save XPaths:', response.status, errorText);
-            if (sendResponse) sendResponse({ success: false, error: `HTTP ${response.status}: ${errorText}` });
-          });
+            return;
+          }
+
+          const errorText = await response.text();
+          console.error('Failed to save XPaths:', response.status, errorText);
+          if (sendResponse) sendResponse({ success: false, error: `HTTP ${response.status}: ${errorText}` });
+        } catch (error) {
+          console.error('Error saving XPaths:', error);
+          if (sendResponse) sendResponse({ success: false, error: error.message });
         }
-      })
-      .catch(error => {
-        console.error('Error saving XPaths:', error);
-        if (sendResponse) sendResponse({ success: false, error: error.message });
-      });
+      })();
 
       return true; // Keep message channel open for async response
     }
@@ -442,4 +444,4 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 });
 
-console.log('QFast Extension Background Script: Loaded successfully');
+console.log('QA-talyst Extension Background Script: Loaded successfully');

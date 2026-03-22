@@ -14,15 +14,15 @@ import ReportingDashboard from '@/components/ReportingDashboard';
 import AnalyticsDashboard from '@/components/AnalyticsDashboard';
 import AutomationPlanningDashboard from '@/components/AutomationPlanningDashboard';
 import AutomationDevelopmentDashboard from '@/components/AutomationDevelopmentDashboard';
-import RequirementsAnalysisDashboard from '@/components/RequirementsAnalysisDashboard';
-import AuthorizeFunctions from '@/components/AuthorizeFunctions';
+import AuthDashboard, { type AuthDashboardPage } from '@/components/AuthDashboard';
+import RequirementsAnalysisDashboard, { type RequirementsAnalysisDashboardPage } from '@/components/RequirementsAnalysisDashboard';
 import { UserManagement } from '@/components/UserManagement';
 import Monitor from '@/components/Monitor';
-import { Database, Sparkles, Zap } from 'lucide-react';
+import { Database } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import { useAuthorization } from '@/hooks/useAuthorization';
-import LogoImage from '@/Logo.png';
+import LogoImage from '@/qa-talyst-logo.svg';
  
 const Index = () => {
   const [currentView, setCurrentView] = useState('main');
@@ -35,6 +35,8 @@ const Index = () => {
  
   // Initial subview for Automation Development dashboard (for sidebar quick actions)
   const [devInitialView, setDevInitialView] = useState<'overview' | 'projects' | 'modules' | 'testcases' | 'steps'>('overview');
+  const [authInitialPage, setAuthInitialPage] = useState<AuthDashboardPage>('blocks');
+  const [requirementsInitialPage, setRequirementsInitialPage] = useState<RequirementsAnalysisDashboardPage>('blocks');
  
   // State for selected items across different views
   const [selectedProject, setSelectedProject] = useState(null);
@@ -46,11 +48,15 @@ const Index = () => {
   const { toast } = useToast();
  
   // Authorization checks for different functions
+  const adminUsersAuth = useAuthorization('admin_users');
+  const adminPermissionsAuth = useAuthorization('admin_permissions');
   const requirementsAuth = useAuthorization('requirements');
   const planningAuth = useAuthorization('planning');
   const developmentAuth = useAuthorization('development');
-  const testLabAuth = useAuthorization('test-lab');
+  const testLabAuth = useAuthorization('test_lab');
   const reportingAuth = useAuthorization('reporting');
+  const authAuthorized = adminUsersAuth.authorized || adminPermissionsAuth.authorized;
+  const authLoading = adminUsersAuth.loading || adminPermissionsAuth.loading;
  
   const handleSectionAction = (sectionId: string, actionId: string) => {
     console.log(`Section: ${sectionId}, Action: ${actionId}`);
@@ -61,6 +67,15 @@ const Index = () => {
       toast({
         title: "Access Denied",
         description: "You are not authorized to access Requirements & Feasibility Analysis. Please contact your administrator.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    if (sectionId === 'auth' && !authAuthorized && !authLoading) {
+      toast({
+        title: "Access Denied",
+        description: "You are not authorized to access AUTH. Please contact your administrator.",
         variant: "destructive"
       });
       return;
@@ -132,19 +147,49 @@ const Index = () => {
    
     // Handle other section actions
     switch (actionId) {
-      // Requirements Analysis actions
+      // AUTH actions
       case 'authorize-users':
-        if (!requirementsAuth.authorized && !requirementsAuth.loading) {
+        if (!adminUsersAuth.authorized && !adminUsersAuth.loading) {
           toast({
             title: "Access Denied",
-            description: "You are not authorized to access Requirements & Feasibility Analysis. Please contact your administrator.",
+            description: "You are not authorized to manage user approvals. Please contact your administrator.",
             variant: "destructive"
           });
           return;
         }
-        setCurrentView('requirements-analysis');
+        setCurrentSection('auth');
+        setAuthInitialPage('authorize-users');
+        setCurrentView('auth-dashboard');
         break;
       case 'authorize-functions':
+        if (!adminPermissionsAuth.authorized && !adminPermissionsAuth.loading) {
+          toast({
+            title: "Access Denied",
+            description: "You are not authorized to manage function permissions. Please contact your administrator.",
+            variant: "destructive"
+          });
+          return;
+        }
+        setCurrentSection('auth');
+        setAuthInitialPage('authorize-functions');
+        setCurrentView('auth-dashboard');
+        break;
+      case 'assigning-tests':
+        if (!adminPermissionsAuth.authorized && !adminPermissionsAuth.loading) {
+          toast({
+            title: "Access Denied",
+            description: "You are not authorized to assign legacy ownership. Please contact your administrator.",
+            variant: "destructive"
+          });
+          return;
+        }
+        setCurrentSection('auth');
+        setAuthInitialPage('assigning-tests');
+        setCurrentView('auth-dashboard');
+        break;
+
+      // Requirements Analysis actions
+      case 'brd-upload':
         if (!requirementsAuth.authorized && !requirementsAuth.loading) {
           toast({
             title: "Access Denied",
@@ -153,6 +198,21 @@ const Index = () => {
           });
           return;
         }
+        setCurrentSection('requirements');
+        setRequirementsInitialPage('brd-upload');
+        setCurrentView('requirements-analysis');
+        break;
+      case 'test-analysis':
+        if (!requirementsAuth.authorized && !requirementsAuth.loading) {
+          toast({
+            title: "Access Denied",
+            description: "You are not authorized to access Requirements & Feasibility Analysis. Please contact your administrator.",
+            variant: "destructive"
+          });
+          return;
+        }
+        setCurrentSection('requirements');
+        setRequirementsInitialPage('test-analysis');
         setCurrentView('requirements-analysis');
         break;
  
@@ -522,9 +582,18 @@ const Index = () => {
  
       case 'automation-development':
         return <AutomationDevelopmentDashboard onBack={handleBack} initialView={devInitialView} />;
- 
+
+      case 'auth-dashboard':
+        return (
+          <AuthDashboard
+            onBack={handleBack}
+            onFunctionSelect={handleFunctionSelect}
+            initialPage={authInitialPage}
+          />
+        );
+
       case 'requirements-analysis':
-        return <RequirementsAnalysisDashboard onBack={handleBack} onFunctionSelect={handleFunctionSelect} />;
+        return <RequirementsAnalysisDashboard onBack={handleBack} initialPage={requirementsInitialPage} />;
  
       case 'user-management':
         return (
@@ -541,14 +610,26 @@ const Index = () => {
  
   return (
     <SidebarProvider>
-      <div className="app-shell min-h-screen flex w-full">
+      <div className="mesh-gradient min-h-screen flex w-full">
         <ProfessionalSidebar
           onSectionAction={handleSectionAction}
           onQuickAction={handleQuickAction}
           navigationFlow={navigationFlow}
           onSectionSelect={(sectionId) => {
             // Navigate to section overview when header is clicked
-            if (sectionId === 'requirements') {
+            if (sectionId === 'auth') {
+              if (!authAuthorized && !authLoading) {
+                toast({
+                  title: "Access Denied",
+                  description: "You are not authorized to access AUTH. Please contact your administrator.",
+                  variant: "destructive"
+                });
+                return;
+              }
+              setCurrentSection('auth');
+              setAuthInitialPage('blocks');
+              setCurrentView('auth-dashboard');
+            } else if (sectionId === 'requirements') {
               if (!requirementsAuth.authorized && !requirementsAuth.loading) {
                 toast({
                   title: "Access Denied",
@@ -558,6 +639,7 @@ const Index = () => {
                 return;
               }
               setCurrentSection('requirements');
+              setRequirementsInitialPage('blocks');
               setCurrentView('requirements-analysis');
             } else if (sectionId === 'planning') {
               if (!planningAuth.authorized && !planningAuth.loading) {
@@ -587,6 +669,8 @@ const Index = () => {
           onHomeClick={() => {
             setCurrentView('main');
             setCurrentSection('');
+            setAuthInitialPage('blocks');
+            setRequirementsInitialPage('blocks');
             // Reset navigation flow
             setNavigationFlow({
               currentStep: 0,
@@ -602,33 +686,23 @@ const Index = () => {
         />
        
         <SidebarInset className="flex-1">
-          <div className="sticky top-0 z-50 border-b border-border bg-background/90 backdrop-blur-sm">
+          <div className="sticky top-0 z-50 border-b border-border/50 glass-effect">
             <div className="container mx-auto px-6 py-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-4">
-                  <SidebarTrigger className="hover:bg-accent transition-colors" />
-                  <div className="flex items-center space-x-3">
+                  <SidebarTrigger className="hover:bg-secondary/50 transition-colors rounded-lg" />
+                  <div className="flex items-center">
                     <img
                       src={LogoImage}
-                      alt="Quinnox Logo"
-                      className="h-14 w-14 object-contain rounded-md border border-border bg-card p-1"
+                      alt="QA-talyst Logo"
+                      className="h-14 w-auto max-w-[58vw] object-contain md:h-[4.5rem] md:max-w-[390px] lg:max-w-[440px]"
                     />
-                    <div>
-                      <h1 className="text-lg md:text-2xl font-bold text-foreground tracking-tight">
-                        QFast Automation Platform
-                      </h1>
-                      <p className="text-muted-foreground text-xs md:text-sm flex items-center space-x-2">
-                        <Sparkles className="w-3.5 h-3.5 text-primary" />
-                        <span>Quinnox Framework for AI-Driven Smart Testing</span>
-                        <Zap className="w-3.5 h-3.5 text-primary" />
-                      </p>
-                    </div>
                   </div>
                 </div>
-                <div className="glass-effect px-4 py-2 rounded-lg hidden lg:flex items-center space-x-2 text-sm text-muted-foreground">
-                  <Database className="w-4 h-4 text-primary" />
-                  <span>Quinnox_TestAutomation DB</span>
-                  <div className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />
+                <div className="glass-card px-4 py-2 rounded-xl hidden lg:flex items-center space-x-2 text-sm text-muted-foreground">
+                  <Database className="w-4 h-4 text-purple-600" />
+                  <span>QA-talyst Automation DB</span>
+                  <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse shadow-lg shadow-green-500/50" />
                 </div>
               </div>
             </div>

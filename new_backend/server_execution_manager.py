@@ -10,37 +10,20 @@ import re
 import webbrowser
 import pytz
 
-from selenium_executor import SeleniumTestExecutor
-from playwright_executor import PlaywrightTestExecutor
-from cypress_executor import CypressTestExecutor
-
-# Optional imports from main app
-try:
-    from new_backend.app import (
-        generate_unique_table_name,
-        sanitize_table_name,
-        generate_testrun_id,
-        generate_result_id,
-        format_timestamp,
-        get_db_connection,
-    )
-except ImportError:
-    try:
-        from app import (
-            generate_unique_table_name,
-            sanitize_table_name,
-            generate_testrun_id,
-            generate_result_id,
-            format_timestamp,
-            get_db_connection,
-        )
-    except ImportError:
-        generate_unique_table_name = None
-        sanitize_table_name = None
-        generate_testrun_id = None
-        generate_result_id = None
-        format_timestamp = None
-        get_db_connection = None
+from execution.executors import (
+    SeleniumTestExecutor,
+    PlaywrightTestExecutor,
+    CypressTestExecutor,
+)
+from config import get_settings
+from common.db import build_connection_string, get_db_connection as shared_get_db_connection
+from common.runtime_helpers import (
+    format_timestamp,
+    generate_result_id,
+    generate_testrun_id,
+    generate_unique_table_name,
+    sanitize_table_name,
+)
 
 # VNC session managers
 try:
@@ -81,18 +64,19 @@ class ServerExecutionManager:
         self.max_concurrent = max_concurrent
         self.enable_streaming = enable_streaming
         self.user_email = user_email
+        self.settings = get_settings()
 
         # Server config
-        self.server_host = "10.30.3.85"
+        self.server_host = self.settings.execution_server_host
 
         # DB config
         self.DB_CONFIG = {
-            "server": "10.30.3.85",
-            "port": "1433",
-            "database": "AppDB",
-            "driver": "ODBC Driver 17 for SQL Server",
-            "uid": "appuser",
-            "pwd": "MyPass135",
+            "server": self.settings.database.host,
+            "port": str(self.settings.database.port),
+            "database": self.settings.database.name,
+            "driver": self.settings.database.driver,
+            "uid": self.settings.database.user,
+            "pwd": self.settings.database.password,
         }
 
         self.executor = None
@@ -331,8 +315,7 @@ class ServerExecutionManager:
             # If suite_type is still missing, try to fetch from database
             if not suite_type:
                 try:
-                    from app import get_db_connection
-                    conn = get_db_connection()
+                    conn = self._get_db_connection()
                     cursor = conn.cursor()
                     cursor.execute("SELECT suite_type FROM TestCases WHERE name = ?", (testcase_name,))
                     result = cursor.fetchone()
@@ -467,20 +450,11 @@ class ServerExecutionManager:
     # -------------------------------------------------------
 
     def _get_db_connection(self):
-        if callable(get_db_connection):
-            try:
-                return get_db_connection()
-            except Exception as e:
-                print(f"[SERVER_DB] App DB connection unavailable, using fallback config: {e}")
-
-        conn_str = (
-            f"DRIVER={{{self.DB_CONFIG['driver']}}};"
-            f"SERVER={self.DB_CONFIG['server']};"
-            f"DATABASE={self.DB_CONFIG['database']};"
-            f"UID={self.DB_CONFIG['uid']};"
-            f"PWD={self.DB_CONFIG['pwd']};"
-        )
-        return pyodbc.connect(conn_str)
+        try:
+            return shared_get_db_connection()
+        except Exception:
+            pass
+        return pyodbc.connect(build_connection_string())
 
     def _get_test_steps(self, test_case):
         conn = self._get_db_connection()

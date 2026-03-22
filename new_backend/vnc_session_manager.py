@@ -12,6 +12,7 @@ import websocket
 import json
 import shutil
 import logging
+from config import get_settings
 
 BASE_VNC_PORT = 6000
 BASE_NOVNC_PORT = 6100
@@ -27,9 +28,10 @@ class VNCSessionManager:
     - Automatic fallback to global VNC server when individual sessions fail
     """
 
-    def __init__(self, server_host="10.30.3.85", novnc_install_path="/home/admin/Anand_QFast/novnc_local"):
-        self.server_host = server_host
-        self.novnc_install_path = novnc_install_path
+    def __init__(self, server_host=None, novnc_install_path=None):
+        settings = get_settings()
+        self.server_host = server_host or settings.vnc_server_host
+        self.novnc_install_path = novnc_install_path or settings.novnc_install_path
 
         self.global_vnc_port = 5900
         self.global_novnc_port = 6005
@@ -243,8 +245,8 @@ class VNCSessionManager:
             
             # Extract novnc_port from URL
             # Handles two URL formats:
-            # 1. Direct noVNC: http://10.30.3.85:6130/vnc.html (extract port from URL)
-            # 2. Global VNC API: http://10.30.3.85:5000/api/vnc/viewer/6145 (extract from path)
+            # 1. Direct noVNC: http://<vnc-host>:6130/vnc.html (extract port from URL)
+            # 2. Global VNC API: http://<backend-host>:5000/api/vnc/viewer/6145 (extract from path)
             import re
             
             # Try to extract from /viewer/(\d+) pattern first (global VNC API)
@@ -1944,7 +1946,8 @@ class VNCSessionManager:
 
 
 # singleton
+_vnc_settings = get_settings()
 vnc_manager = VNCSessionManager(
-    server_host="10.30.3.85",
-    novnc_install_path="/home/admin/Anand_QFast/novnc_local",
+    server_host=_vnc_settings.vnc_server_host,
+    novnc_install_path=_vnc_settings.novnc_install_path,
 )

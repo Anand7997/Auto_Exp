@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Globe, Copy, Clipboard, RefreshCw, CheckCircle, AlertCircle, Download } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
+import { getStoredUserEmail } from '@/auth/session';
 
 interface MapExtensionControllerProps {
   onXPathAdd: (xpath: string) => void;
@@ -33,15 +34,7 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
   });
   const heartbeatIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const getCurrentUserEmail = (): string => {
-    try {
-      const savedUser = localStorage.getItem('qfast_user');
-      if (!savedUser) return 'extension_user';
-      const parsedUser = JSON.parse(savedUser);
-      return (parsedUser?.email || 'extension_user').toString();
-    } catch (error) {
-      console.warn('Could not parse qfast_user from localStorage:', error);
-      return 'extension_user';
-    }
+    return getStoredUserEmail() || 'extension_user';
   };
 
   // Database integration state
@@ -77,8 +70,7 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       const response = await fetch(apiUrl, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          'X-User-Email': getCurrentUserEmail()
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify(requestPayload)
       });
@@ -159,10 +151,7 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       const timeoutId = setTimeout(() => controller.abort(), 5000); // 5 second timeout
       
       const response = await fetch(apiUrl, {
-        signal: controller.signal,
-        headers: {
-          'X-User-Email': getCurrentUserEmail()
-        }
+        signal: controller.signal
       });
       
       clearTimeout(timeoutId);
@@ -258,8 +247,7 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       const response = await fetch(buildApiUrl('/api/extension-xpaths/clear'), {
         method: 'DELETE',
         headers: {
-          'Content-Type': 'application/json',
-          'X-User-Email': getCurrentUserEmail()
+          'Content-Type': 'application/json'
         }
       });
 

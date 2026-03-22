@@ -1,4 +1,23 @@
-<svg width="16" height="16" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg">
-  <rect width="16" height="16" fill="#667eea" rx="2"/>
-  <text x="8" y="12" text-anchor="middle" fill="white" font-family="Arial, sans-serif" font-size="10" font-weight="bold">Q</text>
+<svg width="16" height="16" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg16" x1="12" y1="10" x2="116" y2="118" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#240013"/>
+      <stop offset="1" stop-color="#5B0A1D"/>
+    </linearGradient>
+    <linearGradient id="silver16" x1="27" y1="27" x2="92" y2="98" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#CDD5E1"/>
+    </linearGradient>
+    <linearGradient id="red16" x1="43" y1="88" x2="84" y2="34" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FF7575"/>
+      <stop offset="0.56" stop-color="#EF4444"/>
+      <stop offset="1" stop-color="#991B1B"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="24" fill="url(#bg16)"/>
+  <path d="M32 46c-10 12-10 29 0 41 12 12 31 14 54 5" fill="none" stroke="url(#silver16)" stroke-width="10" stroke-linecap="round"/>
+  <path d="M38 36c11-9 27-11 42-4" fill="none" stroke="url(#silver16)" stroke-width="8" stroke-linecap="round" opacity="0.95"/>
+  <path d="M48 93c13 5 28 2 38-9" fill="none" stroke="url(#red16)" stroke-width="8" stroke-linecap="round"/>
+  <path d="M43 62l18 19 30-36" fill="none" stroke="url(#red16)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="92" cy="32" r="5" fill="#67E8F9"/>
 </svg>
