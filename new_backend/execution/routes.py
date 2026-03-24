@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from flask import Blueprint, Response, jsonify, request, send_from_directory
 from flask_socketio import emit, join_room, leave_room
 from typing import Any, Callable
@@ -22,7 +23,12 @@ import requests
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from common.db import get_db_connection
-from common.auth_context import get_current_user, get_current_user_email, is_preflight_request
+from common.auth_context import (
+    get_current_user,
+    get_current_user_email,
+    is_preflight_request,
+    require_capability,
+)
 from common.runtime_helpers import (
     format_timestamp,
     generate_result_id,
@@ -31,6 +37,7 @@ from common.runtime_helpers import (
     sanitize_table_name,
 )
 from common.types import ExecutionRequest
+from catalog import design_service
 from config import get_settings
 from execution.orchestrator import ExecutionOrchestrator
 from extensions import socketio
@@ -48,6 +55,7 @@ def _missing_dependency(name: str) -> Callable[..., Any]:
 settings = get_settings()
 execution_orchestrator = ExecutionOrchestrator()
 execution_results: dict[str, Any] = {}
+active_server_managers: dict[str, Any] = {}
 remote_viewing_sessions: dict[str, Any] = {}
 active_test_sessions: dict[str, Any] = {}
 
@@ -66,11 +74,812 @@ ServerExecutionManager: Any = _ServerExecutionManager
 RemoteViewingSession: Any = None
 store_selenium_results: Callable[..., Any] = _missing_dependency("store_selenium_results")
 auto_generate_allure_report: Callable[..., Any] = _missing_dependency("auto_generate_allure_report")
+create_queued_testcases_table: Callable[..., Any] = _missing_dependency("create_queued_testcases_table")
 
 
+@dataclass
+class ServerExecutionContext:
+    execution_id: str
+    user_email: str
+    test_cases: list[dict[str, Any]]
+    selected_suites: list[dict[str, Any]]
+    executor_type: str
+    enable_isolation: bool
+    enable_parallel: bool
+    max_concurrent: int
+    enable_streaming: bool
+    vnc_session_info: dict[str, Any] | None
+    server_manager: Any
+    execution_metadata: dict[str, Any]
+
+
+def _enrich_server_test_cases(test_cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    enriched_test_cases = []
+    for tc in test_cases:
+        enriched_tc = dict(tc)
+        testcase_name = enriched_tc.get("name")
+        if "value_set_index" not in enriched_tc and "valueSetIndex" in enriched_tc:
+            enriched_tc["value_set_index"] = enriched_tc.get("valueSetIndex")
+        if "dataset_row_index" not in enriched_tc and "datasetRowIndex" in enriched_tc:
+            enriched_tc["dataset_row_index"] = enriched_tc.get("datasetRowIndex")
+        if "dataset_name" not in enriched_tc and "datasetName" in enriched_tc:
+            enriched_tc["dataset_name"] = enriched_tc.get("datasetName")
+        if "value_source" not in enriched_tc and "valueSource" in enriched_tc:
+            enriched_tc["value_source"] = enriched_tc.get("valueSource")
+        if "with_values" not in enriched_tc:
+            execution_mode = str(enriched_tc.get("executionMode", "") or "").lower()
+            enriched_tc["with_values"] = execution_mode == "with_value"
+
+        suite_type = enriched_tc.get("suite_type") or enriched_tc.get("testsuitename")
+        if not suite_type:
+            suite_type = "regression"
+            print(f"[SERVER_EXEC] No suite_type provided for {testcase_name}, defaulting to 'regression'")
+        else:
+            print(f"[SERVER_EXEC] Using suite_type from test case: '{suite_type}' for {testcase_name}")
+
+        if not enriched_tc.get("testcase_id"):
+            enriched_tc["testcase_id"] = f"TC_{testcase_name}_001"
+
+        if not enriched_tc.get("testrun_id"):
+            try:
+                enriched_tc["testrun_id"] = generate_testrun_id(suite_type, testcase_name)
+            except Exception as e:
+                print(f"[SERVER_EXECUTE] Error generating testrun_id: {e}")
+                enriched_tc["testrun_id"] = f"{suite_type}_{testcase_name}_TR001"
+
+        if not enriched_tc.get("result_id") and enriched_tc.get("testrun_id"):
+            try:
+                enriched_tc["result_id"] = generate_result_id(enriched_tc["testcase_id"], enriched_tc["testrun_id"])
+            except Exception as e:
+                print(f"[SERVER_EXECUTE] Error generating result_id: {e}")
+                enriched_tc["result_id"] = "TC001_TR001"
+
+        enriched_test_cases.append(enriched_tc)
+        print(
+            f"[SERVER_EXECUTE] - {testcase_name}: "
+            f"TC_ID={enriched_tc['testcase_id']}, "
+            f"TR_ID={enriched_tc.get('testrun_id')}, "
+            f"Result_ID={enriched_tc.get('result_id')}"
+        )
+    return enriched_test_cases
+
+
+def _prepare_server_execution_context(
+    data: dict[str, Any],
+    user_email: str,
+    *,
+    execution_id: str | None = None,
+) -> ServerExecutionContext:
+    test_cases = data.get("test_cases", [])
+    if not test_cases:
+        raise ValueError("No test cases provided")
+
+    selected_suites = data.get("selected_suites", [])
+    executor_type = data.get("executor_type", "selenium")
+    enable_isolation = data.get("enable_isolation", True)
+    enable_parallel = data.get("enable_parallel", False)
+    max_concurrent = data.get("max_concurrent", 3)
+    enable_streaming = data.get("enable_streaming", True)
+    retry_policy = data.get("retry_policy") or {}
+    artifact_policy = data.get("artifact_policy") or {}
+
+    execution_id = execution_id or f"server_exec_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
+    print(f"[SERVER_EXECUTE] Params:")
+    print(f"  execution_id={execution_id}")
+    print(f"  executor={executor_type}")
+    print(f"  streaming={enable_streaming}")
+    print(f"  user={user_email}")
+
+    test_cases = _enrich_server_test_cases(test_cases)
+    vnc_session_info = None
+
+    if enable_streaming and user_email and vnc_manager:
+        print(f"[VNC] Creating VNC session for user: {user_email}")
+        try:
+            max_attempts = 3
+            for attempt in range(max_attempts):
+                print(f"[VNC] Attempt {attempt + 1}/{max_attempts} to create VNC session")
+                vnc_session_info = vnc_manager.start_streaming_session(user_email, execution_id)
+                if vnc_session_info:
+                    print(f"[VNC] Session created on attempt {attempt + 1}: {vnc_session_info.get('novnc_url')}")
+                    break
+                if attempt < max_attempts - 1:
+                    retry_delay = 2 ** attempt
+                    print(f"[VNC] Retrying in {retry_delay}s...")
+                    time.sleep(retry_delay)
+        except Exception as vnc_error:
+            print(f"[VNC] Error creating VNC session: {str(vnc_error)}")
+            vnc_session_info = None
+
+    server_manager = ServerExecutionManager(
+        execution_id=execution_id,
+        test_cases=test_cases,
+        selected_suites=selected_suites,
+        executor_type=executor_type,
+        enable_isolation=enable_isolation,
+        enable_parallel=enable_parallel,
+        max_concurrent=max_concurrent,
+        enable_streaming=enable_streaming,
+        user_email=user_email,
+        vnc_session_info=vnc_session_info,
+    )
+
+    allure_base_url = (settings.allure_public_url or "").rstrip("/")
+    if allure_base_url.endswith("/allure-report/index.html"):
+        allure_report_url = allure_base_url
+    elif allure_base_url.endswith("/allure-report"):
+        allure_report_url = f"{allure_base_url}/index.html"
+    elif allure_base_url:
+        allure_report_url = f"{allure_base_url}/allure-report/index.html"
+    else:
+        allure_report_url = "/allure-report/index.html"
+
+    execution_metadata = {
+        "execution_lab_run_id": str(data.get("run_id") or data.get("execution_lab_run_id") or "").strip(),
+        "agent_pool": str(data.get("agent_pool") or "").strip(),
+        "environment_profile": str(data.get("environment_profile") or "").strip(),
+        "priority": str(data.get("priority") or "").strip(),
+        "scheduled_at": data.get("scheduled_at"),
+        "attempt_number": int(data.get("attempt_number") or 0),
+        "max_attempts": int(data.get("max_attempts") or retry_policy.get("max_attempts") or 1),
+        "retry_of": str(data.get("retry_of") or "").strip(),
+        "retry_backoff_seconds": int(
+            data.get("retry_backoff_seconds") or retry_policy.get("backoff_seconds") or 0
+        ),
+        "artifact_retention_days": (
+            int(data.get("artifact_retention_days"))
+            if data.get("artifact_retention_days") not in (None, "")
+            else int(artifact_policy.get("retention_days") or 0)
+        ),
+        "artifact_expires_at": data.get("artifact_expires_at"),
+        "auto_cleanup_artifacts": (
+            bool(data.get("auto_cleanup_artifacts"))
+            if data.get("auto_cleanup_artifacts") is not None
+            else bool(artifact_policy.get("auto_cleanup", True))
+        ),
+        "allure_report_url": allure_report_url,
+        "external_execution_id": execution_id,
+    }
+
+    return ServerExecutionContext(
+        execution_id=execution_id,
+        user_email=user_email,
+        test_cases=test_cases,
+        selected_suites=selected_suites,
+        executor_type=executor_type,
+        enable_isolation=enable_isolation,
+        enable_parallel=enable_parallel,
+        max_concurrent=max_concurrent,
+        enable_streaming=enable_streaming,
+        vnc_session_info=vnc_session_info,
+        server_manager=server_manager,
+        execution_metadata=execution_metadata,
+    )
+
+
+def _build_server_execution_response(context: ServerExecutionContext) -> dict[str, Any]:
+    status = context.server_manager.get_status()
+    response = {
+        "success": True,
+        "execution_id": context.execution_id,
+        "execution_mode": "server",
+        "executor_type": context.executor_type,
+        "test_cases_count": len(context.test_cases),
+        "parallel_execution": context.enable_parallel,
+        "max_concurrent": context.max_concurrent if context.enable_parallel else 1,
+        "streaming_active": context.enable_streaming,
+        "vnc_status": status.get("vnc_status", {
+            "vnc_failed": False,
+            "running_headless": False,
+            "execution_mode": "vnc",
+        }),
+    }
+
+    if context.vnc_session_info:
+        novnc_url = context.vnc_session_info.get("novnc_url", "")
+        session_id = context.vnc_session_info.get("session_id", "")
+        if novnc_url:
+            response["novnc_url"] = novnc_url
+        if session_id:
+            response["session_id"] = session_id
+
+    return response
+
+
+def _run_server_execution_context(context: ServerExecutionContext) -> dict[str, Any]:
+    execution_results[context.execution_id] = {
+        "status": "running",
+        "execution_id": context.execution_id,
+        "user_email": context.user_email,
+        "started_at": format_timestamp(datetime.now(pytz.timezone("Asia/Kolkata"))),
+        "executor_type": context.executor_type,
+        "test_cases_count": len(context.test_cases),
+        "results": [],
+    }
+    active_server_managers[context.execution_id] = context.server_manager
+
+    try:
+        print(f"[SERVER_EXECUTE] Background execution started: {context.execution_id}")
+        results = context.server_manager.execute() or []
+        print(f"[SERVER_EXECUTE] Background execution completed: {context.execution_id}")
+
+        pass_count = 0
+        fail_count = 0
+        cancelled_count = 0
+        for result in results:
+            final_status = str(result.get("overall_status") or result.get("status") or "").upper()
+            if final_status == "PASS":
+                pass_count += 1
+            elif final_status == "CANCELLED":
+                cancelled_count += 1
+            else:
+                fail_count += 1
+
+        execution_status = "completed"
+        if context.server_manager.cancel_requested:
+            execution_status = "cancelled"
+        elif fail_count and not pass_count and not cancelled_count:
+            execution_status = "failed"
+
+        if results:
+            for result in results:
+                try:
+                    result_with_metadata = dict(result)
+                    result_with_metadata.setdefault("executor_type", context.executor_type)
+                    for key, value in (context.execution_metadata or {}).items():
+                        if value in (None, ""):
+                            continue
+                        result_with_metadata.setdefault(key, value)
+                    result_with_metadata["external_execution_id"] = context.execution_id
+                    result_with_metadata["execution_lab_status"] = execution_status
+                    store_selenium_results(
+                        result.get("testcase_name", "Unknown"),
+                        result_with_metadata,
+                        context.user_email,
+                    )
+                except Exception as store_err:
+                    print(f"[SERVER_STORE] Error storing result: {store_err}")
+
+        try:
+            auto_generate_allure_report()
+        except Exception as report_err:
+            print(f"[ALLURE] Report generation failed: {report_err}")
+
+        execution_results[context.execution_id] = {
+            "status": execution_status,
+            "execution_id": context.execution_id,
+            "user_email": context.user_email,
+            "started_at": execution_results.get(context.execution_id, {}).get("started_at"),
+            "completed_at": format_timestamp(datetime.now(pytz.timezone("Asia/Kolkata"))),
+            "executor_type": context.executor_type,
+            "test_cases_count": len(context.test_cases),
+            "results": results,
+            "summary": {
+                "total": len(results),
+                "passed": pass_count,
+                "failed": fail_count,
+                "cancelled": cancelled_count,
+            },
+            "cancel_requested": context.server_manager.cancel_requested,
+            "cancel_reason": context.server_manager.cancel_reason,
+        }
+    except Exception as e:
+        print(f"[SERVER_EXECUTE] Execution failed: {e}")
+        traceback.print_exc()
+        execution_results[context.execution_id] = {
+            "status": "failed",
+            "execution_id": context.execution_id,
+            "user_email": context.user_email,
+            "started_at": execution_results.get(context.execution_id, {}).get("started_at"),
+            "completed_at": format_timestamp(datetime.now(pytz.timezone("Asia/Kolkata"))),
+            "executor_type": context.executor_type,
+            "test_cases_count": len(context.test_cases),
+            "error": str(e),
+            "results": [],
+            "cancel_requested": context.server_manager.cancel_requested,
+            "cancel_reason": context.server_manager.cancel_reason,
+        }
+    finally:
+        active_server_managers.pop(context.execution_id, None)
+
+    return execution_results[context.execution_id]
+
+
+def _cancel_server_execution(execution_id: str, reason: str | None = None) -> bool:
+    manager = active_server_managers.get(execution_id)
+    if not manager:
+        return False
+
+    if hasattr(manager, "request_cancel"):
+        manager.request_cancel(reason)
+
+    record = execution_results.get(execution_id)
+    if record:
+        record["status"] = "cancelling"
+        record["cancel_requested"] = True
+        record["cancel_reason"] = reason or "Execution cancelled"
+        record["cancellation_requested_at"] = format_timestamp(datetime.now(pytz.timezone("Asia/Kolkata")))
+    return True
 def create_execution_blueprint(**deps):
     globals().update(deps)
     bp = Blueprint('execution', __name__)
+
+    def _dispatch_execution_lab_run(run_payload: dict[str, Any]) -> dict[str, Any]:
+        user_email = (
+            run_payload.get("submitted_by")
+            or run_payload.get("user_email")
+            or run_payload.get("requested_by")
+            or ""
+        ).strip()
+        if not user_email:
+            raise ValueError("Execution lab run is missing a user email")
+
+        context = _prepare_server_execution_context(run_payload, user_email)
+        final_record = _run_server_execution_context(context)
+        status = str(final_record.get("status") or "failed").lower()
+        dispatch = _build_server_execution_response(context)
+
+        artifacts = [
+            {
+                "kind": "report",
+                "name": "Allure Report",
+                "url": settings.allure_public_url,
+            }
+        ]
+        if dispatch.get("novnc_url"):
+            artifacts.append(
+                {
+                    "kind": "stream",
+                    "name": "Live Stream",
+                    "url": dispatch["novnc_url"],
+                }
+            )
+
+        return {
+            "success": status == "completed",
+            "status": status,
+            "external_execution_id": context.execution_id,
+            "dispatch": dispatch,
+            "summary": final_record.get("summary", {}),
+            "results": final_record.get("results", []),
+            "error": final_record.get("error"),
+            "cancelled": status == "cancelled",
+            "artifacts": artifacts,
+            "message": final_record.get("error") or f"Execution finished with status '{status}'",
+        }
+
+    def _normalize_queue_datetime(value: Any):
+        if not value:
+            return None
+        try:
+            parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo:
+            return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed
+
+    def _serialize_queue_payload(value: Any) -> str:
+        try:
+            return json.dumps(value, ensure_ascii=True, default=str)
+        except Exception:
+            return json.dumps({"serialization_error": True}, ensure_ascii=True)
+
+    def _derive_assigned_agent(run_record: dict[str, Any]) -> str:
+        dispatch = run_record.get("dispatch") or {}
+        return (
+            dispatch.get("agent_id")
+            or dispatch.get("session_id")
+            or dispatch.get("execution_host")
+            or run_record.get("external_execution_id")
+            or "Pending assignment"
+        )
+
+    def _build_queued_testcase_rows(run_record: dict[str, Any]) -> list[dict[str, Any]]:
+        payload = run_record.get("payload") or {}
+        test_cases = payload.get("test_cases") or []
+        rows: list[dict[str, Any]] = []
+        for index, test_case in enumerate(test_cases):
+            if not isinstance(test_case, dict):
+                continue
+
+            testcase_name = str(
+                test_case.get("name")
+                or test_case.get("testcase_name")
+                or f"Test Case {index + 1}"
+            ).strip()
+            testcase_id = str(test_case.get("testcase_id") or testcase_name).strip()
+            iteration_token = test_case.get("dataset_row_index")
+            if iteration_token is None:
+                iteration_token = test_case.get("value_set_index")
+            iteration_source = test_case.get("value_source") or test_case.get("executionMode") or "default"
+            queue_item_key = (
+                f"{run_record.get('run_id')}::{testcase_id}::"
+                f"{iteration_source}:{iteration_token if iteration_token is not None else index}"
+            )
+
+            rows.append({
+                "queue_item_key": queue_item_key,
+                "run_id": run_record.get("run_id"),
+                "testcase_name": testcase_name,
+                "testcase_id": testcase_id,
+                "suite_name": str(test_case.get("suite_type") or test_case.get("testsuitename") or "").strip() or None,
+                "project_name": str(test_case.get("project_name") or test_case.get("projectname") or "").strip() or None,
+                "module_name": str(test_case.get("module_name") or test_case.get("modulename") or "").strip() or None,
+                "executor_type": str(payload.get("executor_type") or "").strip() or None,
+                "agent_pool": str(run_record.get("agent_pool") or payload.get("agent_pool") or "").strip() or None,
+                "assigned_agent": _derive_assigned_agent(run_record),
+                "environment_profile": str(run_record.get("environment_profile") or payload.get("environment_profile") or "").strip() or None,
+                "scheduled_for": _normalize_queue_datetime(run_record.get("scheduled_at")),
+                "queued_at": _normalize_queue_datetime(run_record.get("queued_at") or run_record.get("submitted_at")),
+                "started_at": _normalize_queue_datetime(run_record.get("started_at")),
+                "completed_at": _normalize_queue_datetime(run_record.get("completed_at")),
+                "queue_status": str(run_record.get("status") or "queued").strip() or "queued",
+                "priority": str(run_record.get("priority") or "").strip() or None,
+                "attempt_number": int(run_record.get("attempts") or 0),
+                "max_attempts": int(run_record.get("max_attempts") or 1),
+                "external_execution_id": run_record.get("external_execution_id"),
+                "submitted_by": run_record.get("submitted_by"),
+                "testrun_id": test_case.get("testrun_id"),
+                "result_id": test_case.get("result_id"),
+                "artifact_retention_days": int(run_record.get("artifact_retention_days") or 0) or None,
+                "last_error": run_record.get("error"),
+                "payload_json": _serialize_queue_payload({
+                    "test_case": test_case,
+                    "selected_suites": payload.get("selected_suites") or [],
+                }),
+            })
+        return rows
+
+    def _sync_queued_testcases(run_record: dict[str, Any]) -> None:
+        run_id = str(run_record.get("run_id") or "").strip()
+        if not run_id:
+            return
+
+        try:
+            create_queued_testcases_table()
+            rows = _build_queued_testcase_rows(run_record)
+            if not rows:
+                return
+
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            for row in rows:
+                cursor.execute(
+                    "SELECT COUNT(1) FROM [Queued testcases] WHERE queue_item_key = ?",
+                    (row["queue_item_key"],),
+                )
+                exists = int((cursor.fetchone() or [0])[0] or 0) > 0
+
+                if exists:
+                    cursor.execute("""
+                        UPDATE [Queued testcases]
+                        SET run_id = ?,
+                            testcase_name = ?,
+                            testcase_id = ?,
+                            suite_name = ?,
+                            project_name = ?,
+                            module_name = ?,
+                            executor_type = ?,
+                            agent_pool = ?,
+                            assigned_agent = ?,
+                            environment_profile = ?,
+                            scheduled_for = ?,
+                            queued_at = ?,
+                            started_at = ?,
+                            completed_at = ?,
+                            queue_status = ?,
+                            priority = ?,
+                            attempt_number = ?,
+                            max_attempts = ?,
+                            external_execution_id = ?,
+                            submitted_by = ?,
+                            testrun_id = ?,
+                            result_id = ?,
+                            artifact_retention_days = ?,
+                            last_error = ?,
+                            payload_json = ?,
+                            updated_at = GETUTCDATE()
+                        WHERE queue_item_key = ?
+                    """, (
+                        row["run_id"],
+                        row["testcase_name"],
+                        row["testcase_id"],
+                        row["suite_name"],
+                        row["project_name"],
+                        row["module_name"],
+                        row["executor_type"],
+                        row["agent_pool"],
+                        row["assigned_agent"],
+                        row["environment_profile"],
+                        row["scheduled_for"],
+                        row["queued_at"],
+                        row["started_at"],
+                        row["completed_at"],
+                        row["queue_status"],
+                        row["priority"],
+                        row["attempt_number"],
+                        row["max_attempts"],
+                        row["external_execution_id"],
+                        row["submitted_by"],
+                        row["testrun_id"],
+                        row["result_id"],
+                        row["artifact_retention_days"],
+                        row["last_error"],
+                        row["payload_json"],
+                        row["queue_item_key"],
+                    ))
+                else:
+                    cursor.execute("""
+                        INSERT INTO [Queued testcases] (
+                            queue_item_key,
+                            run_id,
+                            testcase_name,
+                            testcase_id,
+                            suite_name,
+                            project_name,
+                            module_name,
+                            executor_type,
+                            agent_pool,
+                            assigned_agent,
+                            environment_profile,
+                            scheduled_for,
+                            queued_at,
+                            started_at,
+                            completed_at,
+                            queue_status,
+                            priority,
+                            attempt_number,
+                            max_attempts,
+                            external_execution_id,
+                            submitted_by,
+                            testrun_id,
+                            result_id,
+                            artifact_retention_days,
+                            last_error,
+                            payload_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        row["queue_item_key"],
+                        row["run_id"],
+                        row["testcase_name"],
+                        row["testcase_id"],
+                        row["suite_name"],
+                        row["project_name"],
+                        row["module_name"],
+                        row["executor_type"],
+                        row["agent_pool"],
+                        row["assigned_agent"],
+                        row["environment_profile"],
+                        row["scheduled_for"],
+                        row["queued_at"],
+                        row["started_at"],
+                        row["completed_at"],
+                        row["queue_status"],
+                        row["priority"],
+                        row["attempt_number"],
+                        row["max_attempts"],
+                        row["external_execution_id"],
+                        row["submitted_by"],
+                        row["testrun_id"],
+                        row["result_id"],
+                        row["artifact_retention_days"],
+                        row["last_error"],
+                        row["payload_json"],
+                    ))
+
+            conn.commit()
+            conn.close()
+        except Exception as exc:
+            print(f"[EXECUTION_LAB] Failed to sync queued testcases for {run_id}: {exc}")
+
+    def _merge_selected_suites(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        merged = list(existing)
+        seen = {
+            json.dumps(item, sort_keys=True, default=str)
+            for item in merged
+            if isinstance(item, dict)
+        }
+        for item in incoming or []:
+            if not isinstance(item, dict):
+                continue
+            token = json.dumps(item, sort_keys=True, default=str)
+            if token in seen:
+                continue
+            seen.add(token)
+            merged.append(item)
+        return merged
+
+    def _parse_queued_payload(raw_payload: Any) -> dict[str, Any]:
+        if not raw_payload:
+            return {}
+        if isinstance(raw_payload, dict):
+            return raw_payload
+        try:
+            return json.loads(raw_payload)
+        except Exception:
+            return {}
+
+    def _load_selected_queued_rows(queue_item_keys: list[str], actor) -> list[dict[str, Any]]:
+        if not queue_item_keys:
+            return []
+
+        create_queued_testcases_table()
+        placeholders = ", ".join("?" for _ in queue_item_keys)
+        query = f"""
+            SELECT
+                id,
+                queue_item_key,
+                run_id,
+                testcase_name,
+                testcase_id,
+                suite_name,
+                project_name,
+                module_name,
+                executor_type,
+                agent_pool,
+                assigned_agent,
+                environment_profile,
+                scheduled_for,
+                queued_at,
+                started_at,
+                completed_at,
+                queue_status,
+                priority,
+                attempt_number,
+                max_attempts,
+                external_execution_id,
+                submitted_by,
+                testrun_id,
+                result_id,
+                artifact_retention_days,
+                last_error,
+                payload_json
+            FROM [Queued testcases]
+            WHERE queue_item_key IN ({placeholders})
+        """
+        params: list[Any] = list(queue_item_keys)
+        if actor and not _is_admin(actor):
+            query += " AND submitted_by = ?"
+            params.append(actor.email)
+
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(query, params)
+        rows = cursor.fetchall()
+        conn.close()
+
+        records = []
+        for row in rows:
+            records.append({
+                "id": row[0],
+                "queue_item_key": row[1],
+                "run_id": row[2],
+                "testcase_name": row[3],
+                "testcase_id": row[4],
+                "suite_name": row[5],
+                "project_name": row[6],
+                "module_name": row[7],
+                "executor_type": row[8] or "selenium",
+                "agent_pool": row[9],
+                "assigned_agent": row[10],
+                "environment_profile": row[11],
+                "scheduled_for": row[12],
+                "queued_at": row[13],
+                "started_at": row[14],
+                "completed_at": row[15],
+                "queue_status": row[16] or "queued",
+                "priority": row[17] or "normal",
+                "attempt_number": row[18] or 0,
+                "max_attempts": row[19] or 1,
+                "external_execution_id": row[20],
+                "submitted_by": row[21],
+                "testrun_id": row[22],
+                "result_id": row[23],
+                "artifact_retention_days": row[24] or 0,
+                "last_error": row[25],
+                "payload_json": row[26],
+            })
+        return records
+
+    def _delete_queued_rows(queue_item_keys: list[str], actor) -> int:
+        if not queue_item_keys:
+            return 0
+
+        create_queued_testcases_table()
+        placeholders = ", ".join("?" for _ in queue_item_keys)
+        query = f"DELETE FROM [Queued testcases] WHERE queue_item_key IN ({placeholders})"
+        params: list[Any] = list(queue_item_keys)
+        if actor and not _is_admin(actor):
+            query += " AND submitted_by = ?"
+            params.append(actor.email)
+
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(query, params)
+        deleted_count = max(int(cursor.rowcount or 0), 0)
+        conn.commit()
+        conn.close()
+        return deleted_count
+
+    def _mark_selected_rows_started(queue_item_keys: list[str], execution_id: str) -> None:
+        if not queue_item_keys:
+            return
+        placeholders = ", ".join("?" for _ in queue_item_keys)
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(f"""
+            UPDATE [Queued testcases]
+            SET queue_status = 'running',
+                external_execution_id = ?,
+                assigned_agent = ?,
+                started_at = COALESCE(started_at, GETUTCDATE()),
+                completed_at = NULL,
+                last_error = NULL,
+                attempt_number = attempt_number + 1,
+                updated_at = GETUTCDATE()
+            WHERE queue_item_key IN ({placeholders})
+        """, [execution_id, execution_id, *queue_item_keys])
+        conn.commit()
+        conn.close()
+
+    def _finalize_selected_rows(
+        queue_rows: list[dict[str, Any]],
+        execution_id: str,
+        final_record: dict[str, Any],
+    ) -> None:
+        if not queue_rows:
+            return
+
+        result_lookup: dict[tuple[str, str], dict[str, Any]] = {}
+        for result in final_record.get("results", []) or []:
+            if not isinstance(result, dict):
+                continue
+            testcase_id = str(result.get("testcase_id") or "").strip()
+            testcase_name = str(result.get("testcase_name") or "").strip()
+            if testcase_id or testcase_name:
+                result_lookup[(testcase_id, testcase_name)] = result
+
+        final_status = str(final_record.get("status") or "failed").strip().lower()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        for row in queue_rows:
+            matched = result_lookup.get((str(row.get("testcase_id") or "").strip(), str(row.get("testcase_name") or "").strip()), {})
+            cursor.execute("""
+                UPDATE [Queued testcases]
+                SET queue_status = ?,
+                    external_execution_id = ?,
+                    assigned_agent = ?,
+                    completed_at = GETUTCDATE(),
+                    last_error = ?,
+                    testrun_id = COALESCE(?, testrun_id),
+                    result_id = COALESCE(?, result_id),
+                    updated_at = GETUTCDATE()
+                WHERE queue_item_key = ?
+            """, (
+                final_status,
+                execution_id,
+                execution_id,
+                final_record.get("error"),
+                matched.get("testrun_id"),
+                matched.get("result_id"),
+                row["queue_item_key"],
+            ))
+        conn.commit()
+        conn.close()
+
+    def _run_immediate_queue_execution(context: ServerExecutionContext, queue_rows: list[dict[str, Any]]) -> None:
+        final_record = _run_server_execution_context(context)
+        try:
+            _finalize_selected_rows(queue_rows, context.execution_id, final_record)
+        except Exception as exc:
+            print(f"[EXECUTION_LAB] Failed to finalize immediate queued execution {context.execution_id}: {exc}")
+
+    execution_orchestrator.configure_execution_lab(
+        dispatcher=_dispatch_execution_lab_run,
+        cancel_callback=_cancel_server_execution,
+        sync_callback=_sync_queued_testcases,
+    )
 
     def _is_admin(actor=None) -> bool:
         actor = actor or get_current_user()
@@ -82,6 +891,434 @@ def create_execution_blueprint(**deps):
             return None
         if not get_current_user():
             return jsonify({"error": "Authentication required"}), 401
+
+    @bp.route('/api/execution/lab/overview', methods=['GET'])
+    @require_capability('test_lab')
+    def execution_lab_overview():
+        recent_limit = request.args.get('recent_limit', default=8, type=int)
+        return jsonify(execution_orchestrator.overview(recent_limit=recent_limit)), 200
+
+    @bp.route('/api/execution/lab/queued-testcases', methods=['GET'])
+    @require_capability('test_lab')
+    def list_execution_lab_queued_testcases():
+        create_queued_testcases_table()
+        actor = get_current_user()
+        statuses = request.args.getlist('status')
+        if not statuses:
+            raw_statuses = request.args.get('status')
+            if raw_statuses:
+                statuses = [status.strip() for status in raw_statuses.split(',') if status.strip()]
+
+        try:
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            query = """
+                SELECT
+                    id,
+                    queue_item_key,
+                    run_id,
+                    testcase_name,
+                    testcase_id,
+                    suite_name,
+                    project_name,
+                    module_name,
+                    executor_type,
+                    agent_pool,
+                    assigned_agent,
+                    environment_profile,
+                    scheduled_for,
+                    queued_at,
+                    started_at,
+                    completed_at,
+                    queue_status,
+                    priority,
+                    attempt_number,
+                    max_attempts,
+                    external_execution_id,
+                    submitted_by,
+                    testrun_id,
+                    result_id,
+                    artifact_retention_days,
+                    last_error,
+                    created_at,
+                    updated_at
+                FROM [Queued testcases]
+            """
+            params: list[Any] = []
+            clauses: list[str] = []
+            if actor and not _is_admin(actor):
+                clauses.append("submitted_by = ?")
+                params.append(actor.email)
+            if statuses:
+                placeholders = ", ".join("?" for _ in statuses)
+                clauses.append(f"queue_status IN ({placeholders})")
+                params.extend(statuses)
+            if clauses:
+                query += " WHERE " + " AND ".join(clauses)
+            query += " ORDER BY COALESCE(scheduled_for, queued_at, created_at) DESC, testcase_name ASC"
+
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
+            conn.close()
+
+            items = []
+            counts: dict[str, int] = {}
+            for row in rows:
+                status = row[16] or 'queued'
+                counts[status] = counts.get(status, 0) + 1
+                items.append({
+                    'id': row[0],
+                    'queue_item_key': row[1],
+                    'run_id': row[2],
+                    'testcase_name': row[3],
+                    'testcase_id': row[4] or '',
+                    'suite_name': row[5] or '',
+                    'project_name': row[6] or '',
+                    'module_name': row[7] or '',
+                    'executor_type': row[8] or 'selenium',
+                    'agent_pool': row[9] or '',
+                    'assigned_agent': row[10] or 'Pending assignment',
+                    'environment_profile': row[11] or 'default',
+                    'scheduled_for': format_timestamp(row[12]) if row[12] else '',
+                    'queued_at': format_timestamp(row[13]) if row[13] else '',
+                    'started_at': format_timestamp(row[14]) if row[14] else '',
+                    'completed_at': format_timestamp(row[15]) if row[15] else '',
+                    'queue_status': status,
+                    'priority': row[17] or 'normal',
+                    'attempt_number': row[18] or 0,
+                    'max_attempts': row[19] or 1,
+                    'external_execution_id': row[20] or '',
+                    'submitted_by': row[21] or '',
+                    'testrun_id': row[22] or '',
+                    'result_id': row[23] or '',
+                    'artifact_retention_days': row[24] or 0,
+                    'last_error': row[25] or '',
+                    'created_at': format_timestamp(row[26]) if row[26] else '',
+                    'updated_at': format_timestamp(row[27]) if row[27] else '',
+                })
+
+            return jsonify({
+                'items': items,
+                'summary': {
+                    'total': len(items),
+                    'counts': counts,
+                }
+            }), 200
+        except Exception as exc:
+            return jsonify({'error': str(exc)}), 500
+
+    @bp.route('/api/execution/lab/queued-testcases/execute-immediately', methods=['POST'])
+    @require_capability('test_lab')
+    def execute_queued_testcases_immediately():
+        data = request.get_json() or {}
+        queue_item_keys = [
+            str(item).strip()
+            for item in (data.get('queue_item_keys') or [])
+            if str(item).strip()
+        ]
+        execution_mode = str(data.get('execution_mode') or 'sequential').strip().lower()
+        if execution_mode not in {'sequential', 'parallel'}:
+            return jsonify({'error': 'execution_mode must be sequential or parallel'}), 400
+
+        actor = get_current_user()
+        user_email = get_current_user_email()
+        if not user_email:
+            return jsonify({'error': 'Authentication required'}), 401
+        if not queue_item_keys:
+            return jsonify({'error': 'At least one queued testcase must be selected'}), 400
+
+        try:
+            selected_rows = _load_selected_queued_rows(queue_item_keys, actor)
+            if not selected_rows:
+                return jsonify({'error': 'No queued testcases found for execution'}), 404
+
+            disallowed = {'running', 'dispatching', 'cancellation_requested'}
+            active_conflicts = [row['queue_item_key'] for row in selected_rows if str(row.get('queue_status') or '').lower() in disallowed]
+            if active_conflicts:
+                return jsonify({'error': 'Some selected testcases are already running or being dispatched'}), 400
+
+            pending_by_run: dict[str, list[dict[str, Any]]] = {}
+            for row in selected_rows:
+                run_status = str(row.get('queue_status') or '').lower()
+                if run_status in {'scheduled', 'queued', 'retry_pending'} and row.get('run_id'):
+                    pending_by_run.setdefault(str(row['run_id']), []).append({
+                        'testcase_id': row.get('testcase_id'),
+                        'testcase_name': row.get('testcase_name'),
+                        'testrun_id': row.get('testrun_id'),
+                        'result_id': row.get('result_id'),
+                    })
+
+            for run_id, references in pending_by_run.items():
+                try:
+                    execution_orchestrator.dequeue_testcases(
+                        run_id,
+                        references,
+                        requested_by=user_email,
+                        reason='Dequeued for immediate execution from Queued Lab',
+                    )
+                except KeyError:
+                    print(f"[EXECUTION_LAB] Pending run {run_id} not found during immediate execution; continuing")
+
+            grouped_rows: dict[str, dict[str, Any]] = {}
+            for row in selected_rows:
+                payload = _parse_queued_payload(row.get('payload_json'))
+                test_case = payload.get('test_case') if isinstance(payload, dict) else None
+                if not isinstance(test_case, dict):
+                    test_case = {
+                        'name': row.get('testcase_name'),
+                        'testcase_id': row.get('testcase_id'),
+                        'suite_type': row.get('suite_name'),
+                        'testrun_id': row.get('testrun_id'),
+                        'result_id': row.get('result_id'),
+                        'project_name': row.get('project_name'),
+                        'module_name': row.get('module_name'),
+                        'environment_profile': row.get('environment_profile'),
+                    }
+
+                executor_type = str(row.get('executor_type') or 'selenium').strip().lower() or 'selenium'
+                metadata = {
+                    'execution_lab_run_id': str(row.get('run_id') or '').strip(),
+                    'agent_pool': str(row.get('agent_pool') or '').strip(),
+                    'environment_profile': str(row.get('environment_profile') or '').strip(),
+                    'priority': str(row.get('priority') or '').strip(),
+                    'scheduled_at': row.get('scheduled_for'),
+                    'attempt_number': max(int(row.get('attempt_number') or 0), 0) + 1,
+                    'max_attempts': max(int(row.get('max_attempts') or 1), 1),
+                    'retry_of': (
+                        str(row.get('run_id') or '').strip()
+                        if str(row.get('queue_status') or '').lower() == 'retry_pending'
+                        else ''
+                    ),
+                    'artifact_retention_days': int(row.get('artifact_retention_days') or 0),
+                    'auto_cleanup_artifacts': True,
+                }
+                group_key = json.dumps({
+                    'executor_type': executor_type,
+                    **metadata,
+                }, sort_keys=True, default=str)
+                group = grouped_rows.setdefault(group_key, {
+                    'executor_type': executor_type,
+                    'metadata': metadata,
+                    'queue_rows': [],
+                    'queue_item_keys': [],
+                    'test_cases': [],
+                    'selected_suites': [],
+                })
+                group['queue_rows'].append(row)
+                group['queue_item_keys'].append(row['queue_item_key'])
+                group['test_cases'].append(test_case)
+                group['selected_suites'] = _merge_selected_suites(
+                    group['selected_suites'],
+                    payload.get('selected_suites') if isinstance(payload, dict) else [],
+                )
+
+            batches = []
+            for group in grouped_rows.values():
+                executor_type = group['executor_type']
+                metadata = group['metadata']
+                test_cases = _enrich_server_test_cases(group['test_cases'])
+                payload = {
+                    'test_cases': test_cases,
+                    'selected_suites': group['selected_suites'],
+                    'executor_type': executor_type,
+                    'enable_isolation': True,
+                    'enable_parallel': execution_mode == 'parallel',
+                    'max_concurrent': len(test_cases) if execution_mode == 'parallel' else 1,
+                    'enable_streaming': False,
+                    'server_execution': True,
+                    'total_iterations': len(test_cases),
+                    'run_id': metadata['execution_lab_run_id'],
+                    'agent_pool': metadata['agent_pool'],
+                    'environment_profile': metadata['environment_profile'],
+                    'priority': metadata['priority'],
+                    'scheduled_at': metadata['scheduled_at'],
+                    'attempt_number': metadata['attempt_number'],
+                    'max_attempts': metadata['max_attempts'],
+                    'retry_of': metadata['retry_of'],
+                    'artifact_retention_days': metadata['artifact_retention_days'],
+                    'auto_cleanup_artifacts': metadata['auto_cleanup_artifacts'],
+                }
+                context = _prepare_server_execution_context(payload, user_email)
+                _mark_selected_rows_started(group['queue_item_keys'], context.execution_id)
+                execution_thread = threading.Thread(
+                    target=_run_immediate_queue_execution,
+                    args=(context, group['queue_rows']),
+                    daemon=True,
+                )
+                execution_thread.start()
+
+                batch_response = _build_server_execution_response(context)
+                batch_response['queue_item_keys'] = group['queue_item_keys']
+                batch_response['execution_mode'] = execution_mode
+                batches.append(batch_response)
+
+            return jsonify({
+                'success': True,
+                'execution_mode': execution_mode,
+                'batches': batches,
+            }), 200
+        except (KeyError, ValueError) as exc:
+            return jsonify({'error': str(exc)}), 400
+        except Exception as exc:
+            print(f"[EXECUTION_LAB] Immediate execution failed: {exc}")
+            return jsonify({'error': str(exc)}), 500
+
+    @bp.route('/api/execution/lab/queued-testcases/<path:queue_item_key>', methods=['DELETE'])
+    @require_capability('test_lab')
+    def delete_execution_lab_queued_testcase(queue_item_key: str):
+        actor = get_current_user()
+        user_email = get_current_user_email()
+        if not user_email:
+            return jsonify({'error': 'Authentication required'}), 401
+
+        normalized_key = unquote(queue_item_key or '').strip()
+        if not normalized_key:
+            return jsonify({'error': 'queue_item_key is required'}), 400
+
+        try:
+            selected_rows = _load_selected_queued_rows([normalized_key], actor)
+            if not selected_rows:
+                return jsonify({'error': 'Queued testcase not found'}), 404
+
+            row = selected_rows[0]
+            current_status = str(row.get('queue_status') or '').lower()
+            if current_status in {'running', 'dispatching', 'cancellation_requested'}:
+                return jsonify({'error': 'Queued testcase cannot be deleted while it is active'}), 400
+
+            removed_from_run = False
+            if current_status in {'scheduled', 'queued', 'retry_pending'} and row.get('run_id'):
+                try:
+                    execution_orchestrator.dequeue_testcases(
+                        str(row['run_id']),
+                        [{
+                            'testcase_id': row.get('testcase_id'),
+                            'testcase_name': row.get('testcase_name'),
+                            'testrun_id': row.get('testrun_id'),
+                            'result_id': row.get('result_id'),
+                        }],
+                        requested_by=user_email,
+                        reason='Deleted from Queued Lab',
+                    )
+                    removed_from_run = True
+                except KeyError:
+                    print(
+                        f"[EXECUTION_LAB] Pending run {row.get('run_id')} not found during queued delete; deleting DB row only"
+                    )
+
+            deleted_count = _delete_queued_rows([normalized_key], actor)
+            if deleted_count <= 0:
+                return jsonify({'error': 'Queued testcase could not be deleted'}), 404
+
+            return jsonify({
+                'success': True,
+                'queue_item_key': normalized_key,
+                'deleted_count': deleted_count,
+                'run_id': row.get('run_id'),
+                'removed_from_run': removed_from_run,
+            }), 200
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+
+    @bp.route('/api/execution/lab/runs', methods=['GET'])
+    @require_capability('test_lab')
+    def execution_lab_runs():
+        limit = request.args.get('limit', default=25, type=int)
+        statuses = request.args.getlist('status')
+        if not statuses:
+            raw_statuses = request.args.get('status')
+            if raw_statuses:
+                statuses = [status.strip() for status in raw_statuses.split(',') if status.strip()]
+        return jsonify({
+            'runs': execution_orchestrator.list(limit=limit, statuses=statuses or None)
+        }), 200
+
+    @bp.route('/api/execution/lab/runs', methods=['POST'])
+    @require_capability('test_lab')
+    def submit_execution_lab_run():
+        data = request.get_json() or {}
+        payload = dict(data)
+        if payload.get('test_cases'):
+            payload['test_cases'] = _enrich_server_test_cases(payload.get('test_cases') or [])
+        user_email = get_current_user_email()
+        if not user_email:
+            return jsonify({'error': 'Authentication required'}), 401
+
+        try:
+            run = execution_orchestrator.start(
+                payload=payload,
+                user_email=user_email,
+                priority=payload.get('priority', 'normal'),
+                schedule_at=payload.get('scheduled_at'),
+                agent_pool=payload.get('agent_pool'),
+                environment_profile=payload.get('environment_profile'),
+                retry_policy=payload.get('retry_policy') or {},
+                artifact_policy=payload.get('artifact_policy') or {},
+            )
+            return jsonify({'success': True, 'run': run}), 201
+        except ValueError as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
+
+    @bp.route('/api/execution/lab/runs/<run_id>', methods=['GET'])
+    @require_capability('test_lab')
+    def execution_lab_run_status(run_id):
+        run = execution_orchestrator.status(run_id)
+        if not run:
+            return jsonify({'error': 'Execution lab run not found'}), 404
+        return jsonify(run), 200
+
+    @bp.route('/api/execution/lab/runs/<run_id>/cancel', methods=['POST'])
+    @require_capability('test_lab')
+    def cancel_execution_lab_run(run_id):
+        user_email = get_current_user_email()
+        reason = (request.get_json() or {}).get('reason')
+        try:
+            run = execution_orchestrator.cancel(run_id, requested_by=user_email, reason=reason)
+            return jsonify({'success': True, 'run': run}), 200
+        except KeyError:
+            return jsonify({'success': False, 'error': 'Execution lab run not found'}), 404
+
+    @bp.route('/api/execution/lab/runs/<run_id>/retry', methods=['POST'])
+    @require_capability('test_lab')
+    def retry_execution_lab_run(run_id):
+        user_email = get_current_user_email()
+        try:
+            run = execution_orchestrator.retry(run_id, requested_by=user_email or 'system')
+            return jsonify({'success': True, 'run': run}), 201
+        except KeyError:
+            return jsonify({'success': False, 'error': 'Execution lab run not found'}), 404
+
+    @bp.route('/api/execution/lab/agent-pools', methods=['GET'])
+    @require_capability('test_lab')
+    def list_execution_lab_agent_pools():
+        return jsonify({'agent_pools': execution_orchestrator.list_agent_pools()}), 200
+
+    @bp.route('/api/execution/lab/agent-pools', methods=['POST'])
+    @require_capability('test_lab')
+    def upsert_execution_lab_agent_pool():
+        try:
+            pool = execution_orchestrator.upsert_agent_pool(request.get_json() or {})
+            return jsonify({'success': True, 'agent_pool': pool}), 200
+        except ValueError as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
+
+    @bp.route('/api/execution/lab/environment-profiles', methods=['GET'])
+    @require_capability('test_lab')
+    def list_execution_lab_environment_profiles():
+        return jsonify({'environment_profiles': execution_orchestrator.list_environment_profiles()}), 200
+
+    @bp.route('/api/execution/lab/environment-profiles', methods=['POST'])
+    @require_capability('test_lab')
+    def upsert_execution_lab_environment_profile():
+        try:
+            profile = execution_orchestrator.upsert_environment_profile(request.get_json() or {})
+            return jsonify({'success': True, 'environment_profile': profile}), 200
+        except ValueError as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
+
+    @bp.route('/api/execution/lab/artifacts/prune', methods=['POST'])
+    @require_capability('test_lab')
+    def prune_execution_lab_artifacts():
+        return jsonify({'success': True, 'result': execution_orchestrator.prune_artifacts()}), 200
 
     @bp.route('/api/debug/vnc-counts', methods=['GET'])
     def debug_vnc_counts():
@@ -639,224 +1876,23 @@ def create_execution_blueprint(**deps):
         """Execute tests on server with optional live streaming"""
         try:
             print("[SERVER_EXECUTE] Starting server execution...")
-    
             data = request.get_json() or {}
             user_email = get_current_user_email()
 
             if not user_email:
                 return jsonify({'error': 'Authentication required'}), 401
-    
-            test_cases = data.get('test_cases', [])
-            selected_suites = data.get('selected_suites', [])
-            executor_type = data.get('executor_type', 'selenium')
-            enable_isolation = data.get('enable_isolation', True)
-            enable_parallel = data.get('enable_parallel', False)
-            max_concurrent = data.get('max_concurrent', 3)
-            enable_streaming = data.get('enable_streaming', True)
-    
-            if not test_cases:
-                return jsonify({'error': 'No test cases provided'}), 400
-    
-            execution_id = f"server_exec_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
-    
-            print(f"[SERVER_EXECUTE] Params:")
-            print(f"  execution_id={execution_id}")
-            print(f"  executor={executor_type}")
-            print(f"  streaming={enable_streaming}")
-            print(f"  user={user_email}")
-            
-            enriched_test_cases = []
-            for tc in test_cases:
-                enriched_tc = tc.copy()
-                testcase_name = enriched_tc.get('name')
-                # Normalize value-set flags for server execution payloads from UI
-                if 'value_set_index' not in enriched_tc and 'valueSetIndex' in enriched_tc:
-                    enriched_tc['value_set_index'] = enriched_tc.get('valueSetIndex')
-                if 'with_values' not in enriched_tc:
-                    execution_mode = str(enriched_tc.get('executionMode', '') or '').lower()
-                    enriched_tc['with_values'] = execution_mode == 'with_value'
-                # FIX: Use actual suite_type from test case, don't default to "regression" unless truly missing
-                suite_type = enriched_tc.get('suite_type') or enriched_tc.get('testsuitename')
-                if not suite_type:
-                    # Only default to regression if no suite type is provided at all
-                    suite_type = "regression"
-                    print(f"[SERVER_EXEC] No suite_type provided for {testcase_name}, defaulting to 'regression'")
-                else:
-                    print(f"[SERVER_EXEC] Using suite_type from test case: '{suite_type}' for {testcase_name}")
-                
-                if not enriched_tc.get('testcase_id'):
-                    enriched_tc['testcase_id'] = f"TC_{testcase_name}_001"
-                
-                if not enriched_tc.get('testrun_id'):
-                    try:
-                        enriched_tc['testrun_id'] = generate_testrun_id(suite_type, testcase_name)
-                    except Exception as e:
-                        print(f"[SERVER_EXECUTE] Error generating testrun_id: {e}")
-                        enriched_tc['testrun_id'] = f"{suite_type}_{testcase_name}_TR001"
-                
-                if not enriched_tc.get('result_id') and enriched_tc.get('testrun_id'):
-                    try:
-                        enriched_tc['result_id'] = generate_result_id(enriched_tc['testcase_id'], enriched_tc['testrun_id'])
-                    except Exception as e:
-                        print(f"[SERVER_EXECUTE] Error generating result_id: {e}")
-                        enriched_tc['result_id'] = "TC001_TR001"
-                
-                enriched_test_cases.append(enriched_tc)
-                print(f"[SERVER_EXECUTE] - {testcase_name}: TC_ID={enriched_tc['testcase_id']}, TR_ID={enriched_tc.get('testrun_id')}, Result_ID={enriched_tc.get('result_id')}")
-            
-            test_cases = enriched_test_cases
-    
-            vnc_session_info = None
-            
-            if enable_streaming and user_email:
-                print(f"[VNC] Creating VNC session for user: {user_email}")
-                try:
-                    # Retry VNC session creation with exponential backoff
-                    max_attempts = 3
-                    for attempt in range(max_attempts):
-                        print(f"[VNC] Attempt {attempt + 1}/{max_attempts} to create VNC session")
-                        
-                        vnc_session_info = vnc_manager.start_streaming_session(user_email, execution_id)
-                        if vnc_session_info:
-                            print(f"[VNC] Session created on attempt {attempt + 1}: {vnc_session_info.get('novnc_url')}")
-                            break
-                        else:
-                            print(f"[VNC] Failed to create VNC session on attempt {attempt + 1}")
-                            if attempt < max_attempts - 1:
-                                retry_delay = 2 ** attempt  # 1s, 2s, 4s
-                                print(f"[VNC] Retrying in {retry_delay}s...")
-                                time.sleep(retry_delay)
-                    
-                    if not vnc_session_info:
-                        print(f"[VNC] Failed to create VNC session after {max_attempts} attempts")
-                        
-                except Exception as vnc_error:
-                    print(f"[VNC] Error creating VNC session: {str(vnc_error)}")
-                    vnc_session_info = None
-    
-            server_manager = ServerExecutionManager(
-                execution_id=execution_id,
-                test_cases=test_cases,
-                selected_suites=selected_suites,
-                executor_type=executor_type,
-                enable_isolation=enable_isolation,
-                enable_parallel=enable_parallel,
-                max_concurrent=max_concurrent,
-                enable_streaming=enable_streaming,
-                user_email=user_email,
-                vnc_session_info=vnc_session_info,
-            )
-    
-            execution_results[execution_id] = {
-                'status': 'running',
-                'execution_id': execution_id,
-                'user_email': user_email,
-                'started_at': format_timestamp(datetime.now(pytz.timezone('Asia/Kolkata'))),
-                'executor_type': executor_type,
-                'test_cases_count': len(test_cases),
-                'results': []
-            }
-    
-            def run_execution():
-                try:
-                    print(f"[SERVER_EXECUTE] Background execution started: {execution_id}")
-                    results = server_manager.execute()
-                    print(f"[SERVER_EXECUTE] Background execution completed: {execution_id}")
-    
-                    results = results or []
-                    pass_count = 0
-                    fail_count = 0
-                    for result in results:
-                        final_status = str(result.get('overall_status') or result.get('status') or '').upper()
-                        if final_status == 'PASS':
-                            pass_count += 1
-                        else:
-                            fail_count += 1
-    
-                    if results:
-                        for result in results:
-                            try:
-                                store_selenium_results(
-                                    result.get('testcase_name', 'Unknown'),
-                                    result,
-                                    user_email
-                                )
-                            except Exception as store_err:
-                                print(f"[SERVER_STORE] Error storing result: {store_err}")
-    
-                    try:
-                        auto_generate_allure_report()
-                    except Exception as report_err:
-                        print(f"[ALLURE] Report generation failed: {report_err}")
-    
-                    execution_results[execution_id] = {
-                        'status': 'completed',
-                        'execution_id': execution_id,
-                        'user_email': user_email,
-                        'started_at': execution_results.get(execution_id, {}).get('started_at'),
-                        'completed_at': format_timestamp(datetime.now(pytz.timezone('Asia/Kolkata'))),
-                        'executor_type': executor_type,
-                        'test_cases_count': len(test_cases),
-                        'results': results,
-                        'summary': {
-                            'total': len(results),
-                            'passed': pass_count,
-                            'failed': fail_count
-                        }
-                    }
-    
-                except Exception as e:
-                    print(f"[SERVER_EXECUTE] Execution failed: {e}")
-                    import traceback
-                    traceback.print_exc()
-                    execution_results[execution_id] = {
-                        'status': 'failed',
-                        'execution_id': execution_id,
-                        'user_email': user_email,
-                        'started_at': execution_results.get(execution_id, {}).get('started_at'),
-                        'completed_at': format_timestamp(datetime.now(pytz.timezone('Asia/Kolkata'))),
-                        'executor_type': executor_type,
-                        'test_cases_count': len(test_cases),
-                        'error': str(e),
-                        'results': []
-                    }
-    
+            context = _prepare_server_execution_context(data, user_email)
+
             execution_thread = threading.Thread(
-                target=run_execution,
-                daemon=True
+                target=_run_server_execution_context,
+                args=(context,),
+                daemon=True,
             )
             execution_thread.start()
-    
-            novnc_url = ""
-            session_id = ""
-            if vnc_session_info:
-                novnc_url = vnc_session_info.get("novnc_url", "")
-                session_id = vnc_session_info.get("session_id", "")
-    
-            status = server_manager.get_status()
-            response = {
-                "success": True,
-                "execution_id": execution_id,
-                "execution_mode": "server",
-                "executor_type": executor_type,
-                "test_cases_count": len(test_cases),
-                "parallel_execution": enable_parallel,
-                "max_concurrent": max_concurrent if enable_parallel else 1,
-                "streaming_active": enable_streaming,
-                "vnc_status": status.get("vnc_status", {
-                    "vnc_failed": False,
-                    "running_headless": False,
-                    "execution_mode": "vnc"
-                })
-            }
-    
-            if novnc_url:
-                response["novnc_url"] = novnc_url
-            if session_id:
-                response["session_id"] = session_id
-    
-            return jsonify(response), 200
-    
+
+            return jsonify(_build_server_execution_response(context)), 200
+        except ValueError as exc:
+            return jsonify({"success": False, "error": str(exc)}), 400
         except Exception as e:
             print(f"[SERVER_EXECUTE_ERROR] {e}")
             import traceback
@@ -893,7 +1929,9 @@ def create_execution_blueprint(**deps):
                 'test_cases_count': execution_data.get('test_cases_count', 0),
                 'summary': execution_data.get('summary', {}),
                 'results': execution_data.get('results', []),
-                'error': execution_data.get('error')
+                'error': execution_data.get('error'),
+                'cancel_requested': execution_data.get('cancel_requested', False),
+                'cancel_reason': execution_data.get('cancel_reason'),
             }), 200
         except Exception as e:
             print(f"[SERVER_EXECUTE_STATUS_ERROR] {e}")
@@ -901,7 +1939,31 @@ def create_execution_blueprint(**deps):
                 'success': False,
                 'error': str(e)
             }), 500
-    
+
+    @bp.route('/api/execute/server/cancel/<execution_id>', methods=['POST'])
+    def cancel_execute_server(execution_id):
+        try:
+            execution_data = execution_results.get(execution_id)
+            if not execution_data:
+                return jsonify({'error': 'Execution not found'}), 404
+
+            owner_email = execution_data.get('user_email')
+            current_user_email = get_current_user_email()
+            if owner_email and owner_email != current_user_email and not _is_admin():
+                return jsonify({'error': 'Not authorized to cancel this execution'}), 403
+
+            cancelled = _cancel_server_execution(
+                execution_id,
+                (request.get_json() or {}).get('reason'),
+            )
+            if not cancelled:
+                return jsonify({'error': 'Execution cannot be cancelled'}), 409
+
+            return jsonify({'success': True, 'execution_id': execution_id}), 200
+        except Exception as e:
+            print(f"[SERVER_EXECUTE_CANCEL_ERROR] {e}")
+            return jsonify({'error': str(e)}), 500
+
     
     # Test Execution API - This will integrate with both Selenium and Playwright
     @bp.route('/api/execute/<testcase_name>', methods=['POST'])
@@ -1014,7 +2076,8 @@ def create_execution_blueprint(**deps):
     
             # Get project and module info for the testcase to generate correct table name
             metadata_query = """
-                SELECT COALESCE(p1.name, p2.name, 'Unknown') as project_name,
+                SELECT tc.id,
+                       COALESCE(p1.name, p2.name, 'Unknown') as project_name,
                        COALESCE(m.module_name, 'Unknown') as module_name
                 FROM TestCases tc
                 LEFT JOIN Modules m ON tc.module_id = m.id
@@ -1037,36 +2100,62 @@ def create_execution_blueprint(**deps):
                     'testcase_name': testcase_name
                 }
 
-            project_name = metadata[0]
-            module_name = metadata[1]
+            resolved_testcase_id = metadata[0]
+            project_name = metadata[1]
+            module_name = metadata[2]
             table_name = generate_unique_table_name(project_name, module_name, testcase_name)
     
             print(f"[SEARCH] Looking for test steps in table: {table_name}")
 
-            # Check if table exists
-            cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'", (table_name,))
-            if cursor.fetchone()[0] == 0:
-                conn.close()
-                print(f"[ERROR] Test case table '{table_name}' not found")
-                return {
-                    'success': False,
-                    'error': f'Test case table "{table_name}" does not exist. Please create test steps first.',
-                    'testcase_name': testcase_name
-                }
-    
-            cursor.execute(f"SELECT tc_id, step_no, test_step_description, element_name, action_type, xpath, [values] FROM [{table_name}] ORDER BY step_no")
-    
             test_steps = []
-            for row in cursor.fetchall():
-                test_steps.append({
-                    'tc_id': row[0],
-                    'step_no': row[1],
-                    'test_step_description': row[2],
-                    'element_name': row[3],
-                    'action_type': row[4],
-                    'xpath': row[5],
-                    'values': row[6]
-                })
+            execution_mode = str(request_data.get('execution_mode') or request_data.get('executionMode') or '').lower() if request_data else ''
+            dataset_row_index = request_data.get('dataset_row_index') if request_data else None
+            if dataset_row_index is None and request_data:
+                dataset_row_index = request_data.get('datasetRowIndex')
+
+            if execution_mode == 'with_dataset' and dataset_row_index is not None:
+                try:
+                    dataset_execution = design_service.compile_testcase_dataset_iteration(
+                        conn,
+                        testcase_id=int(resolved_testcase_id),
+                        row_index=int(dataset_row_index),
+                        actor_email=actor.email,
+                        is_admin=_is_admin(actor),
+                    )
+                    if dataset_execution.get('found'):
+                        test_steps = dataset_execution.get('compiled_steps') or []
+                        print(
+                            f"[DATASET_EXEC] Using reusable dataset row {dataset_row_index} "
+                            f"for {testcase_name}: {len(test_steps)} compiled steps"
+                        )
+                except Exception as dataset_error:
+                    print(f"[DATASET_EXEC] Failed to compile reusable dataset steps for {testcase_name}: {dataset_error}")
+                    traceback.print_exc()
+
+            if not test_steps:
+                # Check if table exists
+                cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'", (table_name,))
+                if cursor.fetchone()[0] == 0:
+                    conn.close()
+                    print(f"[ERROR] Test case table '{table_name}' not found")
+                    return {
+                        'success': False,
+                        'error': f'Test case table "{table_name}" does not exist. Please create test steps first.',
+                        'testcase_name': testcase_name
+                    }
+        
+                cursor.execute(f"SELECT tc_id, step_no, test_step_description, element_name, action_type, xpath, [values] FROM [{table_name}] ORDER BY step_no")
+        
+                for row in cursor.fetchall():
+                    test_steps.append({
+                        'tc_id': row[0],
+                        'step_no': row[1],
+                        'test_step_description': row[2],
+                        'element_name': row[3],
+                        'action_type': row[4],
+                        'xpath': row[5],
+                        'values': row[6]
+                    })
     
             cursor.close()  # Close cursor before closing connection
             conn.close()

@@ -9,6 +9,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { buildApiUrl } from '@/config/api';
 import { formatExecutionDate } from '@/lib/utils';
+import { executionLabService, type ExecutionLabRun } from '@/services/executionLabService';
 
 interface StepResult {
     tc_id: string;
@@ -51,6 +52,22 @@ interface TestResult {
     agentid?: string;
     username?: string;
     role?: string;
+    executor_type?: string;
+    execution_lab_run_id?: string;
+    execution_lab_status?: string;
+    agent_pool?: string;
+    environment_profile?: string;
+    priority?: string;
+    scheduled_at?: string;
+    attempt_number?: number;
+    max_attempts?: number;
+    retry_of?: string;
+    retry_backoff_seconds?: number;
+    artifact_retention_days?: number;
+    artifact_expires_at?: string;
+    auto_cleanup_artifacts?: boolean | null;
+    allure_report_url?: string;
+    external_execution_id?: string;
 }
 
 interface TestResultsDashboardProps {
@@ -63,6 +80,7 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
     onBack
 }) => {
     const [testResults, setTestResults] = useState<TestResult[]>([]);
+    const [executionLabRun, setExecutionLabRun] = useState<ExecutionLabRun | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [allureStatus, setAllureStatus] = useState<{available: boolean, report_ready: boolean, report_url?: string}>({available: false, report_ready: false});
     const isMountedRef = useRef(true);
@@ -92,6 +110,43 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
             console.error('Failed to check Allure status:', error);
         }
     }, []);
+
+    const loadExecutionLabContext = useCallback(async (resultsArray: Array<Partial<TestResult>>) => {
+        const candidates = new Set<string>();
+        const addCandidate = (value: unknown) => {
+            const token = typeof value === 'string' || typeof value === 'number'
+                ? String(value).trim()
+                : '';
+            if (token) {
+                candidates.add(token);
+            }
+        };
+
+        addCandidate(selectedTestCase?.execution_id);
+        resultsArray.forEach((result) => {
+            addCandidate(result.result_id);
+            addCandidate(result.testrun_id);
+        });
+
+        for (const candidate of candidates) {
+            try {
+                const run = await executionLabService.findRunByReference(candidate);
+                if (run) {
+                    if (isMountedRef.current) {
+                        setExecutionLabRun(run);
+                    }
+                    return;
+                }
+            } catch (error) {
+                console.error('Failed to load execution lab context:', error, 'candidate:', candidate);
+                break;
+            }
+        }
+
+        if (isMountedRef.current) {
+            setExecutionLabRun(null);
+        }
+    }, [selectedTestCase?.execution_id]);
 
     const loadTestResults = useCallback(async () => {
         if (!isMountedRef.current) return;
@@ -139,9 +194,11 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
                 if (isMountedRef.current) {
                     setTestResults(parsedData);
                 }
+                await loadExecutionLabContext(parsedData);
             } else if (isMountedRef.current) {
                 console.error('Failed to load test results');
                 setTestResults([]);
+                setExecutionLabRun(null);
                 toast({
                     title: "No Results Found",
                     description: "No test execution results found for this test case",
@@ -152,6 +209,7 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
             if (isMountedRef.current) {
                 console.error('Error loading test results:', error);
                 setTestResults([]);
+                setExecutionLabRun(null);
                 toast({
                     title: "Error",
                     description: "Failed to load test results",
@@ -163,7 +221,7 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
                 setIsLoading(false);
             }
         }
-    }, [selectedTestCase?.name, selectedTestCase?.execution_id, toast]);
+    }, [loadExecutionLabContext, selectedTestCase?.name, selectedTestCase?.execution_id, toast]);
 
     // Load test results when component mounts or selectedTestCase changes
     useEffect(() => {
@@ -183,6 +241,69 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
     };
 
     const summary = calculateSummary();
+    const primaryResult = testResults[0];
+    const persistedManagedRun: ExecutionLabRun | null =
+        !executionLabRun && primaryResult?.execution_lab_run_id
+            ? {
+                run_id: primaryResult.execution_lab_run_id,
+                status: primaryResult.execution_lab_status || primaryResult.status?.toLowerCase() || 'completed',
+                submitted_by: primaryResult.username || '',
+                agent_pool: primaryResult.agent_pool || '',
+                environment_profile: primaryResult.environment_profile || '',
+                priority: primaryResult.priority || 'normal',
+                submitted_at: primaryResult.execution_date || '',
+                scheduled_at: primaryResult.scheduled_at || null,
+                started_at: primaryResult.start_time || null,
+                completed_at: primaryResult.end_time || primaryResult.execution_date || null,
+                attempts: primaryResult.attempt_number || 0,
+                max_attempts: primaryResult.max_attempts || 1,
+                artifact_retention_days: primaryResult.artifact_retention_days || 0,
+                artifact_expires_at: primaryResult.artifact_expires_at || null,
+                auto_cleanup_artifacts: primaryResult.auto_cleanup_artifacts ?? true,
+                external_execution_id: primaryResult.external_execution_id || null,
+                retry_of: primaryResult.retry_of || null,
+                error: primaryResult.error_message || null,
+            }
+            : null;
+    const effectiveManagedRun = executionLabRun || persistedManagedRun;
+
+    const managedRunStatusClass = (status?: string) => {
+        switch ((status || '').toLowerCase()) {
+            case 'completed':
+                return 'bg-green-500/20 text-green-700';
+            case 'failed':
+            case 'cancelled':
+                return 'bg-red-500/20 text-red-700';
+            case 'running':
+            case 'dispatching':
+                return 'bg-blue-500/20 text-blue-700';
+            case 'queued':
+            case 'scheduled':
+            case 'retry_pending':
+            case 'cancellation_requested':
+                return 'bg-amber-500/20 text-amber-700';
+            default:
+                return 'bg-slate-500/20 text-slate-700';
+        }
+    };
+
+    const managedExecutionDetails = effectiveManagedRun ? [
+        { label: 'Run ID', value: effectiveManagedRun.run_id },
+        { label: 'Environment Profile', value: effectiveManagedRun.environment_profile },
+        { label: 'Agent Pool', value: effectiveManagedRun.agent_pool },
+        { label: 'Executor Type', value: primaryResult?.executor_type?.toUpperCase() || 'N/A' },
+        { label: 'Priority', value: effectiveManagedRun.priority || 'normal' },
+        { label: 'Attempt / Max Attempts', value: `${effectiveManagedRun.attempts} / ${effectiveManagedRun.max_attempts}` },
+        { label: 'External Execution ID', value: effectiveManagedRun.external_execution_id || 'Pending assignment' },
+        { label: 'Submitted By', value: effectiveManagedRun.submitted_by || 'N/A' },
+        { label: 'Scheduled At', value: formatExecutionDate(effectiveManagedRun.scheduled_at, { fallback: 'Immediate dispatch' }) },
+        { label: 'Started At', value: formatExecutionDate(effectiveManagedRun.started_at, { fallback: 'Not started' }) },
+        { label: 'Completed At', value: formatExecutionDate(effectiveManagedRun.completed_at, { fallback: 'In progress' }) },
+        { label: 'Artifact Retention', value: `${effectiveManagedRun.artifact_retention_days ?? 0} day(s)` },
+        { label: 'Artifact Expiry', value: formatExecutionDate(effectiveManagedRun.artifact_expires_at, { fallback: 'Calculated after completion' }) },
+        { label: 'Auto Cleanup', value: effectiveManagedRun.auto_cleanup_artifacts ? 'Enabled' : 'Disabled' },
+    ] : [];
+    const singleResultManagedFallback = testResults.length === 1 ? effectiveManagedRun : null;
 
     const handleExportResults = () => {
         toast({
@@ -443,6 +564,59 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
                 </CardContent>
             </Card>
 
+            {effectiveManagedRun && (
+                <Card className="bg-slate-50 border-slate-200">
+                    <CardHeader>
+                        <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                            <div>
+                                <CardTitle className="text-gray-900">Managed Execution Context</CardTitle>
+                                <p className="text-sm text-gray-600 mt-2">
+                                    This result came from the execution lab, so it includes queueing, scheduling, retry, and artifact retention details.
+                                </p>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                                <Badge className={managedRunStatusClass(effectiveManagedRun.status)}>
+                                    Final Status: {effectiveManagedRun.status}
+                                </Badge>
+                                <Badge className="bg-slate-200 text-slate-700">
+                                    {effectiveManagedRun.environment_profile}
+                                </Badge>
+                                <Badge className="bg-slate-200 text-slate-700">
+                                    {effectiveManagedRun.agent_pool}
+                                </Badge>
+                            </div>
+                        </div>
+                    </CardHeader>
+                    <CardContent className="space-y-4">
+                        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+                            {managedExecutionDetails.map((detail) => (
+                                <div key={detail.label} className="rounded-lg border border-slate-200 bg-white p-4">
+                                    <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{detail.label}</p>
+                                    <p className="mt-2 break-words text-sm font-semibold text-slate-900">{detail.value}</p>
+                                </div>
+                            ))}
+                        </div>
+
+                        {(effectiveManagedRun.error || effectiveManagedRun.retry_of) && (
+                            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                                {effectiveManagedRun.error && (
+                                    <div className="rounded-lg border border-red-200 bg-red-50 p-4">
+                                        <p className="text-xs font-medium uppercase tracking-wide text-red-600">Execution Lab Error</p>
+                                        <p className="mt-2 text-sm text-red-700">{effectiveManagedRun.error}</p>
+                                    </div>
+                                )}
+                                {effectiveManagedRun.retry_of && (
+                                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-4">
+                                        <p className="text-xs font-medium uppercase tracking-wide text-amber-700">Retry Of</p>
+                                        <p className="mt-2 text-sm font-semibold text-amber-800">{effectiveManagedRun.retry_of}</p>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </CardContent>
+                </Card>
+            )}
+
             {/* Detailed Step Results Table */}
             <Card className="bg-white backdrop-blur-sm border-gray-200">
                 <CardHeader>
@@ -561,7 +735,7 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
             <Card className="bg-white backdrop-blur-sm border-gray-200">
                 <CardHeader>
                     <CardTitle className="text-gray-900">Execution History</CardTitle>
-                    <p className="text-gray-600 text-sm">All test execution results stored in {selectedTestCase?.name}_Results table</p>
+                    <p className="text-gray-600 text-sm">All test execution results stored in the `selenium_results` history table.</p>
                 </CardHeader>
                 <CardContent>
                     <div className="overflow-x-auto">
@@ -572,11 +746,13 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
                                     <th className="text-left py-3 px-2 text-gray-600">Test Run ID</th>
                                     <th className="text-left py-3 px-2 text-gray-600">Result ID</th>
                                     <th className="text-left py-3 px-2 text-gray-600">Execution Mode</th>
+                                    <th className="text-left py-3 px-2 text-gray-600">Managed Lab</th>
+                                    <th className="text-left py-3 px-2 text-gray-600">Schedule / Retry</th>
+                                    <th className="text-left py-3 px-2 text-gray-600">Artifacts / Report</th>
                                     <th className="text-left py-3 px-2 text-gray-600">Status</th>
                                     <th className="text-left py-3 px-2 text-gray-600">Steps</th>
                                     <th className="text-left py-3 px-2 text-gray-600">Duration</th>
                                     <th className="text-left py-3 px-2 text-gray-600">Execution Date</th>
-                                    <th className="text-left py-3 px-2 text-gray-600">Agent ID</th>
                                     <th className="text-left py-3 px-2 text-gray-600">User</th>
                                     <th className="text-left py-3 px-2 text-gray-600">Role</th>
                                     <th className="text-left py-3 px-2 text-gray-600">Error</th>
@@ -611,6 +787,77 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
                                             }>
                                                 {result.execution_mode === 'agent' ? 'Local Agent' : 'Server'}
                                             </Badge>
+                                        </td>
+                                        <td className="py-3 px-2">
+                                            <div className="rounded border border-slate-200 bg-slate-50 p-2 min-w-[220px]">
+                                                <div className="text-xs text-slate-500">Run</div>
+                                                <div className="font-mono text-xs text-slate-900 break-all">
+                                                    {result.execution_lab_run_id || singleResultManagedFallback?.run_id || 'Direct execution'}
+                                                </div>
+                                                <div className="mt-2 text-xs text-slate-500">Pool / Env</div>
+                                                <div className="text-sm text-slate-900">
+                                                    {(result.agent_pool || singleResultManagedFallback?.agent_pool || 'N/A')} / {(result.environment_profile || singleResultManagedFallback?.environment_profile || 'default')}
+                                                </div>
+                                                <div className="mt-2 flex flex-wrap gap-2">
+                                                    <Badge className="bg-slate-200 text-slate-700">
+                                                        {(result.priority || singleResultManagedFallback?.priority || 'normal')} priority
+                                                    </Badge>
+                                                    {(result.execution_lab_status || singleResultManagedFallback?.status) && (
+                                                        <Badge className={managedRunStatusClass(result.execution_lab_status || singleResultManagedFallback?.status)}>
+                                                            {result.execution_lab_status || singleResultManagedFallback?.status}
+                                                        </Badge>
+                                                    )}
+                                                </div>
+                                                <div className="mt-2 text-xs text-slate-500">External Execution</div>
+                                                <div className="font-mono text-xs text-slate-700 break-all">
+                                                    {result.external_execution_id || singleResultManagedFallback?.external_execution_id || result.agentid || 'N/A'}
+                                                </div>
+                                            </div>
+                                        </td>
+                                        <td className="py-3 px-2">
+                                            <div className="rounded border border-amber-200 bg-amber-50 p-2 min-w-[220px]">
+                                                <div className="text-xs text-amber-700">Scheduled</div>
+                                                <div className="text-sm text-amber-900">
+                                                    {formatExecutionDate(result.scheduled_at || singleResultManagedFallback?.scheduled_at, { fallback: 'Immediate dispatch' })}
+                                                </div>
+                                                <div className="mt-2 text-xs text-amber-700">Attempt / Max</div>
+                                                <div className="text-sm font-semibold text-amber-900">
+                                                    {(result.attempt_number || singleResultManagedFallback?.attempts || 0)} / {(result.max_attempts || singleResultManagedFallback?.max_attempts || 1)}
+                                                </div>
+                                                <div className="mt-2 text-xs text-amber-700">Retry</div>
+                                                <div className="text-xs text-amber-900 break-all">
+                                                    {result.retry_of || singleResultManagedFallback?.retry_of || (
+                                                        (result.retry_backoff_seconds || 0) > 0 ? `Backoff ${result.retry_backoff_seconds}s` : 'No retry chain'
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </td>
+                                        <td className="py-3 px-2">
+                                            <div className="rounded border border-purple-200 bg-purple-50 p-2 min-w-[220px]">
+                                                <div className="text-xs text-purple-700">Retention</div>
+                                                <div className="text-sm text-purple-900">
+                                                    {(result.artifact_retention_days ?? singleResultManagedFallback?.artifact_retention_days ?? 0)} day(s)
+                                                </div>
+                                                <div className="mt-2 text-xs text-purple-700">Expiry</div>
+                                                <div className="text-xs text-purple-900">
+                                                    {formatExecutionDate(result.artifact_expires_at || singleResultManagedFallback?.artifact_expires_at, { fallback: 'Pending completion' })}
+                                                </div>
+                                                <div className="mt-2 text-xs text-purple-700">Cleanup</div>
+                                                <div className="text-xs text-purple-900">
+                                                    {(result.auto_cleanup_artifacts ?? singleResultManagedFallback?.auto_cleanup_artifacts) ? 'Enabled' : 'Disabled'}
+                                                </div>
+                                                {(result.allure_report_url || allureStatus.report_url) && (
+                                                    <Button
+                                                        variant="outline"
+                                                        size="sm"
+                                                        className="mt-3 border-purple-200 text-purple-700 hover:bg-purple-100"
+                                                        onClick={() => window.open(result.allure_report_url || allureStatus.report_url, '_blank')}
+                                                    >
+                                                        <BarChart3 className="w-4 h-4 mr-2" />
+                                                        Allure Report
+                                                    </Button>
+                                                )}
+                                            </div>
                                         </td>
                                         <td className="py-3 px-2">
                                             <Badge className={
@@ -701,14 +948,6 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
                                             })()}
                                         </td>
                                         <td className="py-3 px-2">
-                                            <div className="bg-indigo-50 p-2 rounded border border-indigo-200 max-w-xs">
-                                                <span className="text-xs font-medium text-indigo-700">Agent:</span>
-                                                <div className="font-mono text-sm text-indigo-900 truncate" title={result.agentid || 'N/A'}>
-                                                    {result.agentid || 'N/A'}
-                                                </div>
-                                            </div>
-                                        </td>
-                                        <td className="py-3 px-2">
                                             <div className="bg-orange-50 p-2 rounded border border-orange-200 max-w-xs">
                                                 <span className="text-xs font-medium text-orange-700">User:</span>
                                                 <div className="font-mono text-sm text-orange-900 truncate" title={result.username || 'N/A'}>
@@ -743,7 +982,7 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
                 </Button>
 
                 <div className="text-sm text-gray-600">
-                    Results automatically saved to database: {selectedTestCase?.name}_Results
+                    Results automatically saved to `selenium_results`
                 </div>
             </div>
         </div>

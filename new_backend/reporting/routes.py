@@ -32,6 +32,120 @@ def create_reporting_blueprint(**deps):
         actor = actor or get_current_user()
         return bool(actor and actor.role == "Admin")
 
+    RESULT_SELECT_COLUMNS = """
+        id,
+        testcase_name,
+        projectname,
+        modulename,
+        testsuitename,
+        testcasename,
+        status,
+        total_steps,
+        passed_steps,
+        failed_steps,
+        skipped_steps,
+        execution_time,
+        start_time,
+        end_time,
+        error_message,
+        step_details,
+        browser_info,
+        created_date,
+        testcase_id,
+        testrun_id,
+        result_id,
+        username,
+        role,
+        executor_type,
+        page,
+        user_email,
+        execution_lab_run_id,
+        execution_lab_status,
+        agent_pool,
+        environment_profile,
+        priority,
+        scheduled_at,
+        attempt_number,
+        max_attempts,
+        retry_of,
+        retry_backoff_seconds,
+        artifact_retention_days,
+        artifact_expires_at,
+        auto_cleanup_artifacts,
+        allure_report_url,
+        external_execution_id
+    """
+
+    def _parse_step_details(raw_value):
+        if not raw_value:
+            return []
+        if isinstance(raw_value, list):
+            return raw_value
+        try:
+            parsed = json.loads(raw_value)
+        except Exception:
+            return []
+        if isinstance(parsed, list):
+            return parsed
+        if isinstance(parsed, dict) and isinstance(parsed.get('steps'), list):
+            return parsed['steps']
+        return []
+
+    def _serialize_result_row(row, columns):
+        data = dict(zip(columns, row))
+        step_results = _parse_step_details(data.get('step_details'))
+        execution_mode = 'server' if data.get('external_execution_id') else 'agent'
+        return {
+            'id': data.get('id'),
+            'testcase_name': data.get('testcase_name'),
+            'projectname': data.get('projectname') or '',
+            'modulename': data.get('modulename') or '',
+            'testsuitename': data.get('testsuitename') or '',
+            'testcasename': data.get('testcasename') or '',
+            'execution_id': data.get('result_id') or data.get('external_execution_id') or f"EXEC_{data.get('id')}",
+            'status': data.get('status'),
+            'total_steps': data.get('total_steps') or 0,
+            'passed_steps': data.get('passed_steps') or 0,
+            'failed_steps': data.get('failed_steps') or 0,
+            'skipped_steps': data.get('skipped_steps') or 0,
+            'execution_time': data.get('execution_time') or '',
+            'start_time': format_timestamp(data.get('start_time')) if data.get('start_time') else None,
+            'end_time': format_timestamp(data.get('end_time')) if data.get('end_time') else None,
+            'error_message': data.get('error_message') or '',
+            'step_details': step_results,
+            'step_results': step_results,
+            'browser_info': data.get('browser_info') or '',
+            'created_date': format_timestamp(data.get('created_date')) if data.get('created_date') else None,
+            'execution_date': format_timestamp(data.get('created_date')) if data.get('created_date') else None,
+            'testcase_id': data.get('testcase_id') or '',
+            'testrun_id': data.get('testrun_id') or '',
+            'result_id': data.get('result_id') or '',
+            'tc_id': data.get('testcase_id') or '',
+            'test_mode': data.get('testsuitename') or 'Automated',
+            'test_data': f"Browser: {data.get('browser_info')}" if data.get('browser_info') else 'Browser: Chrome',
+            'username': data.get('username') or '',
+            'role': data.get('role') or '',
+            'executor_type': data.get('executor_type') or 'selenium',
+            'page': data.get('page') or '',
+            'user_email': data.get('user_email') or '',
+            'execution_mode': execution_mode,
+            'execution_lab_run_id': data.get('execution_lab_run_id') or '',
+            'execution_lab_status': data.get('execution_lab_status') or '',
+            'agent_pool': data.get('agent_pool') or '',
+            'environment_profile': data.get('environment_profile') or '',
+            'priority': data.get('priority') or '',
+            'scheduled_at': data.get('scheduled_at') or '',
+            'attempt_number': data.get('attempt_number') or 0,
+            'max_attempts': data.get('max_attempts') or 1,
+            'retry_of': data.get('retry_of') or '',
+            'retry_backoff_seconds': data.get('retry_backoff_seconds') or 0,
+            'artifact_retention_days': data.get('artifact_retention_days') or 0,
+            'artifact_expires_at': data.get('artifact_expires_at') or '',
+            'auto_cleanup_artifacts': bool(data.get('auto_cleanup_artifacts')) if data.get('auto_cleanup_artifacts') is not None else None,
+            'allure_report_url': data.get('allure_report_url') or '',
+            'external_execution_id': data.get('external_execution_id') or '',
+        }
+
     @bp.before_request
     def _enforce_auth():
         if is_preflight_request():
@@ -49,11 +163,8 @@ def create_reporting_blueprint(**deps):
             # Ensure selenium_results table exists
             create_selenium_results_table()
             
-            query = """
-                SELECT id, testcase_name, projectname, modulename, testsuitename, testcasename, status,
-                       total_steps, passed_steps, failed_steps, skipped_steps, execution_time,
-                       start_time, end_time, error_message, step_details, browser_info, created_date,
-                       testcase_id, testrun_id, result_id, username, role, executor_type
+            query = f"""
+                SELECT {RESULT_SELECT_COLUMNS}
                 FROM selenium_results
             """
             params = []
@@ -63,35 +174,8 @@ def create_reporting_blueprint(**deps):
             query += " ORDER BY created_date DESC"
             cursor.execute(query, params)
             
-            results = []
-            for row in cursor.fetchall():
-                results.append({
-                    'id': row[0],
-                    'testcase_name': row[1],
-                    'projectname': row[2],  # Add project name
-                    'modulename': row[3],   # Add module name
-                    'testsuitename': row[4], # Add test suite name
-                    'testcasename': row[5],  # Add test case name
-                    'execution_id': row[20] if row[20] else f"EXEC_{row[0]}",
-                    'status': row[6],
-                    'total_steps': row[7],
-                    'passed_steps': row[8],
-                    'failed_steps': row[9],
-                    'skipped_steps': row[10],
-                    'execution_time': row[11],
-                    'start_time': format_timestamp(row[12]) if row[12] else None,
-                    'end_time': format_timestamp(row[13]) if row[13] else None,
-                    'error_message': row[14],
-                    'step_details': row[15],  # Add step details
-                    'browser_info': row[16],
-                    'created_date': format_timestamp(row[17]) if row[17] else None,
-                    'testcase_id': row[18],   # Add testcase_id
-                    'testrun_id': row[19],    # Add testrun_id
-                    'result_id': row[20],     # Add result_id
-                    'username': row[21] or '',  # Add username
-                    'role': row[22] or '',       # Add role
-                    'executor_type': row[23] or 'selenium'  # Add executor_type
-                })
+            columns = [column[0] for column in cursor.description]
+            results = [_serialize_result_row(row, columns) for row in cursor.fetchall()]
             
             conn.close()
             return jsonify(results)
@@ -108,11 +192,8 @@ def create_reporting_blueprint(**deps):
             cursor = conn.cursor()
             
             # Add cache-busting and force fresh data
-            query = """
-                SELECT id, testcase_name, projectname, modulename, testsuitename, testcasename, status,
-                       total_steps, passed_steps, failed_steps, skipped_steps, execution_time,
-                       start_time, end_time, error_message, step_details, browser_info, created_date,
-                       testcase_id, testrun_id, result_id, username, role, executor_type
+            query = f"""
+                SELECT {RESULT_SELECT_COLUMNS}
                 FROM selenium_results
                 WHERE testcase_name = ?
             """
@@ -123,37 +204,8 @@ def create_reporting_blueprint(**deps):
             query += " ORDER BY created_date DESC"
             cursor.execute(query, params)
             
-            results = []
-            for row in cursor.fetchall():
-                step_details = []
-                try:
-                    if row[15]:  # step_details index
-                        step_details = json.loads(row[15])
-                except:
-                    step_details = []
-                    
-                results.append({
-                    'id': row[0],  # Database ID
-                    'testcase_id': row[18] if row[18] else 'TC001',  # Generated testcase ID
-                    'testrun_id': row[19] if row[19] else 'TR001',  # Generated testrun ID
-                    'result_id': row[20] if row[20] else 'R001',  # Generated result ID
-                    'testcase_name': row[1],
-                    'tc_id': row[18] if row[18] else 'TC001',  # For frontend compatibility
-                    'test_mode': 'Automated',  # Added for frontend compatibility
-                    'status': row[6],
-                    'total_steps': row[7],
-                    'passed_steps': row[8],
-                    'failed_steps': row[9],
-                    'skipped_steps': row[10],
-                    'execution_time': row[11],
-                    'test_data': f"Browser: {row[16]}" if row[16] else "Browser: Chrome",  # Added for frontend compatibility
-                    'step_results': step_details,  # Frontend expects step_results, not step_details
-                    'error_message': row[14],
-                    'execution_date': format_timestamp(row[17]) if row[17] else None,  # Changed from 'created_date' to 'execution_date' for frontend compatibility
-                    'username': row[21] or '',  # Add username
-                    'role': row[22] or '',         # Add role
-                    'executor_type': row[23] or 'selenium'  # Add executor_type
-                })
+            columns = [column[0] for column in cursor.description]
+            results = [_serialize_result_row(row, columns) for row in cursor.fetchall()]
             
             conn.close()
             
@@ -183,113 +235,59 @@ def create_reporting_blueprint(**deps):
             
             if is_numeric_id:
                 # Query by database ID
-                cursor.execute("""
-                    SELECT
-                        id,
-                        testcase_id,
-                        testrun_id,
-                        result_id,
-                        testcase_name,
-                        testcase_id as tc_id,
-                        testsuitename as test_mode,
-                        status,
-                        total_steps,
-                        passed_steps,
-                        failed_steps,
-                        execution_time,
-                        step_details as test_data,
-                        error_message,
-                        created_date as execution_date,
-                        start_time,
-                        end_time,
-                        browser_info,
-                        page,
-                        username,
-                        role,
-                        executor_type
+                cursor.execute(f"""
+                    SELECT {RESULT_SELECT_COLUMNS}
                     FROM selenium_results
                     WHERE id = ?
                     ORDER BY created_date DESC
                 """, (int(execution_id),))
             else:
-                # Query by result_id or execution_id
-                cursor.execute("""
-                    SELECT
-                        id,
-                        testcase_id,
-                        testrun_id,
-                        result_id,
-                        testcase_name,
-                        testcase_id as tc_id,
-                        testsuitename as test_mode,
-                        status,
-                        total_steps,
-                        passed_steps,
-                        failed_steps,
-                        execution_time,
-                        step_details as test_data,
-                        error_message,
-                        created_date as execution_date,
-                        start_time,
-                        end_time,
-                        browser_info,
-                        page,
-                        username,
-                        role
+                # Query by result_id, external execution id, or generated execution_id
+                cursor.execute(f"""
+                    SELECT {RESULT_SELECT_COLUMNS}
                     FROM selenium_results
-                    WHERE result_id = ? OR COALESCE(result_id, CONCAT('EXEC_', CAST(id AS NVARCHAR(10)))) = ?
+                    WHERE result_id = ?
+                       OR external_execution_id = ?
+                       OR COALESCE(result_id, CONCAT('EXEC_', CAST(id AS NVARCHAR(10)))) = ?
                     ORDER BY created_date DESC
-                """, (execution_id, execution_id))
+                """, (execution_id, execution_id, execution_id))
             
             row = cursor.fetchone()
             if not row:
                 conn.close()
                 return jsonify({'error': 'Execution not found'}), 404
             
-            # Parse step_details JSON if it exists
-            step_results = []
-            if row[12]:  # test_data/step_details
-                try:
-                    import json
-                    step_data = json.loads(row[12])
-                    if isinstance(step_data, list):
-                        step_results = step_data
-                    elif isinstance(step_data, dict) and 'steps' in step_data:
-                        step_results = step_data['steps']
-                except:
-                    step_results = []
-            
-            result = {
-                'id': row[0],
-                'testcase_id': row[1] or '',
-                'testrun_id': row[2] or '',
-                'result_id': row[3] or '',
-                'testcase_name': row[4],
-                'tc_id': row[5] or '',
-                'test_mode': row[6] or 'Regression',
-                'status': row[7],
-                'total_steps': row[8] or 0,
-                'passed_steps': row[9] or 0,
-                'failed_steps': row[10] or 0,
-                'execution_time': row[11] or '0s',
-                'test_data': row[12] or '',
-                'step_results': step_results,
-                'step_details': step_results,  # Alias for compatibility
-                'error_message': row[13] or '',
-                'execution_date': format_timestamp(row[14]) if row[14] else '',
-                'start_time': format_timestamp(row[15]) if row[15] else '',
-                'end_time': format_timestamp(row[16]) if row[16] else '',
-                'browser_info': row[17] or '',
-                'page': row[18] or '',
-                'username': row[19] or '',
-                'role': row[20] or ''
-            }
+            columns = [column[0] for column in cursor.description]
+            result = _serialize_result_row(row, columns)
             
             conn.close()
             return jsonify(result)
             
         except Exception as e:
             print(f"[ERROR] Error fetching execution details for {execution_id}: {str(e)}")
+            return jsonify({
+                'error': str(e)
+            }), 500
+
+    @bp.route('/api/reporting/execution-lab/by-reference/<path:reference_id>', methods=['GET'])
+    def get_execution_lab_context(reference_id: str):
+        try:
+            token = unquote(reference_id).strip()
+            if not token:
+                return jsonify({'error': 'reference_id is required'}), 400
+
+            run = execution_orchestrator.find_by_reference(token)
+            if not run:
+                return jsonify({'error': 'Execution lab context not found'}), 404
+
+            actor = get_current_user()
+            if actor and not _is_admin(actor) and run.get('submitted_by') != actor.email:
+                return jsonify({'error': 'Execution lab context not found'}), 404
+
+            return jsonify(run), 200
+
+        except Exception as e:
+            print(f"[ERROR] Error fetching execution lab context for {reference_id}: {str(e)}")
             return jsonify({
                 'error': str(e)
             }), 500

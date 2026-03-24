@@ -1,6 +1,7 @@
 import threading
 import time
 import uuid
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 import os
 import socket
@@ -10,6 +11,7 @@ import re
 import webbrowser
 import pytz
 
+from catalog import design_service
 from execution.executors import (
     SeleniumTestExecutor,
     PlaywrightTestExecutor,
@@ -81,6 +83,8 @@ class ServerExecutionManager:
 
         self.executor = None
         self.is_running = False
+        self.cancel_requested = False
+        self.cancel_reason = None
         self.vnc_session = vnc_session_info
         self.vnc_failed = False
         self.running_headless = False
@@ -281,28 +285,75 @@ class ServerExecutionManager:
     def _execute_sequential(self):
         results = []
         for i, tc in enumerate(self.test_cases, 1):
+            if self.cancel_requested:
+                print(f"[SEQUENTIAL] Cancellation requested before test {i}; stopping execution")
+                break
             print(f"[SEQUENTIAL] Test {i}/{len(self.test_cases)}: {tc.get('name')}")
             results.append(self._execute_single_test(tc))
         return results
 
     def _execute_parallel(self):
         results = []
-        threads = []
+        pending = list(self.test_cases)
+        max_workers = max(1, min(self.max_concurrent, len(pending)))
 
-        def run(tc):
-            results.append(self._execute_single_test(tc))
+        if max_workers <= 1:
+            return self._execute_sequential()
 
-        for tc in self.test_cases:
-            t = threading.Thread(target=run, args=(tc,))
-            threads.append(t)
-            t.start()
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            in_flight = {}
 
-        for t in threads:
-            t.join(timeout=300)
+            while pending and len(in_flight) < max_workers and not self.cancel_requested:
+                tc = pending.pop(0)
+                future = pool.submit(self._execute_single_test, tc)
+                in_flight[future] = tc
+
+            while in_flight:
+                done, _ = wait(in_flight.keys(), timeout=1, return_when=FIRST_COMPLETED)
+
+                if not done:
+                    if self.cancel_requested and not pending:
+                        break
+                    done = set()
+
+                for future in done:
+                    try:
+                        results.append(future.result())
+                    except Exception as exc:
+                        print(f"[PARALLEL] Worker failed: {exc}")
+                        tc = in_flight[future]
+                        results.append({
+                            "testcase_name": tc.get("name"),
+                            "status": "ERROR",
+                            "error": str(exc),
+                            "execution_id": self.execution_id,
+                            "executor_type": self.executor_type,
+                        })
+                    finally:
+                        in_flight.pop(future, None)
+
+                while pending and len(in_flight) < max_workers and not self.cancel_requested:
+                    tc = pending.pop(0)
+                    future = pool.submit(self._execute_single_test, tc)
+                    in_flight[future] = tc
+
+                if self.cancel_requested:
+                    for future in list(in_flight.keys()):
+                        future.cancel()
+                    break
 
         return results
 
     def _execute_single_test(self, test_case):
+        if self.cancel_requested:
+            return {
+                "testcase_name": test_case.get("name"),
+                "status": "CANCELLED",
+                "error": self.cancel_reason or "Execution cancelled before test start",
+                "execution_id": self.execution_id,
+                "executor_type": self.executor_type,
+            }
+
         try:
             steps = self._get_test_steps(test_case)
             if not steps:
@@ -462,11 +513,17 @@ class ServerExecutionManager:
 
         name = test_case.get("name")
         table = None
+        testcase_id = test_case.get("id") or test_case.get("originalTestCaseId") or test_case.get("original_testcase_id")
+        execution_mode = str(test_case.get("executionMode") or test_case.get("execution_mode") or "").lower()
+        dataset_row_index = test_case.get("dataset_row_index")
+        if dataset_row_index is None:
+            dataset_row_index = test_case.get("datasetRowIndex")
 
         try:
             # Resolve table using testcase metadata from DB (same strategy as local execution).
             cursor.execute("""
-                SELECT COALESCE(p1.name, p2.name, 'Unknown') as project_name,
+                SELECT tc.id,
+                       COALESCE(p1.name, p2.name, 'Unknown') as project_name,
                        COALESCE(m.module_name, 'Unknown') as module_name
                 FROM TestCases tc
                 LEFT JOIN Modules m ON tc.module_id = m.id
@@ -476,9 +533,30 @@ class ServerExecutionManager:
             """, (name,))
             metadata = cursor.fetchone()
             if metadata:
-                table = self._generate_unique_table_name(metadata[0], metadata[1], name)
+                testcase_id = testcase_id or metadata[0]
+                table = self._generate_unique_table_name(metadata[1], metadata[2], name)
         except Exception as e:
             print(f"[SERVER_EXEC] Table resolution by metadata failed for '{name}': {e}")
+
+        if execution_mode == "with_dataset" and testcase_id is not None and dataset_row_index is not None:
+            try:
+                dataset_execution = design_service.compile_testcase_dataset_iteration(
+                    conn,
+                    testcase_id=int(testcase_id),
+                    row_index=int(dataset_row_index),
+                    actor_email=self.user_email if self.user_email else None,
+                    is_admin=False,
+                )
+                if dataset_execution.get("found"):
+                    compiled_steps = dataset_execution.get("compiled_steps") or []
+                    conn.close()
+                    print(
+                        f"[SERVER_EXEC] Using reusable dataset row {dataset_row_index} for {name}: "
+                        f"{len(compiled_steps)} compiled steps"
+                    )
+                    return compiled_steps
+            except Exception as e:
+                print(f"[SERVER_EXEC] Reusable dataset mapping skipped for '{name}': {e}")
 
         if not table:
             table = self._generate_unique_table_name(
@@ -683,10 +761,17 @@ class ServerExecutionManager:
     # STATUS
     # -------------------------------------------------------
 
+    def request_cancel(self, reason: str | None = None):
+        self.cancel_requested = True
+        self.cancel_reason = reason or "Execution cancelled"
+        print(f"[SERVER_EXEC] Cancellation requested for {self.execution_id}: {self.cancel_reason}")
+
     def get_status(self):
         return {
             "execution_id": self.execution_id,
             "is_running": self.is_running,
+            "cancel_requested": self.cancel_requested,
+            "cancel_reason": self.cancel_reason,
             "executor_type": self.executor_type,
             "enable_streaming": self.enable_streaming,
             "novnc_url": self.vnc_session.get("novnc_url") if self.vnc_session else "",

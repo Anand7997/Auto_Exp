@@ -3,6 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 // Removed Switch, Label, and RadioGroup imports - no longer needed
@@ -10,8 +11,9 @@ import { ArrowLeft, Play, CheckCircle, XCircle, Clock, Target, Settings, Shield,
 import { useToast } from '@/hooks/use-toast';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { buildApiUrl } from '@/config/api';
-import { getStoredUser, getStoredUserEmail } from '@/auth/session';
+import { getStoredUserEmail } from '@/auth/session';
 import { testSuiteService as TestSuiteService } from '@/services/testSuiteService';
+import { executionLabService, type ExecutionLabOverview } from '@/services/executionLabService';
  
 // Removed SuiteType as we're only using created test suites now
  
@@ -28,12 +30,30 @@ interface TestCase {
   sourceSuiteName?: string; // Track the name of the source suite
   has_values?: boolean;
   value_sets?: number;
+  dataset_sets?: number;
   configured_values?: number;
+  excel_sheet_name?: string;
+  dataset_name?: string;
+  dataset_names?: string[];
+  value_source?: 'excel' | 'dataset' | 'mixed' | null;
 }
 
 interface TestCaseValueSelection {
   testCaseId: string;
   withValue: boolean | null;
+}
+
+interface TestCaseValueMappingSummary {
+  preferredSource: 'excel' | 'dataset' | null;
+  sourceType: 'excel' | 'dataset' | 'mixed' | 'none';
+  excelSheetName: string;
+  datasetName: string;
+  datasetNames: string[];
+  excelSets: number;
+  datasetSets: number;
+  configuredValues: string[];
+  totalSets: number;
+  fieldNames: string[];
 }
 
 interface CreatedTestSuite {
@@ -88,6 +108,13 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
   const [vncStatus, setVncStatus] = useState<any>(null);
   const [isKillingVNC, setIsKillingVNC] = useState(false);
   const [currentUserEmail, setCurrentUserEmail] = useState<string | null>(null);
+  const [executionLabOverview, setExecutionLabOverview] = useState<ExecutionLabOverview | null>(null);
+  const [selectedAgentPool, setSelectedAgentPool] = useState('shared-lab');
+  const [selectedEnvironmentProfile, setSelectedEnvironmentProfile] = useState('default');
+  const [scheduledLabRunAt, setScheduledLabRunAt] = useState('');
+  const [labRetryAttempts, setLabRetryAttempts] = useState(1);
+  const [labArtifactRetentionDays, setLabArtifactRetentionDays] = useState(14);
+  const [isQueueingExecutionLabRun, setIsQueueingExecutionLabRun] = useState(false);
 
   // Check authorization for test_lab function
   const { authorized, loading: authLoading, error: authError } = useAuthorization('test_lab');
@@ -102,6 +129,38 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
       checkVNCStatus(email);
     }
   }, []);
+
+  const loadExecutionLabOverview = async () => {
+    try {
+      const overview = await executionLabService.getOverview();
+      setExecutionLabOverview(overview);
+
+      if (overview.agent_pools.length > 0 && !overview.agent_pools.some(pool => pool.name === selectedAgentPool)) {
+        setSelectedAgentPool(overview.agent_pools[0].name);
+      }
+      if (
+        overview.environment_profiles.length > 0 &&
+        !overview.environment_profiles.some(profile => profile.name === selectedEnvironmentProfile)
+      ) {
+        setSelectedEnvironmentProfile(overview.environment_profiles[0].name);
+      }
+    } catch (error) {
+      console.error('Failed to load execution lab overview:', error);
+    }
+  };
+
+  useEffect(() => {
+    if (!authorized) {
+      return;
+    }
+
+    loadExecutionLabOverview();
+    const intervalId = window.setInterval(() => {
+      loadExecutionLabOverview();
+    }, 15000);
+
+    return () => window.clearInterval(intervalId);
+  }, [authorized, selectedAgentPool, selectedEnvironmentProfile]);
  
   // Icon mapping function for created test suites
   const getIconComponent = (iconName: string) => {
@@ -262,6 +321,123 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
     }
   };
 
+  const fetchTestCaseDataSources = async (
+    testCaseId: string,
+    testCaseName: string,
+    projectName?: string,
+    moduleName?: string
+  ): Promise<TestCaseValueMappingSummary | null> => {
+    try {
+      const encodedName = encodeURIComponent(testCaseName);
+      const [mappedExcelResponse, reusableDatasetResponse] = await Promise.all([
+        fetch(buildApiUrl(`/api/testcases/${encodedName}/mapped-excel`), {
+          headers: {
+            'Content-Type': 'application/json',
+          }
+        }),
+        fetch(buildApiUrl(`/api/reusable-design/testcases/${testCaseId}/execution-datasets`), {
+          headers: {
+            'Content-Type': 'application/json',
+          }
+        }),
+      ]);
+
+      let mappedExcelSheet = '';
+      let excelSets = 0;
+      let configuredValues: string[] = [];
+      const fieldNames = new Set<string>();
+
+      if (mappedExcelResponse.ok) {
+        const mappedExcelData = await mappedExcelResponse.json();
+        mappedExcelSheet = mappedExcelData.excelSheetName || mappedExcelData.excel_sheet_name || '';
+        const found = mappedExcelData.found !== false;
+        excelSets = Number(mappedExcelData.dataSets || 0);
+        configuredValues = Array.isArray(mappedExcelData.configuredValues) ? mappedExcelData.configuredValues : [];
+
+        if (found && mappedExcelSheet) {
+          let stepsUrl = buildApiUrl(`/api/teststeps/${encodeURIComponent(testCaseName)}`);
+          if (projectName && moduleName) {
+            stepsUrl += `?project_name=${encodeURIComponent(projectName)}&module_name=${encodeURIComponent(moduleName)}`;
+          }
+
+          const stepsResponse = await fetch(stepsUrl, {
+            headers: {
+              'Content-Type': 'application/json',
+            }
+          });
+
+          if (stepsResponse.ok) {
+            const steps = await stepsResponse.json();
+            if (Array.isArray(steps)) {
+              const stepsWithValues = steps.filter((step: any) => step.values && step.values.trim() !== '');
+              const placeholderPattern = /\{\{(\w+)\}\}/g;
+
+              for (const step of stepsWithValues) {
+                const valuesStr = String(step.values);
+                let match;
+                while ((match = placeholderPattern.exec(valuesStr)) !== null) {
+                  fieldNames.add(match[1]);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      let datasetName = '';
+      let datasetNames: string[] = [];
+      let datasetSets = 0;
+
+      if (reusableDatasetResponse.ok) {
+        const reusableDatasetData = await reusableDatasetResponse.json();
+        if (reusableDatasetData.found) {
+          datasetName = reusableDatasetData.datasetName || '';
+          datasetNames = Array.isArray(reusableDatasetData.datasetNames) ? reusableDatasetData.datasetNames : [];
+          datasetSets = Number(reusableDatasetData.dataSets || 0);
+        }
+      }
+
+      const preferredSource: TestCaseValueMappingSummary['preferredSource'] =
+        datasetSets > 0 ? 'dataset' : excelSets > 0 ? 'excel' : null;
+
+      const sourceType: TestCaseValueMappingSummary['sourceType'] =
+        datasetSets > 0 && excelSets > 0
+          ? 'mixed'
+          : datasetSets > 0
+            ? 'dataset'
+            : excelSets > 0
+              ? 'excel'
+              : 'none';
+
+      const totalSets =
+        preferredSource === 'dataset'
+          ? datasetSets
+          : preferredSource === 'excel'
+            ? excelSets + configuredValues.length
+            : 0;
+
+      if (!preferredSource || totalSets <= 0) {
+        return null;
+      }
+
+      return {
+        preferredSource,
+        sourceType,
+        excelSheetName: mappedExcelSheet,
+        datasetName,
+        datasetNames,
+        excelSets,
+        datasetSets,
+        configuredValues,
+        totalSets,
+        fieldNames: Array.from(fieldNames),
+      };
+    } catch (error) {
+      console.log(`[fetchTestCaseDataSources] Error fetching value mappings for ${testCaseName}:`, error);
+      return null;
+    }
+  };
+
   const hasTestCaseValues = (testCase: any): boolean => {
     // Only show With/Without Value buttons for test cases that have BOTH:
     // 1. has_values = true (Excel sheet is explicitly mapped)
@@ -285,6 +461,54 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
       configured: testCase.configured_values || 0,
       total: (testCase.value_sets || 0) + (testCase.configured_values || 0)
     };
+  };
+
+  const hasTestCaseDataSources = (testCase: any): boolean => {
+    const hasValuesFlag = testCase.has_values === true;
+    const hasValueSets = (testCase.value_sets && testCase.value_sets > 0) || (testCase.dataset_sets && testCase.dataset_sets > 0);
+    return hasValuesFlag && hasValueSets;
+  };
+
+  const getEnhancedTestCaseValueCount = (
+    testCase: any
+  ): { excel: number; dataset: number; configured: number; total: number; preferredSource: 'excel' | 'dataset' | null } => {
+    const preferredSource = testCase.value_source === 'dataset'
+      ? 'dataset'
+      : testCase.value_sets && testCase.value_sets > 0
+        ? 'excel'
+        : null;
+
+    const excel = testCase.value_sets || 0;
+    const dataset = testCase.dataset_sets || 0;
+    const configured = testCase.configured_values || 0;
+
+    return {
+      excel,
+      dataset,
+      configured,
+      total: preferredSource === 'dataset' ? dataset : excel + configured,
+      preferredSource,
+    };
+  };
+
+  const getExecutionValueLabel = (
+    valueCounts: { excel: number; dataset: number; configured: number; total: number; preferredSource: 'excel' | 'dataset' | null }
+  ) => {
+    if (valueCounts.preferredSource === 'dataset' && valueCounts.dataset > 0) {
+      return `Dataset (${valueCounts.dataset})`;
+    }
+
+    return `With Value (${valueCounts.total})`;
+  };
+
+  const getValueSourceSummaryLabel = (
+    valueCounts: { excel: number; dataset: number; configured: number; total: number; preferredSource: 'excel' | 'dataset' | null }
+  ) => {
+    if (valueCounts.preferredSource === 'dataset' && valueCounts.dataset > 0) {
+      return `Dataset (${valueCounts.dataset})`;
+    }
+
+    return `${valueCounts.total} Value Set${valueCounts.total !== 1 ? 's' : ''}`;
   };
 
   const handleTestCaseValueSelection = (compoundKey: string, withValue: boolean) => {
@@ -330,8 +554,12 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
             // Defaults to no values until background mapping completes
             has_values: false,
             value_sets: 0,
+            dataset_sets: 0,
             configured_values: 0,
-            excel_sheet_name: ''
+            excel_sheet_name: '',
+            dataset_name: '',
+            dataset_names: [],
+            value_source: null
           }));
         } catch (apiError) {
           console.error(`❌ Error loading test cases from API for suite ${suiteId}:`, apiError);
@@ -521,9 +749,20 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
     for (const testCase of testCases) {
       const compoundKey = `${testCase.id.toString()}-${testCase.sourceSuite}`;
       const valueSelection = testCaseValueSelections.get(compoundKey);
-      const valueCounts = getTestCaseValueCount(testCase);
+      const valueCounts = getEnhancedTestCaseValueCount(testCase);
 
-      if (valueSelection === true && valueCounts.excel > 0) {
+      if (valueSelection === true && valueCounts.preferredSource === 'dataset' && valueCounts.dataset > 0) {
+        for (let i = 0; i < valueCounts.dataset; i++) {
+          expandedTestCases.push({
+            ...testCase,
+            datasetRowIndex: i,
+            executionMode: 'with_dataset',
+            valueSource: 'dataset',
+            originalTestCaseId: testCase.id,
+            iterationName: `${testCase.dataset_name || 'Dataset'} Row ${i + 1}`
+          });
+        }
+      } else if (valueSelection === true && valueCounts.excel > 0) {
         // Execution 1: always run once with values already configured in test steps.
         expandedTestCases.push({
           ...testCase,
@@ -539,6 +778,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
             valueSetIndex: i,
             columnIndex: i,
             executionMode: 'with_value',
+            valueSource: 'excel',
             originalTestCaseId: testCase.id,
             iterationName: `Column ${i + 1}`
           });
@@ -554,6 +794,36 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
     }
 
     return expandedTestCases;
+  };
+
+  const buildManagedExecutionContext = () => {
+    const selectedSuites = createdTestSuites.filter(suite => selectedCreatedSuites.includes(suite.id));
+    const suiteNames = selectedSuites.map(suite => suite.name).join(', ');
+
+    const testCasesToExecute = selectedTestCases
+      .map(compoundKey => {
+        const [testCaseId, sourceSuiteId] = compoundKey.split('-');
+        const testCase = createdSuiteTestCases.find(tc => tc.id.toString() === testCaseId);
+        if (testCase && sourceSuiteId) {
+          const sourceSuite = selectedSuites.find(suite => suite.id === sourceSuiteId);
+          return {
+            ...testCase,
+            suite_type: sourceSuite?.name || testCase.sourceSuiteName || 'regression'
+          };
+        }
+        return testCase;
+      })
+      .filter(tc => tc !== undefined);
+
+    const expandedTestCases = expandTestCasesWithValues(testCasesToExecute);
+
+    return {
+      selectedSuites,
+      suiteNames,
+      testCasesToExecute,
+      expandedTestCases,
+      totalIterations: expandedTestCases.length
+    };
   };
 
   // Background fetcher for Excel mappings with limited concurrency
@@ -572,18 +842,22 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
         if (!tc) continue;
 
         try {
-          const vm = await fetchTestCaseValueMappings(tc.id.toString(), tc.name, tc.project_name, tc.module_name);
+          const vm = await fetchTestCaseDataSources(tc.id.toString(), tc.name, tc.project_name, tc.module_name);
           if (vm) {
-            const totalSets = vm.totalSets || (Array.isArray(vm.excelValueSets) ? vm.excelValueSets.length : 0);
+            const totalSets = vm.totalSets || 0;
             // Update single testcase entry in state
             setCreatedSuiteTestCases(prev => prev.map(p => {
               if (p.id === tc.id && p.sourceSuite === tc.sourceSuite) {
                 return {
                   ...p,
                   has_values: totalSets > 0,
-                  value_sets: totalSets,
+                  value_sets: vm.excelSets || 0,
+                  dataset_sets: vm.datasetSets || 0,
                   configured_values: vm.configuredValues ? vm.configuredValues.length : 0,
-                  excel_sheet_name: vm.excelSheetName || ''
+                  excel_sheet_name: vm.excelSheetName || '',
+                  dataset_name: vm.datasetName || '',
+                  dataset_names: vm.datasetNames || [],
+                  value_source: vm.preferredSource,
                 };
               }
               return p;
@@ -720,7 +994,10 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
             enable_isolation: enableIsolation,
             execution_mode: testCase.executionMode || 'default',
             value_set_index: testCase.valueSetIndex !== undefined ? testCase.valueSetIndex : null,
-            with_values: testCase.executionMode === 'with_value'
+            with_values: testCase.executionMode === 'with_value',
+            dataset_row_index: testCase.datasetRowIndex !== undefined ? testCase.datasetRowIndex : null,
+            dataset_name: testCase.datasetName || testCase.dataset_name || '',
+            value_source: testCase.valueSource || testCase.value_source || null,
           })
         });
         
@@ -1107,6 +1384,95 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
     });
   };
 
+  const handleQueueExecutionLabRun = async () => {
+    if (selectedCreatedSuites.length === 0) {
+      toast({
+        title: "No Suite Selected",
+        description: "Please select at least one test suite to queue in the execution lab",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    if (selectedTestCases.length === 0) {
+      toast({
+        title: "No Tests Selected",
+        description: "Please select at least one test case to queue in the execution lab",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    setIsQueueingExecutionLabRun(true);
+    try {
+      const { selectedSuites, suiteNames, testCasesToExecute, expandedTestCases, totalIterations } = buildManagedExecutionContext();
+
+      if (testCasesToExecute.length === 0) {
+        toast({
+          title: "No Valid Test Cases",
+          description: "No valid test cases found to queue",
+          variant: "destructive"
+        });
+        return;
+      }
+
+      const scheduledAtIso = scheduledLabRunAt ? new Date(scheduledLabRunAt).toISOString() : null;
+      const run = await executionLabService.submitRun({
+        test_cases: expandedTestCases,
+        selected_suites: selectedSuites,
+        executor_type: selectedExecutor,
+        enable_isolation: enableIsolation,
+        enable_parallel: enableParallelExecution,
+        max_concurrent: maxConcurrentTests,
+        enable_streaming: false,
+        server_execution: true,
+        total_iterations: totalIterations,
+        agent_pool: selectedAgentPool,
+        environment_profile: selectedEnvironmentProfile,
+        scheduled_at: scheduledAtIso,
+        priority: scheduledAtIso ? 'normal' : 'high',
+        retry_policy: {
+          max_attempts: labRetryAttempts,
+          backoff_seconds: 60
+        },
+        artifact_policy: {
+          retention_days: labArtifactRetentionDays,
+          auto_cleanup: true
+        }
+      });
+
+      setSelectedTestCases([]);
+      setScheduledLabRunAt('');
+      await loadExecutionLabOverview();
+
+      toast({
+        title: scheduledAtIso ? "Execution Lab Run Scheduled" : "Execution Lab Run Queued",
+        description: scheduledAtIso
+          ? `${testCasesToExecute.length} tests across ${selectedSuites.length} suite(s) scheduled for ${new Date(scheduledAtIso).toLocaleString()}.`
+          : `${testCasesToExecute.length} tests across ${selectedSuites.length} suite(s) queued in ${selectedAgentPool} using ${selectedEnvironmentProfile}.`,
+      });
+
+      window.dispatchEvent(new CustomEvent('executionLabRunQueued', {
+        detail: {
+          run,
+          suiteNames,
+          selectedSuites,
+          expandedTestCases,
+          timestamp: new Date().toISOString()
+        }
+      }));
+    } catch (error) {
+      console.error('Failed to queue execution lab run:', error);
+      toast({
+        title: "Execution Lab Queue Failed",
+        description: error instanceof Error ? error.message : 'Failed to submit execution lab run',
+        variant: "destructive"
+      });
+    } finally {
+      setIsQueueingExecutionLabRun(false);
+    }
+  };
+
   const handleKillVNC = async () => {
     if (!currentUserEmail) {
       toast({
@@ -1221,9 +1587,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
         return;
       }
 
-      const selectedSuites = createdTestSuites.filter(s => selectedCreatedSuites.includes(s.id));
-      const suiteNames = selectedSuites.map(s => s.name).join(', ');
-      const currentTestCases = createdSuiteTestCases;
+      const { selectedSuites, suiteNames, testCasesToExecute, expandedTestCases, totalIterations } = buildManagedExecutionContext();
 
       toast({
         title: "Server Execution Started",
@@ -1234,28 +1598,12 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
         selectedTestCases: selectedTestCases,
         selectedSuites: selectedCreatedSuites,
         suiteNames: suiteNames,
-        totalTestCases: currentTestCases.length,
+        totalTestCases: createdSuiteTestCases.length,
         executor: selectedExecutor,
         isolationMode: enableIsolation,
         parallelExecution: enableParallelExecution,
         maxConcurrentTests: maxConcurrentTests
       });
-
-      // Get the test cases to execute - need to extract original testcase IDs from compound keys and add suite_type
-      const testCasesToExecute = selectedTestCases
-        .map(compoundKey => {
-          const [testCaseId, sourceSuiteId] = compoundKey.split('-');
-          const testCase = currentTestCases.find(tc => tc.id.toString() === testCaseId);
-          if (testCase && sourceSuiteId) {
-            const sourceSuite = selectedSuites.find(s => s.id === sourceSuiteId);
-            return {
-              ...testCase,
-              suite_type: sourceSuite?.name || testCase.sourceSuiteName || 'regression'
-            };
-          }
-          return testCase;
-        })
-        .filter(tc => tc !== undefined);
 
       if (testCasesToExecute.length === 0) {
         toast({
@@ -1267,9 +1615,6 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
         setExecutionInProgress(false);
         return;
       }
-
-      const expandedTestCases = expandTestCasesWithValues(testCasesToExecute);
-      const totalIterations = expandedTestCases.length;
 
       syncLocalExecutionStatus({
         status: 'running',
@@ -2169,8 +2514,8 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
             ) : (
               createdSuiteTestCases.map((testCase) => {
                 const compoundKey = `${testCase.id.toString()}-${testCase.sourceSuite}`;
-                const hasValues = hasTestCaseValues(testCase);
-                const valueCounts = getTestCaseValueCount(testCase);
+                const hasValues = hasTestCaseDataSources(testCase);
+                const valueCounts = getEnhancedTestCaseValueCount(testCase);
                 const isSelected = selectedTestCases.includes(compoundKey);
                 const valueSelection = testCaseValueSelections.get(compoundKey);
 
@@ -2213,7 +2558,17 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
                               )}
                               {hasValues && (
                                 <Badge className="bg-emerald-100 text-emerald-700">
-                                  {valueCounts.total} Value Set{valueCounts.total !== 1 ? 's' : ''}
+                                  {getValueSourceSummaryLabel(valueCounts)}
+                                </Badge>
+                              )}
+                              {testCase.dataset_name && (
+                                <Badge className="bg-amber-100 text-amber-800">
+                                  Dataset: {testCase.dataset_name}
+                                </Badge>
+                              )}
+                              {testCase.excel_sheet_name && (
+                                <Badge className="bg-sky-100 text-sky-800">
+                                  Excel: {testCase.excel_sheet_name}
                                 </Badge>
                               )}
                             </div>
@@ -2223,6 +2578,11 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
                               <span><strong>Module:</strong> {testCase.module || testCase.module_name || 'N/A'}</span>
                               <span><strong>Duration:</strong> {testCase.estimated_time || testCase.duration || '5 min'}</span>
                             </div>
+                            {testCase.dataset_name && (
+                              <div className="mt-2 text-xs text-amber-700">
+                                {testCase.dataset_name} will run for {testCase.dataset_sets || 0} dataset row{(testCase.dataset_sets || 0) !== 1 ? 's' : ''}.
+                              </div>
+                            )}
                             {hasValues && (
                               <div className="flex items-center space-x-2 mt-3">
                                 <span className="text-xs font-medium text-gray-600">Execution Mode:</span>
@@ -2232,7 +2592,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
                                   className={`text-xs ${valueSelection === true ? 'bg-blue-600 hover:bg-blue-700' : ''}`}
                                   onClick={() => handleTestCaseValueSelection(compoundKey, true)}
                                 >
-                                  ✓ With Value ({valueCounts.total})
+                                  {getExecutionValueLabel(valueCounts)}
                                 </Button>
                               </div>
                             )}
@@ -2427,6 +2787,129 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
                       </p>
                     </div>
                   )}
+
+                  <div className="space-y-2">
+                    <Label htmlFor="agent-pool-select" className="text-sm font-medium text-gray-700">
+                      Agent Pool
+                    </Label>
+                    <Select value={selectedAgentPool} onValueChange={setSelectedAgentPool}>
+                      <SelectTrigger id="agent-pool-select" className="w-full">
+                        <SelectValue placeholder="Select agent pool" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {(executionLabOverview?.agent_pools || []).map(pool => (
+                          <SelectItem key={pool.name} value={pool.name}>
+                            {pool.display_name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-gray-500">
+                      {(executionLabOverview?.agent_pools || []).find(pool => pool.name === selectedAgentPool)?.description ||
+                        'Choose where managed runs should execute.'}
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="environment-profile-select" className="text-sm font-medium text-gray-700">
+                      Environment Profile
+                    </Label>
+                    <Select value={selectedEnvironmentProfile} onValueChange={setSelectedEnvironmentProfile}>
+                      <SelectTrigger id="environment-profile-select" className="w-full">
+                        <SelectValue placeholder="Select environment profile" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {(executionLabOverview?.environment_profiles || []).map(profile => (
+                          <SelectItem key={profile.name} value={profile.name}>
+                            {profile.display_name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-gray-500">
+                      {(executionLabOverview?.environment_profiles || []).find(profile => profile.name === selectedEnvironmentProfile)?.description ||
+                        'Profile defaults are applied when the run enters the managed lab.'}
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="lab-retry-select" className="text-sm font-medium text-gray-700">
+                      Retry Attempts
+                    </Label>
+                    <Select value={labRetryAttempts.toString()} onValueChange={(value) => setLabRetryAttempts(parseInt(value, 10))}>
+                      <SelectTrigger id="lab-retry-select" className="w-full">
+                        <SelectValue placeholder="Select retry attempts" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="1">1 Attempt</SelectItem>
+                        <SelectItem value="2">2 Attempts</SelectItem>
+                        <SelectItem value="3">3 Attempts</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-gray-500">
+                      Managed retries are useful for transient grid, network, or environment issues.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="artifact-retention-select" className="text-sm font-medium text-gray-700">
+                      Artifact Retention
+                    </Label>
+                    <Select value={labArtifactRetentionDays.toString()} onValueChange={(value) => setLabArtifactRetentionDays(parseInt(value, 10))}>
+                      <SelectTrigger id="artifact-retention-select" className="w-full">
+                        <SelectValue placeholder="Select artifact retention" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="7">7 Days</SelectItem>
+                        <SelectItem value="14">14 Days</SelectItem>
+                        <SelectItem value="30">30 Days</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-gray-500">
+                      Manifests and artifact references are pruned automatically after the retention window.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2 md:col-span-2">
+                    <Label htmlFor="schedule-lab-run" className="text-sm font-medium text-gray-700">
+                      Schedule For
+                    </Label>
+                    <Input
+                      id="schedule-lab-run"
+                      type="datetime-local"
+                      value={scheduledLabRunAt}
+                      onChange={(event) => setScheduledLabRunAt(event.target.value)}
+                    />
+                    <p className="text-xs text-gray-500">
+                      Leave blank to queue immediately, or choose a future time for scheduled execution.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-blue-100 bg-blue-50/70 p-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" className="border-blue-200 text-blue-700">
+                      Queued {executionLabOverview?.counts?.queued || 0}
+                    </Badge>
+                    <Badge variant="outline" className="border-amber-200 text-amber-700">
+                      Scheduled {executionLabOverview?.counts?.scheduled || 0}
+                    </Badge>
+                    <Badge variant="outline" className="border-emerald-200 text-emerald-700">
+                      Running {executionLabOverview?.counts?.running || 0}
+                    </Badge>
+                    <Badge variant="outline" className="border-slate-200 text-slate-700">
+                      Pool Slots {(executionLabOverview?.agent_pools || []).find(pool => pool.name === selectedAgentPool)?.available_agents ?? 0} free
+                    </Badge>
+                  </div>
+                  <p className="mt-2 text-xs text-blue-800">
+                    {(executionLabOverview?.next_scheduled_run?.scheduled_at || executionLabOverview?.next_scheduled_run?.next_retry_at)
+                      ? `Next scheduled lab activity: ${new Date(
+                          executionLabOverview?.next_scheduled_run?.scheduled_at ||
+                            executionLabOverview?.next_scheduled_run?.next_retry_at ||
+                            ''
+                        ).toLocaleString()}`
+                      : 'No scheduled lab activity waiting right now.'}
+                  </p>
                 </div>
               </div>
 
@@ -2523,6 +3006,26 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
                     )}
                   </Button>
 
+                  <Button
+                    onClick={handleQueueExecutionLabRun}
+                    disabled={selectedTestCases.length === 0 || selectedCreatedSuites.length === 0 || isExecuting || isQueueingExecutionLabRun}
+                    variant="outline"
+                    className="w-full border-blue-300 text-blue-700 hover:bg-blue-50"
+                    size="lg"
+                  >
+                    {isQueueingExecutionLabRun ? (
+                      <>
+                        <Clock className="w-5 h-5 mr-2 animate-spin" />
+                        Queueing Managed Run...
+                      </>
+                    ) : (
+                      <>
+                        <Settings className="w-5 h-5 mr-2" />
+                        Queue In Execution Lab
+                      </>
+                    )}
+                  </Button>
+
                   {/* VNC Management Section */}
                   {currentUserEmail && (
                     <div className="mt-4 p-3 bg-amber-50 border border-amber-200 rounded-md">
@@ -2559,6 +3062,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
                       </Button>
                     </div>
                   )}
+
                 </div>
                
                 {lastExecutionResults.length > 0 && (

@@ -47,6 +47,30 @@ class ArtifactRef:
 
 
 @dataclass(frozen=True)
+class GovernedObjectRef:
+    id: int
+    page_name: str
+    object_name: str
+    xpath: str
+
+
+@dataclass(frozen=True)
+class DatasetBinding:
+    dataset_id: int | None
+    dataset_name: str | None = None
+    row_index: int | None = None
+    overrides: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class BusinessModuleBinding:
+    business_module_id: int
+    business_module_name: str
+    sequence_no: int
+    dataset: DatasetBinding | None = None
+
+
+@dataclass(frozen=True)
 class AIProviderRuntimeConfig:
     provider: str
     model: str

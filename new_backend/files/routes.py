@@ -24,6 +24,35 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from common.auth_context import get_current_user, get_current_user_email
 
 
+def _find_testcase_for_mapping(cursor, testcase_name: str, testcase_id=None, actor=None):
+    actor_email = getattr(actor, "email", None)
+    is_admin = bool(actor and getattr(actor, "role", None) == "Admin")
+
+    def _fetch_one(where_clause: str, *params):
+        query = f"SELECT id, name FROM [dbo].[TestCases] WHERE {where_clause}"
+        query_params = list(params)
+        if actor_email and not is_admin:
+            query += " AND owner_email = ?"
+            query_params.append(actor_email)
+        cursor.execute(query, tuple(query_params))
+        return cursor.fetchone()
+
+    if testcase_id is not None:
+        match = _fetch_one("id = ?", testcase_id)
+        if match:
+            return match
+
+    normalized_name = (testcase_name or "").strip()
+    if not normalized_name:
+        return None
+
+    match = _fetch_one("name = ?", normalized_name)
+    if match:
+        return match
+
+    return _fetch_one("LOWER(name) = LOWER(?)", normalized_name)
+
+
 def create_files_blueprint(**deps):
     globals().update(deps)
     bp = Blueprint('files', __name__)
@@ -901,44 +930,27 @@ def create_files_blueprint(**deps):
     def get_mapped_excel_sheet(testcase_name):
         """Get the mapped Excel sheet name for a test case"""
         try:
+            actor = get_current_user()
             # URL decode the testcase_name
             testcase_name = unquote(testcase_name).strip()
             print(f"[GET_EXCEL] Fetching mapped Excel for test case: '{testcase_name}'")
             conn = get_db_connection()
             cursor = conn.cursor()
             ensure_excel_mapping_infrastructure(conn)
-            
-            # First, try exact match
-            cursor.execute("""
-                SELECT id
-                FROM [dbo].[TestCases]
-                WHERE name = ?
-            """, (testcase_name,))
-            
-            result = cursor.fetchone()
-            
-            # If not found, try case-insensitive match
-            if not result:
-                print(f"[GET_EXCEL] Exact match not found, trying case-insensitive search...")
-                cursor.execute("""
-                    SELECT id
-                    FROM [dbo].[TestCases]
-                    WHERE LOWER(name) = LOWER(?)
-                """, (testcase_name,))
-                result = cursor.fetchone()
-                
-                if result:
-                    print(f"[GET_EXCEL] Found via case-insensitive match")
-            
+
+            testcase_id = request.args.get('testcaseId', type=int)
+            testcase = _find_testcase_for_mapping(cursor, testcase_name, testcase_id=testcase_id, actor=actor)
+
             # If still not found, list all test case names for debugging
-            if not result:
+            if not testcase:
                 cursor.execute("SELECT TOP 20 id, name FROM [dbo].[TestCases]")
                 all_cases = cursor.fetchall()
                 print(f"[GET_EXCEL] No test case found for '{testcase_name}'")
                 print(f"[GET_EXCEL] Available test cases: {[(tc[1]) for tc in all_cases]}")
-            
-            if result:
-                testcase_id = result[0]
+
+            if testcase:
+                testcase_id = testcase[0]
+                actual_testcase_name = testcase[1]
                 cursor.execute("""
                     SELECT em.excel_file_id, em.sheet_name, em.data_sets, v.original_name, v.file_path
                     FROM [dbo].[ExcelMapping] em
@@ -971,13 +983,13 @@ def create_files_blueprint(**deps):
                         LEFT JOIN [dbo].[Modules] m ON tc.module_id = m.id
                         LEFT JOIN [dbo].[Projects] p1 ON tc.project_id = p1.id
                         LEFT JOIN [dbo].[Projects] p2 ON m.project_id = p2.id
-                        WHERE tc.name = ?
-                    """, (testcase_name,))
+                        WHERE tc.id = ?
+                    """, (testcase_id,))
                     meta = cursor_meta.fetchone()
                     if meta:
                         proj_name = meta[0]
                         mod_name = meta[1]
-                        table_name = generate_unique_table_name(proj_name, mod_name, testcase_name)
+                        table_name = generate_unique_table_name(proj_name, mod_name, actual_testcase_name)
                         try:
                             cursor_meta.execute(f"SELECT [values] FROM [{table_name}] WHERE [values] IS NOT NULL AND LTRIM(RTRIM([values])) <> '' ORDER BY step_no")
                             step_rows = cursor_meta.fetchall()
@@ -1018,11 +1030,13 @@ def create_files_blueprint(**deps):
     def update_mapped_excel_sheet(testcase_name):
         """Update the mapped Excel sheet name for a test case"""
         try:
+            actor = get_current_user()
             # URL decode the testcase_name
             testcase_name = unquote(testcase_name).strip()
             print(f"[UPDATE_EXCEL] Received POST request for testcase_name: '{testcase_name}'")
             
-            data = request.get_json()
+            data = request.get_json() or {}
+            testcase_id = data.get('testcaseId') if isinstance(data, dict) else None
             excel_file_id = data.get('excelFileId')
             sheet_name = data.get('sheetName') or data.get('excelSheetName') or ''
             data_sets = data.get('dataSets')
@@ -1036,39 +1050,16 @@ def create_files_blueprint(**deps):
                 conn.close()
                 return jsonify({'error': "Table [dbo].[TestCases] does not exist or is not accessible."}), 500
             
-            # First check if test case exists (exact match)
-            cursor.execute("""
-                SELECT id, name FROM [dbo].[TestCases] WHERE name = ?
-            """, (testcase_name,))
-            
-            existing_testcase = cursor.fetchone()
-            
-            # If not found, try case-insensitive match
+            existing_testcase = _find_testcase_for_mapping(cursor, testcase_name, testcase_id=testcase_id, actor=actor)
+
             if not existing_testcase:
-                print(f"[UPDATE_EXCEL] Exact match not found, trying case-insensitive search...")
-                cursor.execute("""
-                    SELECT id, name FROM [dbo].[TestCases] WHERE LOWER(name) = LOWER(?)
-                """, (testcase_name,))
-                existing_testcase = cursor.fetchone()
-                
-                if existing_testcase:
-                    print(f"[UPDATE_EXCEL] Found via case-insensitive match: '{existing_testcase[1]}'")
-            
-            if not existing_testcase:
-                print(f"[UPDATE_EXCEL] Test case '{testcase_name}' not found in any form - Creating new test case")
-                # Create the test case if it doesn't exist
-                cursor.execute("""
-                    INSERT INTO [dbo].[TestCases] (name, status)
-                    VALUES (?, ?)
-                """, (testcase_name, 'Active'))
-                conn.commit()
-                print(f"[UPDATE_EXCEL] [OK] Created new test case '{testcase_name}'")
-                cursor.execute("SELECT id FROM [dbo].[TestCases] WHERE name = ?", (testcase_name,))
-                existing_testcase = cursor.fetchone()
-            else:
-                actual_testcase_id = existing_testcase[0]
-                actual_testcase_name = existing_testcase[1]
-                print(f"[UPDATE_EXCEL] [OK] Test case found with id: {actual_testcase_id}, actual name: '{actual_testcase_name}'")
+                print(f"[UPDATE_EXCEL] Test case '{testcase_name}' not found; refusing to recreate it from Excel mapping")
+                conn.close()
+                return jsonify({'error': 'Test case not found'}), 404
+
+            actual_testcase_id = existing_testcase[0]
+            actual_testcase_name = existing_testcase[1]
+            print(f"[UPDATE_EXCEL] [OK] Test case found with id: {actual_testcase_id}, actual name: '{actual_testcase_name}'")
     
             actual_testcase_id = existing_testcase[0]
             if not excel_file_id or not sheet_name:
@@ -1139,6 +1130,7 @@ def create_files_blueprint(**deps):
     def delete_mapped_excel_sheet(testcase_name):
         """Delete the mapped Excel sheet mapping for a test case"""
         try:
+            actor = get_current_user()
             # URL decode the testcase_name
             testcase_name = unquote(testcase_name).strip()
             print(f"[DELETE_EXCEL] Received DELETE request for testcase_name: '{testcase_name}'")
@@ -1150,24 +1142,9 @@ def create_files_blueprint(**deps):
                 conn.close()
                 return jsonify({'success': False, 'error': "Table [dbo].[TestCases] does not exist or is not accessible."}), 500
             
-            # First check if test case exists (exact match)
-            cursor.execute("""
-                SELECT id, name FROM [dbo].[TestCases] WHERE name = ?
-            """, (testcase_name,))
-            
-            existing_testcase = cursor.fetchone()
-            
-            # If not found, try case-insensitive match
-            if not existing_testcase:
-                print(f"[DELETE_EXCEL] Exact match not found, trying case-insensitive search...")
-                cursor.execute("""
-                    SELECT id, name FROM [dbo].[TestCases] WHERE LOWER(name) = LOWER(?)
-                """, (testcase_name,))
-                existing_testcase = cursor.fetchone()
-                
-                if existing_testcase:
-                    print(f"[DELETE_EXCEL] Found via case-insensitive match: '{existing_testcase[1]}'")
-            
+            testcase_id = request.args.get('testcaseId', type=int)
+            existing_testcase = _find_testcase_for_mapping(cursor, testcase_name, testcase_id=testcase_id, actor=actor)
+
             if not existing_testcase:
                 print(f"[DELETE_EXCEL] Test case '{testcase_name}' not found")
                 conn.close()
@@ -1185,6 +1162,11 @@ def create_files_blueprint(**deps):
             
             rows_affected = cursor.rowcount
             print(f"[DELETE_EXCEL] Rows affected: {rows_affected}")
+            cursor.execute("""
+                UPDATE [dbo].[TestCases]
+                SET mapped_excel_file_name = NULL, mapped_excel_sheet_name = NULL
+                WHERE id = ?
+            """, (actual_testcase_id,))
             conn.commit()
             
             # Verify the deletion

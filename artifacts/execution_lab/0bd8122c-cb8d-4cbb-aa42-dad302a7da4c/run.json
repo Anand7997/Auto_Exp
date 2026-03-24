@@ -1,0 +1,153 @@
+{
+  "run_id": "0bd8122c-cb8d-4cbb-aa42-dad302a7da4c",
+  "status": "failed",
+  "submitted_by": "vanand@quinnox.com",
+  "agent_pool": "shared-lab",
+  "environment_profile": "default",
+  "priority": "high",
+  "submitted_at": "2026-03-22T18:51:34.240664+00:00",
+  "queued_at": "2026-03-22T18:51:34.240664+00:00",
+  "started_at": "2026-03-22T18:51:34.532512+00:00",
+  "completed_at": "2026-03-22T18:52:52.720197+00:00",
+  "scheduled_at": null,
+  "next_retry_at": null,
+  "cancellation_requested_at": null,
+  "cancellation_reason": null,
+  "attempts": 1,
+  "max_attempts": 1,
+  "backoff_seconds": 60,
+  "artifact_retention_days": 14,
+  "artifact_expires_at": "2026-04-05T18:52:52.720197+00:00",
+  "auto_cleanup_artifacts": true,
+  "external_execution_id": "server_exec_1774205494558_a308ff7b",
+  "dispatch": {
+    "success": true,
+    "execution_id": "server_exec_1774205494558_a308ff7b",
+    "execution_mode": "server",
+    "executor_type": "selenium",
+    "test_cases_count": 1,
+    "parallel_execution": false,
+    "max_concurrent": 1,
+    "streaming_active": false,
+    "vnc_status": {
+      "vnc_failed": false,
+      "running_headless": false,
+      "execution_mode": "vnc"
+    }
+  },
+  "summary": {
+    "total": 1,
+    "passed": 0,
+    "failed": 1,
+    "cancelled": 0
+  },
+  "artifacts": [
+    {
+      "kind": "manifest",
+      "name": "Execution lab manifest",
+      "path": "C:\\Users\\VAnand\\Downloads\\Auto_Exp\\artifacts\\execution_lab\\0bd8122c-cb8d-4cbb-aa42-dad302a7da4c\\run.json"
+    },
+    {
+      "kind": "report",
+      "name": "Allure Report",
+      "url": "http://localhost:5000"
+    }
+  ],
+  "error": null,
+  "history": [
+    {
+      "timestamp": "2026-03-22T18:51:34.244683+00:00",
+      "status": "queued",
+      "message": "Run submitted to execution lab",
+      "actor": "vanand@quinnox.com"
+    },
+    {
+      "timestamp": "2026-03-22T18:51:34.535534+00:00",
+      "status": "dispatching",
+      "message": "Dispatching attempt 1 to pool 'shared-lab'",
+      "actor": null
+    },
+    {
+      "timestamp": "2026-03-22T18:51:34.546538+00:00",
+      "status": "running",
+      "message": "Execution started in managed lab",
+      "actor": null
+    },
+    {
+      "timestamp": "2026-03-22T18:52:52.720197+00:00",
+      "status": "failed",
+      "message": "Execution finished with status 'failed'",
+      "actor": null
+    }
+  ],
+  "retry_of": null,
+  "test_cases_count": 1,
+  "selected_suites_count": 1,
+  "payload": {
+    "test_cases": [
+      {
+        "created_date": "2025-08-25T16:02:06.883000+00:00",
+        "description": "",
+        "id": 1048,
+        "isInSuite": true,
+        "module_id": 1,
+        "module_name": "Flights",
+        "name": "SearchingFL",
+        "order_index": 0,
+        "priority": "Medium",
+        "project_id": 3,
+        "project_name": "Ixigo ",
+        "status": "Active",
+        "testcase_id": "Ixigo_Flights_SearchingFL_TC001",
+        "project": "Ixigo ",
+        "module": "Flights",
+        "estimated_time": "5 min",
+        "sourceSuite": "suite-1757577070785",
+        "sourceSuiteName": "Sanity Tests",
+        "has_values": false,
+        "value_sets": 0,
+        "configured_values": 0,
+        "excel_sheet_name": "",
+        "suite_type": "Sanity Tests",
+        "executionMode": "without_value",
+        "environment_profile": "default",
+        "submitted_by": "vanand@quinnox.com"
+      }
+    ],
+    "selected_suites": [
+      {
+        "id": "suite-1757577070785",
+        "name": "Sanity Tests",
+        "description": "Tests to verify core features work correctly",
+        "icon": "Shield",
+        "gradient": "from-green-500 to-emerald-500",
+        "testCount": 1,
+        "lastRun": "Never",
+        "status": "active",
+        "source": "api"
+      }
+    ],
+    "executor_type": "selenium",
+    "enable_isolation": true,
+    "enable_parallel": false,
+    "max_concurrent": 3,
+    "enable_streaming": false,
+    "server_execution": true,
+    "total_iterations": 1,
+    "agent_pool": "shared-lab",
+    "environment_profile": "default",
+    "scheduled_at": null,
+    "priority": "high",
+    "retry_policy": {
+      "max_attempts": 1,
+      "backoff_seconds": 60
+    },
+    "artifact_policy": {
+      "retention_days": 14,
+      "auto_cleanup": true
+    },
+    "environment_context": {
+      "APP_ENV": "single"
+    }
+  }
+}

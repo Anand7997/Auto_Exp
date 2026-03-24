@@ -20,7 +20,15 @@ import pytz
 import requests
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from catalog.design_routes import register_reusable_design_routes
+from catalog.design_service import (
+    ensure_reusable_design_schema,
+    record_governed_object_version,
+    sync_impacted_testcases_for_governed_objects,
+)
 from common.auth_context import get_current_user, get_current_user_email, is_preflight_request, require_auth
+from common.db import get_db_connection as shared_get_db_connection
+from common.runtime_helpers import resolve_testcase_storage_metadata
 
 
 def create_catalog_blueprint(**deps):
@@ -207,6 +215,7 @@ def create_catalog_blueprint(**deps):
             try:
                 conn = get_db_connection()
                 ensure_workspace_catalog_schema(conn)
+                ensure_reusable_design_schema(conn)
             finally:
                 if conn:
                     conn.close()
@@ -1047,10 +1056,31 @@ def create_catalog_blueprint(**deps):
                     INSERT INTO pages (page_name, object_name, xpath, owner_email)
                     VALUES (?, ?, ?, ?)
                 """, valid_objects)
+
+                for inserted_obj in inserted_objects:
+                    cursor.execute(
+                        """
+                        SELECT TOP 1 id
+                        FROM pages
+                        WHERE page_name = ? AND object_name = ?
+                        ORDER BY id DESC
+                        """,
+                        (page_name, inserted_obj['object_name']),
+                    )
+                    inserted_row = cursor.fetchone()
+                    if inserted_row:
+                        record_governed_object_version(
+                            conn,
+                            object_id=inserted_row.id,
+                            actor_email=actor.email,
+                            is_admin=_is_admin(actor),
+                            change_type='created',
+                        )
     
             # AUTO-UPDATE AFFECTED TEST STEPS for updated objects
             total_updated_steps = 0
             affected_testcases = []
+            composed_sync_summary = []
     
             if updated_objects:
                 print(f"[AUTO-UPDATE] Processing {len(updated_objects)} updated objects for auto-update")
@@ -1122,7 +1152,24 @@ def create_catalog_blueprint(**deps):
     
                     except Exception as query_error:
                         print(f"[ERROR] Failed to query test cases for auto-update: {str(query_error)}")
-    
+
+                for updated_obj in updated_objects:
+                    record_governed_object_version(
+                        conn,
+                        object_id=updated_obj['id'],
+                        actor_email=actor.email,
+                        is_admin=_is_admin(actor),
+                        change_type='updated',
+                    )
+
+                composed_sync_summary = sync_impacted_testcases_for_governed_objects(
+                    conn,
+                    page_name=page_name,
+                    object_names=[updated_obj['object_name'] for updated_obj in updated_objects],
+                    actor_email=actor.email,
+                    is_admin=_is_admin(actor),
+                )
+
             conn.commit()
             conn.close()
     
@@ -1131,7 +1178,8 @@ def create_catalog_blueprint(**deps):
                 'inserted_count': len(valid_objects),
                 'updated_count': len(updated_objects),
                 'auto_updated_steps': total_updated_steps,
-                'affected_testcases': affected_testcases
+                'affected_testcases': affected_testcases,
+                'auto_synced_compositions': composed_sync_summary,
             }
     
             if updated_objects:
@@ -1182,6 +1230,7 @@ def create_catalog_blueprint(**deps):
             # Find all test steps that use the old object name and update their XPath
             updated_steps_count = 0
             updated_testcases = []
+            composed_sync_summary = []
     
             try:
                 # Get all test cases and their table names
@@ -1250,7 +1299,23 @@ def create_catalog_blueprint(**deps):
                 # Don't fail the entire operation if auto-update fails
                 updated_steps_count = 0
                 updated_testcases = []
-    
+
+            record_governed_object_version(
+                conn,
+                object_id=object_id,
+                actor_email=actor.email,
+                is_admin=_is_admin(actor),
+                change_type='updated',
+            )
+
+            composed_sync_summary = sync_impacted_testcases_for_governed_objects(
+                conn,
+                page_name=page_name,
+                object_names=[object_name],
+                actor_email=actor.email,
+                is_admin=_is_admin(actor),
+            )
+
             conn.commit()
     
             try:
@@ -1270,6 +1335,7 @@ def create_catalog_blueprint(**deps):
                 'updated_at': format_timestamp(datetime.utcnow()),
                 'auto_updated_steps': updated_steps_count,
                 'affected_testcases': updated_testcases,
+                'auto_synced_compositions': composed_sync_summary,
                 'message': f'Object updated successfully. Auto-updated {updated_steps_count} test steps.'
             })
         except Exception as e:
@@ -1381,7 +1447,15 @@ def create_catalog_blueprint(**deps):
                 return jsonify({'error': 'Object not found'}), 404
     
             object_name = row[0];
-    
+
+            record_governed_object_version(
+                conn,
+                object_id=object_id,
+                actor_email=actor.email,
+                is_admin=_is_admin(actor),
+                change_type='deleted',
+            )
+
             # Delete object
             cursor.execute("DELETE FROM pages WHERE id = ?", (object_id,))
             conn.commit()
@@ -2781,6 +2855,21 @@ def create_catalog_blueprint(**deps):
                 else:
                     conn.close()
                     return jsonify({'error': 'Module not found'}), 404
+
+            duplicate_params = [data['name'], module_id, module_id, project_id, project_id]
+            duplicate_query = """
+                SELECT TOP 1 id
+                FROM [dbo].[TestCases]
+                WHERE name = ?
+                  AND ((module_id = ?) OR (module_id IS NULL AND ? IS NULL))
+                  AND ((project_id = ?) OR (project_id IS NULL AND ? IS NULL))
+            """
+
+            cursor.execute(duplicate_query, duplicate_params)
+            existing_testcase = cursor.fetchone()
+            if existing_testcase:
+                conn.close()
+                return jsonify({'error': 'A test case with this name already exists in the selected module'}), 409
             
             # Generate testcase_id
             generated_testcase_id = generate_testcase_id(project_name, module_name, data['name'], conn)
@@ -2803,23 +2892,28 @@ def create_catalog_blueprint(**deps):
             print(f"Creating table: {table_name}")
             escaped_table_name = table_name.replace(']', ']]')
             try:
-                cursor.execute(f"""
-                    IF OBJECT_ID(N'[dbo].[{escaped_table_name}]', N'U') IS NULL
-                    CREATE TABLE [dbo].[{escaped_table_name}] (
-                        id INT IDENTITY(1,1) PRIMARY KEY,
-                        tc_id NVARCHAR(MAX),
-                        step_no INT,
-                        test_step_description NVARCHAR(MAX),
-                        element_name NVARCHAR(MAX),
-                        action_type NVARCHAR(MAX),
-                        xpath NVARCHAR(MAX),
-                        [values] NVARCHAR(MAX),
-                        expected_result NVARCHAR(MAX),
-                        actual_result NVARCHAR(MAX),
-                        status NVARCHAR(20) DEFAULT 'Not Executed',
-                        page NVARCHAR(MAX) NULL
-                    )
-                """)
+                cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name = ? AND xtype = 'U'", (table_name,))
+                table_already_exists = cursor.fetchone()[0] > 0
+                if table_already_exists:
+                    cursor.execute(f"DELETE FROM [dbo].[{escaped_table_name}]")
+                    print(f"[CREATE] Cleared stale test steps table before reuse: {table_name}")
+                else:
+                    cursor.execute(f"""
+                        CREATE TABLE [dbo].[{escaped_table_name}] (
+                            id INT IDENTITY(1,1) PRIMARY KEY,
+                            tc_id NVARCHAR(MAX),
+                            step_no INT,
+                            test_step_description NVARCHAR(MAX),
+                            element_name NVARCHAR(MAX),
+                            action_type NVARCHAR(MAX),
+                            xpath NVARCHAR(MAX),
+                            [values] NVARCHAR(MAX),
+                            expected_result NVARCHAR(MAX),
+                            actual_result NVARCHAR(MAX),
+                            status NVARCHAR(20) DEFAULT 'Not Executed',
+                            page NVARCHAR(MAX) NULL
+                        )
+                    """)
                 conn.commit()
                 test_steps_table_created = True
             except Exception as table_err:
@@ -2983,34 +3077,21 @@ def create_catalog_blueprint(**deps):
             cursor = conn.cursor()
             
             # Get test case details first
-            testcase = _owned_row(cursor, "TestCases", "id", testcase_id, "name, testcase_id", actor=actor)
+            testcase = _owned_row(cursor, "TestCases", "id", testcase_id, "id", actor=actor)
             
             if not testcase:
                 return jsonify({'error': 'Test case not found'}), 404
-            
-            testcase_name = testcase[0]
-            testcase_id_string = testcase[1]
-            
-            # Extract project and module names from testcase_id
-            # Format: projectname_modulename_testcasename_TC001
-            project_name = None
-            module_name = None
-    
-            if testcase_id_string and '_TC' in testcase_id_string:
-                # Remove the _TC### part to get the base
-                base_id = testcase_id_string.rsplit('_TC', 1)[0]
-                # Split by underscores and assume first two parts are project and module
-                parts = base_id.split('_')
-                if len(parts) >= 2:
-                    project_name = parts[0]
-                    module_name = parts[1]
-                    print(f"[DELETE] Extracted from testcase_id: Project='{project_name}', Module='{module_name}'")
-    
-            # Use generate_unique_table_name if we have project/module info, otherwise fallback
-            if project_name and module_name:
-                table_name = generate_unique_table_name(project_name, module_name, testcase_name)
-            else:
-                table_name = sanitize_table_name(testcase_name)
+
+            testcase_storage = resolve_testcase_storage_metadata(cursor, testcase_id)
+            if not testcase_storage:
+                conn.close()
+                return jsonify({'error': 'Test case not found'}), 404
+
+            testcase_name = testcase_storage['name']
+            testcase_id_string = testcase_storage['testcase_id']
+            project_name = testcase_storage['project_name']
+            module_name = testcase_storage['module_name']
+            table_name = testcase_storage['table_name']
             
             print(f"[DELETE] Starting deletion of test case: {testcase_name} (ID: {testcase_id_string})")
             print(f"[DELETE] Project: {project_name}, Module: {module_name}")
@@ -3018,8 +3099,22 @@ def create_catalog_blueprint(**deps):
             # 1. Drop the test case table (test steps)
             cursor.execute(f"DROP TABLE IF EXISTS [{table_name}]")
             print(f"[DELETE] Dropped test steps table: {table_name}")
+
+            # 2. Delete Excel mapping metadata tied to this testcase.
+            excel_mappings_deleted = 0
+            if table_exists(cursor, 'ExcelMapping'):
+                cursor.execute("DELETE FROM [dbo].[ExcelMapping] WHERE testcase_id = ?", (testcase_id,))
+                excel_mappings_deleted = cursor.rowcount
+                print(f"[DELETE] Deleted {excel_mappings_deleted} Excel mapping rows")
+
+            # 3. Delete reusable design composition metadata tied to this testcase.
+            composition_deleted = 0
+            if table_exists(cursor, 'TestCaseCompositions'):
+                cursor.execute("DELETE FROM [dbo].[TestCaseCompositions] WHERE testcase_id = ?", (testcase_id,))
+                composition_deleted = cursor.rowcount
+                print(f"[DELETE] Deleted {composition_deleted} reusable composition rows")
             
-            # 2. Delete from selenium_results table (test execution results)
+            # 4. Delete from selenium_results table (test execution results)
             if _is_admin(actor):
                 cursor.execute("DELETE FROM selenium_results WHERE testcase_name = ?", (testcase_name,))
             else:
@@ -3027,7 +3122,7 @@ def create_catalog_blueprint(**deps):
             selenium_results_deleted = cursor.rowcount
             print(f"[DELETE] Deleted {selenium_results_deleted} execution results from selenium_results")
             
-            # 3. Delete from selenium_results by testcase_id as well (in case both are stored)
+            # 5. Delete from selenium_results by testcase_id as well (in case both are stored)
             additional_deleted = 0
             if testcase_id_string:
                 if _is_admin(actor):
@@ -3037,11 +3132,11 @@ def create_catalog_blueprint(**deps):
                 additional_deleted = cursor.rowcount
                 print(f"[DELETE] Deleted {additional_deleted} additional execution results by testcase_id")
             
-            # 4. Delete from TestCases table (main record)
+            # 6. Delete from TestCases table (main record)
             cursor.execute("DELETE FROM TestCases WHERE id = ?", (testcase_id,))
             print(f"[DELETE] Deleted main test case record from TestCases table")
             
-            # 5. RENUMBER remaining test cases in the same project-module to fill gaps
+            # 7. RENUMBER remaining test cases in the same project-module to fill gaps
             renumber_info = {'total_renumbered': 0, 'renumbering_details': []}
             if project_name and module_name and testcase_id_string:
                 print(f"[DELETE] Starting renumbering process for {project_name}-{module_name}")
@@ -3063,6 +3158,8 @@ def create_catalog_blueprint(**deps):
                 'details': {
                     'testcase_name': testcase_name,
                     'testcase_id': testcase_id_string,
+                    'excel_mappings_deleted': excel_mappings_deleted,
+                    'reusable_compositions_deleted': composition_deleted,
                     'execution_results_deleted': total_execution_results_deleted,
                     'renumbering': renumber_info
                 }
@@ -4068,6 +4165,13 @@ def create_catalog_blueprint(**deps):
                 'success': False,
                 'error': str(e)
             }), 500
-    
+
+    register_reusable_design_routes(
+        bp,
+        get_db_connection=globals().get('get_db_connection', shared_get_db_connection),
+        current_actor=_current_actor,
+        is_admin=_is_admin,
+    )
+
 
     return bp

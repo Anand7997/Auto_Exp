@@ -17,7 +17,7 @@ import AutomationDevelopmentDashboard from '@/components/AutomationDevelopmentDa
 import AuthDashboard, { type AuthDashboardPage } from '@/components/AuthDashboard';
 import RequirementsAnalysisDashboard, { type RequirementsAnalysisDashboardPage } from '@/components/RequirementsAnalysisDashboard';
 import { UserManagement } from '@/components/UserManagement';
-import Monitor from '@/components/Monitor';
+import QueuedLabDashboard from '@/components/QueuedLabDashboard';
 import { Database } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
@@ -269,7 +269,7 @@ const Index = () => {
         }
         setCurrentView('test-execution');
         break;
-      case 'live-monitor':
+      case 'queued-lab':
         if (!testLabAuth.authorized && !testLabAuth.loading) {
           toast({
             title: "Access Denied",
@@ -278,7 +278,7 @@ const Index = () => {
           });
           return;
         }
-        setCurrentView('live-monitor');
+        setCurrentView('queued-lab');
         break;
  
       // Reporting actions
@@ -562,8 +562,8 @@ const Index = () => {
       case 'test-execution':
         return <TestExecutionDashboard onBack={handleBack} />;
  
-      case 'live-monitor':
-        return <Monitor onBack={handleBack} />;
+      case 'queued-lab':
+        return <QueuedLabDashboard onBack={handleBack} />;
  
       case 'test-suite-management':
         return <TestSuite onBack={handleBack} />;

@@ -31,7 +31,6 @@ import {
   Users,
   Shield,
   Zap,
-  Monitor,
   Bug,
   RefreshCw,
   Sparkles,
@@ -120,7 +119,7 @@ const automationSections = [
     quickActions: [
       { id: 'test-suite', title: 'Test Suite', icon: TestTube, description: 'Manage test suites' },
       { id: 'run-execution', title: 'Execute Tests', icon: PlayCircle, description: 'Run selected tests' },
-      { id: 'live-monitor', title: 'Live Monitor', icon: Monitor, description: 'Monitor execution' },
+      { id: 'queued-lab', title: 'Queued Lab', icon: Clock, description: 'View queued execution data' },
     ]
   },
   {

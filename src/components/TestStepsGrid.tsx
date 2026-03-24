@@ -4,11 +4,13 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
-import { Edit, Trash2, ArrowUp, ArrowDown, PlusCircle, Save, X, RefreshCw, CheckCircle, Copy, FileSpreadsheet, Database } from 'lucide-react';
+import { Edit, Trash2, ArrowUp, ArrowDown, PlusCircle, Save, X, RefreshCw, CheckCircle, Copy, FileSpreadsheet, Database, Layers3 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import useAutoXPathRefresh from '@/hooks/useAutoXPathRefresh';
 import ExcelUploadSidebar from './ExcelUploadSidebar';
+import ReusableDesignComposer from './ReusableDesignComposer';
+import { DesignDatasetSummary, reusableDesignService } from '@/services/reusableDesignService';
 
 
 // Chrome extension type declarations
@@ -39,6 +41,9 @@ interface TestStepsGridProps {
   readOnlyMode?: boolean;
   onAutoXPathRefresh?: (steps: TestStep[]) => Promise<void>;
   testCaseName?: string;
+  testCaseId?: number;
+  onReusableDesignSynced?: () => Promise<void> | void;
+  showReusableDesignButton?: boolean;
 }
 
 export interface TestStepsGridRef {
@@ -119,7 +124,10 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
   onTestStepsChange,
   readOnlyMode = false,
   onAutoXPathRefresh,
-  testCaseName
+  testCaseName,
+  testCaseId,
+  onReusableDesignSynced,
+  showReusableDesignButton = true,
 }, ref) => {
   const [isAddingNewStep, setIsAddingNewStep] = useState(false);
   const [newStepData, setNewStepData] = useState({
@@ -135,6 +143,11 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
   const [mappedExcelFileId, setMappedExcelFileId] = useState<number | null>(null);
   const [availableMappedSheets, setAvailableMappedSheets] = useState<string[]>([]);
   const [isUpdatingMappedSheet, setIsUpdatingMappedSheet] = useState(false);
+  const [isReusableDesignOpen, setIsReusableDesignOpen] = useState(false);
+  const [reusableDatasets, setReusableDatasets] = useState<DesignDatasetSummary[]>([]);
+  const [hasReusableComposition, setHasReusableComposition] = useState(false);
+  const [selectedReusableDatasetId, setSelectedReusableDatasetId] = useState<string>('');
+  const [isUpdatingReusableDataset, setIsUpdatingReusableDataset] = useState(false);
   const { toast } = useToast();
 
   // COMPREHENSIVE DEBUGGING SOLUTION - Step 2: Track Dummy XPath Source
@@ -468,12 +481,18 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
     loadPageObjects();
   }, []);
 
+  const buildMappedExcelUrl = () => {
+    const caseNameToUse = testCaseName || 'Unknown Test Case';
+    const baseUrl = buildApiUrl(`/api/testcases/${encodeURIComponent(caseNameToUse)}/mapped-excel`);
+    return testCaseId ? `${baseUrl}?testcaseId=${encodeURIComponent(String(testCaseId))}` : baseUrl;
+  };
+
   const refetchMappedExcelSheet = async () => {
     const caseNameToUse = testCaseName || 'Unknown Test Case';
 
     try {
       console.log('[FETCH_EXCEL] Fetching mapped Excel for test case:', caseNameToUse);
-      const res = await fetch(buildApiUrl(`/api/testcases/${encodeURIComponent(caseNameToUse)}/mapped-excel`));
+      const res = await fetch(buildMappedExcelUrl());
       if (res.ok) {
         const data = await res.json();
         console.log('[FETCH_EXCEL] Response:', data);
@@ -502,6 +521,94 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
     }
   };
 
+  const refetchReusableDatasetSummary = async () => {
+    if (!testCaseId) {
+      setReusableDatasets([]);
+      setHasReusableComposition(false);
+      setSelectedReusableDatasetId('');
+      return;
+    }
+
+    try {
+      const [composition, datasetList] = await Promise.all([
+        reusableDesignService.getTestcaseComposition(testCaseId),
+        reusableDesignService.listDatasets(selectedProject?.id),
+      ]);
+
+      const compositionItems = composition.items || [];
+      setHasReusableComposition(compositionItems.length > 0);
+      setReusableDatasets(datasetList);
+
+      const datasetIds = compositionItems
+        .map((item) => Number(item.dataset_id ?? item.effective_dataset_id ?? 0))
+        .filter((datasetId) => datasetId > 0);
+
+      if (datasetIds.length > 0 && datasetIds.every((datasetId) => datasetId === datasetIds[0])) {
+        setSelectedReusableDatasetId(String(datasetIds[0]));
+      } else {
+        setSelectedReusableDatasetId('');
+      }
+    } catch (error) {
+      console.error('[FETCH_REUSABLE_DATASETS] Failed to fetch reusable dataset summary:', error);
+      setReusableDatasets([]);
+      setHasReusableComposition(false);
+      setSelectedReusableDatasetId('');
+    }
+  };
+
+  const handleReusableDesignSaved = async () => {
+    if (onReusableDesignSynced) {
+      await onReusableDesignSynced();
+    }
+    await refetchReusableDatasetSummary();
+  };
+
+  const handleReusableDatasetSelectionChange = async (value: string) => {
+    if (!testCaseId) {
+      return;
+    }
+
+    const datasetId = Number(value);
+    if (Number.isNaN(datasetId) || datasetId <= 0) {
+      return;
+    }
+
+    const previousValue = selectedReusableDatasetId;
+    setSelectedReusableDatasetId(value);
+    setIsUpdatingReusableDataset(true);
+
+    try {
+      const composition = await reusableDesignService.getTestcaseComposition(testCaseId);
+      if (!composition.items?.length) {
+        throw new Error('No reusable modules are mapped to this test case yet');
+      }
+
+      const selectedDataset = reusableDatasets.find((dataset) => dataset.id === datasetId);
+      const updatedItems = composition.items.map((item) => ({
+        ...item,
+        dataset_id: datasetId,
+      }));
+
+      await reusableDesignService.saveTestcaseComposition(testCaseId, updatedItems);
+      await handleReusableDesignSaved();
+
+      toast({
+        title: 'Reusable Dataset Updated',
+        description: `"${selectedDataset?.dataset_name || 'Selected dataset'}" is now synced to this test case's executable steps.`,
+      });
+    } catch (error) {
+      console.error('[REUSABLE_DATASET_SELECT] Failed to update reusable dataset:', error);
+      setSelectedReusableDatasetId(previousValue);
+      toast({
+        title: 'Update Failed',
+        description: error instanceof Error ? error.message : 'Could not update the reusable dataset',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsUpdatingReusableDataset(false);
+    }
+  };
+
   const handleMappedSheetChange = async (sheetName: string) => {
     if (!sheetName || !mappedExcelFileId) {
       return;
@@ -524,12 +631,13 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
       const parseData = await parseResponse.json();
       const dataSets = parseData.data_sets ?? 0;
 
-      const updateResponse = await fetch(buildApiUrl(`/api/testcases/${encodeURIComponent(caseNameToUse)}/mapped-excel`), {
+      const updateResponse = await fetch(buildMappedExcelUrl(), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
+          testcaseId: testCaseId,
           excelFileId: mappedExcelFileId,
           sheetName,
           dataSets
@@ -578,7 +686,7 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
 
     try {
       console.log('[DELETE_EXCEL] Deleting mapped Excel for test case:', caseNameToUse);
-      const res = await fetch(buildApiUrl(`/api/testcases/${encodeURIComponent(caseNameToUse)}/mapped-excel`), {
+      const res = await fetch(buildMappedExcelUrl(), {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json'
@@ -609,7 +717,8 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
 
   useEffect(() => {
     refetchMappedExcelSheet();
-  }, [testCaseName]);
+    refetchReusableDatasetSummary();
+  }, [testCaseName, testCaseId]);
 
   // AUTO-REFRESH XPATH HOOK
   const { triggerRefresh } = useAutoXPathRefresh(
@@ -711,6 +820,42 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
           <div className="flex items-center space-x-2">
             {!readOnlyMode && (
               <>
+                {showReusableDesignButton && testCaseId && testCaseName && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setIsReusableDesignOpen(true)}
+                    className="border-blue-200 text-blue-700 hover:bg-blue-50"
+                  >
+                    <Layers3 className="w-4 h-4 mr-2" />
+                    Reusable Design
+                  </Button>
+                )}
+                {showReusableDesignButton && hasReusableComposition && reusableDatasets.length > 1 && (
+                  <>
+                    <select
+                      value={selectedReusableDatasetId}
+                      onChange={(e) => {
+                        void handleReusableDatasetSelectionChange(e.target.value);
+                      }}
+                      disabled={isUpdatingReusableDataset}
+                      className="px-3 py-1.5 text-sm border border-amber-300 rounded-md bg-amber-50 text-amber-800 w-56 disabled:text-amber-400 disabled:bg-amber-100"
+                      title="Select which reusable dataset should be synced for execution"
+                    >
+                      <option value="" disabled>
+                        Select Dataset
+                      </option>
+                      {reusableDatasets.map((dataset) => (
+                        <option key={dataset.id} value={String(dataset.id)}>
+                          {dataset.dataset_name}
+                        </option>
+                      ))}
+                    </select>
+                    {isUpdatingReusableDataset && (
+                      <RefreshCw className="w-4 h-4 text-amber-600 animate-spin" />
+                    )}
+                  </>
+                )}
                 <Button
                   size="sm"
                   variant="outline"
@@ -1149,6 +1294,15 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
           setIsExcelSidebarOpen(false);
         }}
         testCaseName={testCaseName || 'Unknown Test Case'}
+        testCaseId={testCaseId}
+      />
+
+      <ReusableDesignComposer
+        open={isReusableDesignOpen}
+        onOpenChange={setIsReusableDesignOpen}
+        selectedProject={selectedProject}
+        selectedTestCase={testCaseId && testCaseName ? { id: testCaseId, name: testCaseName } : null}
+        onCompositionSaved={handleReusableDesignSaved}
       />
     </Card>
   );

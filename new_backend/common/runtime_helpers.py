@@ -39,6 +39,45 @@ def generate_unique_table_name(project_name: str, module_name: str, testcase_nam
     return table_name
 
 
+def resolve_testcase_storage_metadata(cursor, testcase_id: int):
+    """Return testcase storage metadata using authoritative DB relationships."""
+    cursor.execute(
+        """
+        SELECT
+            tc.id,
+            tc.name,
+            tc.testcase_id,
+            COALESCE(p1.name, p2.name, NULL) AS project_name,
+            COALESCE(m.module_name, NULL) AS module_name
+        FROM TestCases tc
+        LEFT JOIN Modules m ON tc.module_id = m.id
+        LEFT JOIN Projects p1 ON tc.project_id = p1.id
+        LEFT JOIN Projects p2 ON m.project_id = p2.id
+        WHERE tc.id = ?
+        """,
+        (testcase_id,),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return None
+
+    project_name = row[3]
+    module_name = row[4]
+    if project_name and module_name:
+        table_name = generate_unique_table_name(project_name, module_name, row[1])
+    else:
+        table_name = sanitize_table_name(row[1])
+
+    return {
+        "id": row[0],
+        "name": row[1],
+        "testcase_id": row[2],
+        "project_name": project_name,
+        "module_name": module_name,
+        "table_name": table_name,
+    }
+
+
 def sanitize_id_component(name: str) -> str:
     """Sanitize name fragments used inside testcase/run identifiers."""
     return re.sub(r"[^a-zA-Z0-9]", "", name)

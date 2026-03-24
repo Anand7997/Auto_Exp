@@ -1,0 +1,110 @@
+{
+  "run_id": "ab6a4d9d-924e-4a03-a206-c84a57780e5a",
+  "status": "scheduled",
+  "submitted_by": "vanand@quinnox.com",
+  "agent_pool": "shared-lab",
+  "environment_profile": "default",
+  "priority": "normal",
+  "submitted_at": "2026-03-22T19:46:44.325019+00:00",
+  "queued_at": null,
+  "started_at": null,
+  "completed_at": null,
+  "scheduled_at": "2026-03-23T19:46:00+00:00",
+  "next_retry_at": null,
+  "cancellation_requested_at": null,
+  "cancellation_reason": null,
+  "attempts": 0,
+  "max_attempts": 1,
+  "backoff_seconds": 60,
+  "artifact_retention_days": 14,
+  "artifact_expires_at": null,
+  "auto_cleanup_artifacts": true,
+  "external_execution_id": null,
+  "dispatch": {},
+  "summary": {},
+  "artifacts": [],
+  "linked_result_ids": [],
+  "linked_testrun_ids": [],
+  "error": null,
+  "history": [
+    {
+      "timestamp": "2026-03-22T19:46:44.325019+00:00",
+      "status": "scheduled",
+      "message": "Run submitted to execution lab",
+      "actor": "vanand@quinnox.com"
+    }
+  ],
+  "retry_of": null,
+  "test_cases_count": 1,
+  "selected_suites_count": 1,
+  "payload": {
+    "test_cases": [
+      {
+        "created_date": "2025-08-25T16:02:06.883000+00:00",
+        "description": "",
+        "id": 1048,
+        "isInSuite": true,
+        "module_id": 1,
+        "module_name": "Flights",
+        "name": "SearchingFL",
+        "order_index": 0,
+        "priority": "Medium",
+        "project_id": 3,
+        "project_name": "Ixigo ",
+        "status": "Active",
+        "testcase_id": "Ixigo_Flights_SearchingFL_TC001",
+        "project": "Ixigo ",
+        "module": "Flights",
+        "estimated_time": "5 min",
+        "sourceSuite": "suite-1757577070785",
+        "sourceSuiteName": "Sanity Tests",
+        "has_values": false,
+        "value_sets": 0,
+        "configured_values": 0,
+        "excel_sheet_name": "",
+        "suite_type": "Sanity Tests",
+        "executionMode": "without_value",
+        "with_values": false,
+        "testrun_id": "SanityTests_SearchingFL_TR056",
+        "result_id": "TC001_TR056",
+        "environment_profile": "default",
+        "submitted_by": "vanand@quinnox.com"
+      }
+    ],
+    "selected_suites": [
+      {
+        "id": "suite-1757577070785",
+        "name": "Sanity Tests",
+        "description": "Tests to verify core features work correctly",
+        "icon": "Shield",
+        "gradient": "from-green-500 to-emerald-500",
+        "testCount": 1,
+        "lastRun": "Never",
+        "status": "active",
+        "source": "api"
+      }
+    ],
+    "executor_type": "playwright",
+    "enable_isolation": true,
+    "enable_parallel": false,
+    "max_concurrent": 3,
+    "enable_streaming": false,
+    "server_execution": true,
+    "total_iterations": 1,
+    "agent_pool": "shared-lab",
+    "environment_profile": "default",
+    "scheduled_at": "2026-03-23T19:46:00.000Z",
+    "priority": "normal",
+    "retry_policy": {
+      "max_attempts": 1,
+      "backoff_seconds": 60
+    },
+    "artifact_policy": {
+      "retention_days": 14,
+      "auto_cleanup": true
+    },
+    "environment_context": {
+      "APP_ENV": "single"
+    }
+  }
+}

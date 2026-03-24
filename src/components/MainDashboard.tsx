@@ -189,7 +189,7 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
         borderColor: 'border-orange-500/30',
         iconBg: 'bg-orange-600',
         badge: 'Phase 4', badgeColor: 'bg-orange-500/15 text-orange-700 border-orange-500/30',
-        desc: 'Execute test suites and monitor test runs in real-time',
+        desc: 'Queue test suites and manage execution-lab capacity',
         authorized: testLabAuth.authorized, loading: testLabAuth.loading
       },
       {

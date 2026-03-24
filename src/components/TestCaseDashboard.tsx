@@ -6,11 +6,12 @@ import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
-import { Plus, Edit, Trash2, TestTube, ArrowRight, ArrowLeft, Database, Eye, List, Save, FileText, Download, Search, Filter, X } from 'lucide-react';
+import { Plus, Edit, Trash2, TestTube, ArrowRight, ArrowLeft, Database, Eye, List, Save, FileText, Download, Search, Filter, X, Layers3 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import { formatExecutionDate } from '@/lib/utils';
 import TestStepsGrid, { TestStepsGridRef } from './TestStepsGrid';
+import ReusableDesignComposer from './ReusableDesignComposer';
 
 // Global timeout for auto-save debouncing
 declare global {
@@ -78,6 +79,7 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
         priority: 'Medium'
     });
     const [showTestSteps, setShowTestSteps] = useState(false);
+    const [isReusableDesignOpen, setIsReusableDesignOpen] = useState(false);
     const [testSteps, setTestSteps] = useState<TestStep[]>([]);
     const [viewingTestCase, setViewingTestCase] = useState<TestCase | null>(null);
     const [editingSteps, setEditingSteps] = useState(false);
@@ -656,6 +658,16 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                             )}
                         </div>
                         <div className="flex space-x-2">
+                            {!developmentMode && (
+                                <Button
+                                    variant="outline"
+                                    onClick={() => setIsReusableDesignOpen(true)}
+                                    className="border-blue-200 text-blue-700 hover:bg-blue-50"
+                                >
+                                    <Layers3 className="w-4 h-4 mr-2" />
+                                    Reusable Design
+                                </Button>
+                            )}
                             {editingSteps ? (
                                 <>
                                     <Button
@@ -718,6 +730,8 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                         selectedModule={selectedModule}
                         testSteps={testSteps}
                         testCaseName={viewingTestCase?.name}
+                        testCaseId={viewingTestCase?.id}
+                        showReusableDesignButton={false}
                         onTestStepsChange={(steps) => {
                             // Update local state immediately
                             setTestSteps(steps);
@@ -887,6 +901,18 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                     </CardContent>
                 </Card>
             )}
+
+            <ReusableDesignComposer
+                open={isReusableDesignOpen}
+                onOpenChange={setIsReusableDesignOpen}
+                selectedProject={selectedProject}
+                selectedTestCase={viewingTestCase ? { id: viewingTestCase.id, name: viewingTestCase.name } : null}
+                onCompositionSaved={async () => {
+                    if (viewingTestCase) {
+                        await fetchTestSteps(viewingTestCase);
+                    }
+                }}
+            />
         </div>
     );
 
@@ -1403,7 +1429,5 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
 };
 
 export default TestCaseDashboard;
-
-
 
 

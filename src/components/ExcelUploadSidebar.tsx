@@ -19,6 +19,7 @@ interface ExcelUploadSidebarProps {
   isOpen: boolean;
   onClose: () => void;
   testCaseName: string;
+  testCaseId?: number;
   onMappingSuccess?: () => void;
 }
 
@@ -26,6 +27,7 @@ const ExcelUploadSidebar: React.FC<ExcelUploadSidebarProps> = ({
   isOpen,
   onClose,
   testCaseName,
+  testCaseId,
   onMappingSuccess
 }) => {
   const [uploadedFiles, setUploadedFiles] = useState<ExcelFile[]>([]);
@@ -174,6 +176,7 @@ const ExcelUploadSidebar: React.FC<ExcelUploadSidebarProps> = ({
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
+          testcaseId: testCaseId,
           excelFileId: excelFileId,
           sheetName: sheetName,
           dataSets: dataSets

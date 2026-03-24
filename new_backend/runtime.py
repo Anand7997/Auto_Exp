@@ -589,7 +589,22 @@ def create_selenium_results_table():
                 testcase_id NVARCHAR(MAX),
                 testrun_id NVARCHAR(255),
                 result_id NVARCHAR(255),
-                user_email NVARCHAR(255)
+                user_email NVARCHAR(255),
+                execution_lab_run_id NVARCHAR(255),
+                execution_lab_status NVARCHAR(50),
+                agent_pool NVARCHAR(100),
+                environment_profile NVARCHAR(100),
+                priority NVARCHAR(50),
+                scheduled_at NVARCHAR(100),
+                attempt_number INT DEFAULT 0,
+                max_attempts INT DEFAULT 1,
+                retry_of NVARCHAR(255),
+                retry_backoff_seconds INT DEFAULT 0,
+                artifact_retention_days INT NULL,
+                artifact_expires_at NVARCHAR(100),
+                auto_cleanup_artifacts BIT NULL,
+                allure_report_url NVARCHAR(500),
+                external_execution_id NVARCHAR(255)
             )
         """)
 
@@ -666,12 +681,158 @@ def create_selenium_results_table():
             IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'user_email')
             ALTER TABLE selenium_results ADD user_email NVARCHAR(255)
         """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'execution_lab_run_id')
+            ALTER TABLE selenium_results ADD execution_lab_run_id NVARCHAR(255)
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'execution_lab_status')
+            ALTER TABLE selenium_results ADD execution_lab_status NVARCHAR(50)
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'agent_pool')
+            ALTER TABLE selenium_results ADD agent_pool NVARCHAR(100)
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'environment_profile')
+            ALTER TABLE selenium_results ADD environment_profile NVARCHAR(100)
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'priority')
+            ALTER TABLE selenium_results ADD priority NVARCHAR(50)
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'scheduled_at')
+            ALTER TABLE selenium_results ADD scheduled_at NVARCHAR(100)
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'attempt_number')
+            ALTER TABLE selenium_results ADD attempt_number INT DEFAULT 0
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'max_attempts')
+            ALTER TABLE selenium_results ADD max_attempts INT DEFAULT 1
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'retry_of')
+            ALTER TABLE selenium_results ADD retry_of NVARCHAR(255)
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'retry_backoff_seconds')
+            ALTER TABLE selenium_results ADD retry_backoff_seconds INT DEFAULT 0
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'artifact_retention_days')
+            ALTER TABLE selenium_results ADD artifact_retention_days INT NULL
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'artifact_expires_at')
+            ALTER TABLE selenium_results ADD artifact_expires_at NVARCHAR(100)
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'auto_cleanup_artifacts')
+            ALTER TABLE selenium_results ADD auto_cleanup_artifacts BIT NULL
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'allure_report_url')
+            ALTER TABLE selenium_results ADD allure_report_url NVARCHAR(500)
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'selenium_results' AND COLUMN_NAME = 'external_execution_id')
+            ALTER TABLE selenium_results ADD external_execution_id NVARCHAR(255)
+        """)
 
         conn.commit()
         conn.close()
         print("[SUCCESS] selenium_results table created/verified")
     except Exception as e:
         print(f"[ERROR] Error creating selenium_results table: {str(e)}")
+
+
+def create_queued_testcases_table(conn=None):
+    """Create/upgrade execution lab queue persistence table."""
+    owns_conn = conn is None
+    try:
+        if owns_conn:
+            conn = get_db_connection()
+        cursor = conn.cursor()
+
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM sysobjects WHERE name='Queued testcases' AND xtype='U')
+            CREATE TABLE [dbo].[Queued testcases] (
+                id INT IDENTITY(1,1) PRIMARY KEY,
+                queue_item_key NVARCHAR(255) NOT NULL,
+                run_id NVARCHAR(100) NOT NULL,
+                testcase_name NVARCHAR(255) NOT NULL,
+                testcase_id NVARCHAR(MAX) NULL,
+                suite_name NVARCHAR(255) NULL,
+                project_name NVARCHAR(255) NULL,
+                module_name NVARCHAR(255) NULL,
+                executor_type NVARCHAR(50) NULL,
+                agent_pool NVARCHAR(100) NULL,
+                assigned_agent NVARCHAR(255) NULL,
+                environment_profile NVARCHAR(100) NULL,
+                scheduled_for DATETIME NULL,
+                queued_at DATETIME NULL,
+                started_at DATETIME NULL,
+                completed_at DATETIME NULL,
+                queue_status NVARCHAR(50) NOT NULL,
+                priority NVARCHAR(50) NULL,
+                attempt_number INT DEFAULT 0,
+                max_attempts INT DEFAULT 1,
+                external_execution_id NVARCHAR(255) NULL,
+                submitted_by NVARCHAR(255) NULL,
+                testrun_id NVARCHAR(255) NULL,
+                result_id NVARCHAR(255) NULL,
+                artifact_retention_days INT NULL,
+                last_error NVARCHAR(MAX) NULL,
+                payload_json NVARCHAR(MAX) NULL,
+                created_at DATETIME DEFAULT GETUTCDATE(),
+                updated_at DATETIME DEFAULT GETUTCDATE()
+            )
+        """)
+
+        cursor.execute("""
+            IF NOT EXISTS (
+                SELECT 1
+                FROM sys.indexes
+                WHERE name = 'UX_QueuedTestcases_QueueItemKey'
+                  AND object_id = OBJECT_ID('[dbo].[Queued testcases]')
+            )
+            CREATE UNIQUE INDEX UX_QueuedTestcases_QueueItemKey
+            ON [dbo].[Queued testcases]([queue_item_key])
+        """)
+
+        cursor.execute("""
+            IF NOT EXISTS (
+                SELECT 1
+                FROM sys.indexes
+                WHERE name = 'IX_QueuedTestcases_RunId'
+                  AND object_id = OBJECT_ID('[dbo].[Queued testcases]')
+            )
+            CREATE INDEX IX_QueuedTestcases_RunId
+            ON [dbo].[Queued testcases]([run_id])
+        """)
+
+        cursor.execute("""
+            IF NOT EXISTS (
+                SELECT 1
+                FROM sys.indexes
+                WHERE name = 'IX_QueuedTestcases_Status'
+                  AND object_id = OBJECT_ID('[dbo].[Queued testcases]')
+            )
+            CREATE INDEX IX_QueuedTestcases_Status
+            ON [dbo].[Queued testcases]([queue_status], [scheduled_for], [queued_at])
+        """)
+
+        if owns_conn:
+            conn.commit()
+        print("[SUCCESS] Queued testcases table created/verified")
+    except Exception as e:
+        print(f"[ERROR] Error creating Queued testcases table: {str(e)}")
+    finally:
+        if owns_conn and conn is not None:
+            conn.close()
 
 def create_testcases_table_if_missing(conn=None):
     """Create/upgrade TestCases table for environments where it is not pre-provisioned."""
@@ -1338,6 +1499,26 @@ def generate_html_report(allure_results_path, result_files):
         print(f"[ERROR] Failed to generate HTML report: {str(e)}")
         return f"<html><body><h1>Error generating report</h1><p>{str(e)}</p></body></html>"
 
+def _normalize_result_metadata_datetime(value):
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        normalized = value.astimezone(timezone.utc) if value.tzinfo else value
+        return normalized.replace(tzinfo=None).isoformat()
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        candidate = stripped.replace("Z", "+00:00")
+        try:
+            parsed = datetime.fromisoformat(candidate)
+        except ValueError:
+            return stripped
+        normalized = parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed
+        return normalized.replace(tzinfo=None).isoformat()
+    return str(value)
+
+
 def store_selenium_results(testcase_name, result, user_email=None):
     """Store test execution results in selenium_results table"""
     try:
@@ -1389,8 +1570,11 @@ def store_selenium_results(testcase_name, result, user_email=None):
             INSERT INTO selenium_results (
                 testcase_name, projectname, modulename, testsuitename, testcasename, status, total_steps, passed_steps,
                 failed_steps, skipped_steps, execution_time, start_time, end_time,
-                error_message, step_details, browser_info, testcase_id, testrun_id, result_id, username, role, executor_type, user_email
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                error_message, step_details, browser_info, testcase_id, testrun_id, result_id, username, role, executor_type, user_email,
+                execution_lab_run_id, execution_lab_status, agent_pool, environment_profile, priority, scheduled_at,
+                attempt_number, max_attempts, retry_of, retry_backoff_seconds, artifact_retention_days,
+                artifact_expires_at, auto_cleanup_artifacts, allure_report_url, external_execution_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             testcase_name,
             result.get('project_name', ''),
@@ -1415,6 +1599,21 @@ def store_selenium_results(testcase_name, result, user_email=None):
             role,
             result.get('executor_type', 'selenium'),
             current_user_email,
+            result.get('execution_lab_run_id', ''),
+            result.get('execution_lab_status', ''),
+            result.get('agent_pool', ''),
+            result.get('environment_profile', ''),
+            result.get('priority', ''),
+            _normalize_result_metadata_datetime(result.get('scheduled_at')),
+            int(result.get('attempt_number') or 0),
+            int(result.get('max_attempts') or 1),
+            result.get('retry_of', ''),
+            int(result.get('retry_backoff_seconds') or 0),
+            result.get('artifact_retention_days'),
+            _normalize_result_metadata_datetime(result.get('artifact_expires_at')),
+            1 if result.get('auto_cleanup_artifacts') else 0 if result.get('auto_cleanup_artifacts') is not None else None,
+            result.get('allure_report_url', ''),
+            result.get('external_execution_id', ''),
         ))
         
         conn.commit()
@@ -1454,6 +1653,7 @@ def get_route_dependencies():
         'ensure_test_steps_columns_unlimited': ensure_test_steps_columns_unlimited,
         'create_brd_table_if_not_exists': create_brd_table_if_not_exists,
         'create_selenium_results_table': create_selenium_results_table,
+        'create_queued_testcases_table': create_queued_testcases_table,
         'auto_generate_allure_report': auto_generate_allure_report,
         'generate_html_report': generate_html_report,
         'store_selenium_results': store_selenium_results,
@@ -1569,6 +1769,7 @@ def create_brd_table():
 
 def initialize_startup_resources():
     create_selenium_results_table()
+    create_queued_testcases_table()
     auth_repository.ensure_auth_schema()
     create_pages_master_table()
     create_pages_table()

@@ -1115,12 +1115,7 @@ const AutomationDevelopmentDashboard: React.FC<AutomationDevelopmentDashboardPro
     setCurrentView('testcases');
   };
 
-  const handleTestCaseSelect = async (testCase: any) => {
-    setSelectedTestCase(testCase);
-    setTestCaseName(testCase.name);
-    setTestCaseDescription(testCase.description || '');
-    
-    // Automatically load test steps for the selected test case
+  const loadTestStepsForCase = async (testCase: any) => {
     try {
       const projectName = selectedProject?.name || selectedProject?.project_name;
       const moduleName = selectedModule?.name || selectedModule?.module_name;
@@ -1134,13 +1129,21 @@ const AutomationDevelopmentDashboard: React.FC<AutomationDevelopmentDashboardPro
         const steps = await response.json();
         setTestSteps(steps || []);
       } else {
-        // If no test steps exist, set empty array
         setTestSteps([]);
       }
     } catch (error) {
       console.error('Error loading test steps:', error);
       setTestSteps([]);
     }
+  };
+
+  const handleTestCaseSelect = async (testCase: any) => {
+    setSelectedTestCase(testCase);
+    setTestCaseName(testCase.name);
+    setTestCaseDescription(testCase.description || '');
+    
+    // Automatically load test steps for the selected test case
+    await loadTestStepsForCase(testCase);
     
     // Create CRUD operations when reaching testcase step
     createCrudOperations(testCase);
@@ -1587,6 +1590,12 @@ const AutomationDevelopmentDashboard: React.FC<AutomationDevelopmentDashboardPro
               readOnlyMode={false}
               onAutoXPathRefresh={handleAutoXPathRefresh}
               testCaseName={selectedTestCase?.name}
+              testCaseId={selectedTestCase?.id}
+              onReusableDesignSynced={async () => {
+                if (selectedTestCase) {
+                  await loadTestStepsForCase(selectedTestCase);
+                }
+              }}
             />
 
             {/* Bottom Action Buttons */}
