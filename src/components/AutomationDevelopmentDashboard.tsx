@@ -17,6 +17,8 @@ import TestCaseDashboard from './TestCaseDashboard';
 import TestStepsGrid, { TestStepsGridRef } from './TestStepsGrid';
 import MapExtensionController from './MapExtensionController';
 
+const EXTENSION_SESSION_STORAGE_KEY = 'qatalyst_extension_session_id';
+
 interface TestStep {
   id: number;
   tc_id: string;
@@ -251,10 +253,12 @@ const CreatePageSectionBlock: React.FC<{
       setIsLoadingExtensionXPaths(true);
       console.log('ðŸ“– Loading unimplemented XPaths from database (sorted by created_at)...');
 
-      const response = await fetch(buildApiUrl('/api/extension-xpaths'), {
-        headers: {
-        }
-      });
+      const sessionId = window.localStorage.getItem(EXTENSION_SESSION_STORAGE_KEY) || '';
+      const response = await fetch(
+        sessionId
+          ? buildApiUrl(`/api/extension-xpaths?session_id=${encodeURIComponent(sessionId)}`)
+          : buildApiUrl('/api/extension-xpaths')
+      );
 
       if (!response.ok) {
         const errorData = await response.json();
@@ -323,6 +327,9 @@ const CreatePageSectionBlock: React.FC<{
       if (event.data && event.data.type === 'XPATH_BATCH_SAVED_TO_DATABASE') {
         console.log('âœ… Extension XPaths saved to database:', event.data);
         const { count, session_id, timestamp } = event.data;
+        if (session_id) {
+          window.localStorage.setItem(EXTENSION_SESSION_STORAGE_KEY, session_id);
+        }
 
         // Refresh the extension XPaths data
         loadExtensionXPaths();

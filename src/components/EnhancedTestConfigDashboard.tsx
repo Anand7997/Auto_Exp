@@ -56,7 +56,9 @@ const ACTION_TYPES = [
   'TYPE',
   'SELECT',
   'WAIT',
-  'PRESS_KEY'
+  'SMART_WAIT',
+  'PRESS_KEY',
+  'ASSERTION'
 ];
 
 const LEGACY_TO_CURRENT_ACTION: Record<string, string> = {
@@ -85,8 +87,67 @@ const LEGACY_TO_CURRENT_ACTION: Record<string, string> = {
 const normalizeActionType = (actionType?: string): string => {
   const raw = (actionType || 'CLICK').toUpperCase().trim().replace(/[\s\-/]+/g, '_');
   if (raw in LEGACY_TO_CURRENT_ACTION) return LEGACY_TO_CURRENT_ACTION[raw];
+  if (ASSERTION_OPTIONS.includes(raw)) return raw;
   if (ACTION_TYPES.includes(raw)) return raw;
   return 'CLICK';
+};
+
+const PRESS_KEY_OPTIONS = [
+  'ENTER',
+  'TAB',
+  'SHIFT + TAB',
+  'ESCAPE',
+  'SPACE',
+  'BACKSPACE',
+  'DELETE',
+  'CTRL + A',
+  'CTRL + C',
+  'CTRL + V',
+  'CTRL + X',
+  'CTRL + Z',
+  'CTRL + Y',
+  'ARROW_UP',
+  'ARROW_DOWN',
+  'ARROW_LEFT',
+  'ARROW_RIGHT',
+  'HOME',
+  'END',
+  'PAGE_UP',
+  'PAGE_DOWN'
+];
+
+const ASSERTION_OPTIONS = [
+  'VERIFY_EXISTS',
+  'VERIFY_VISIBLE',
+  'VERIFY_ENABLED',
+  'VERIFY_TEXT',
+  'VERIFY_INPUT_VALUE',
+  'VERIFY_URL_CONTAINS',
+  'VERIFY_PAGE_TITLE',
+  'VERIFY_ATTRIBUTE'
+];
+
+const isAssertionAction = (action?: string): boolean =>
+  ASSERTION_OPTIONS.includes(String(action || '').trim());
+
+const normalizePressKeyDisplay = (value?: string): string => (
+  String(value || '')
+    .trim()
+    .replace(/_/g, ' ')
+    .replace(/\s*\+\s*/g, ' + ')
+    .replace(/\s+/g, ' ')
+    .toUpperCase()
+);
+
+const getActionOptionLabel = (action: string, selectedKey?: string, currentActionType?: string): string => {
+  if (action === 'ASSERTION') {
+    const selectedAssertion = normalizeActionType(currentActionType);
+    return isAssertionAction(selectedAssertion) ? `ASSERTION - ${selectedAssertion}` : 'ASSERTION';
+  }
+  if (isAssertionAction(action)) return `ASSERTION - ${action}`;
+  if (action !== 'PRESS_KEY') return action;
+  const normalizedKey = normalizePressKeyDisplay(selectedKey);
+  return normalizedKey ? `PRESS_KEY - ${normalizedKey}` : 'PRESS_KEY';
 };
 
 const EnhancedTestConfigDashboard: React.FC<EnhancedTestConfigDashboardProps> = ({ 
@@ -101,6 +162,8 @@ const EnhancedTestConfigDashboard: React.FC<EnhancedTestConfigDashboardProps> = 
   const [steps, setSteps] = useState<TestStep[]>([]);
   const [editingStepId, setEditingStepId] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [activePressKeyPicker, setActivePressKeyPicker] = useState<string | number | null>(null);
+  const [activeAssertionPicker, setActiveAssertionPicker] = useState<string | number | null>(null);
   const { toast } = useToast();
 
   useEffect(() => {
@@ -192,6 +255,54 @@ const EnhancedTestConfigDashboard: React.FC<EnhancedTestConfigDashboardProps> = 
     );
     setSteps(updatedSteps);
     onTestStepsChange?.(updatedSteps);
+  };
+
+  const handleActionTypeChange = (stepId: number, actionType: string) => {
+    const normalizedAction = normalizeActionType(actionType);
+    if (normalizedAction === 'ASSERTION') {
+      setActiveAssertionPicker(`step-${stepId}`);
+      setActivePressKeyPicker(null);
+      return;
+    }
+    updateStep(stepId, 'action_type', normalizedAction);
+    setActivePressKeyPicker(normalizedAction === 'PRESS_KEY' ? `step-${stepId}` : null);
+    setActiveAssertionPicker(isAssertionAction(normalizedAction) ? `step-${stepId}` : null);
+  };
+
+  const reopenPressKeyPicker = (pickerId: string | number, actionType?: string) => {
+    if (normalizeActionType(actionType) === 'PRESS_KEY') {
+      setActivePressKeyPicker(pickerId);
+    }
+  };
+
+  const reopenAssertionPicker = (pickerId: string | number, actionType?: string) => {
+    if (isAssertionAction(normalizeActionType(actionType))) {
+      setActiveAssertionPicker(pickerId);
+    }
+  };
+
+  const handlePressKeySelection = (stepId: number, keyValue: string) => {
+    const updatedSteps = steps.map(step =>
+      step.id === stepId
+        ? { ...step, action_type: 'PRESS_KEY', values: keyValue }
+        : step
+    );
+    setSteps(updatedSteps);
+    onTestStepsChange?.(updatedSteps);
+    setActivePressKeyPicker(null);
+    setActiveAssertionPicker(null);
+  };
+
+  const handleAssertionSelection = (stepId: number, assertionAction: string) => {
+    const updatedSteps = steps.map(step =>
+      step.id === stepId
+        ? { ...step, action_type: assertionAction }
+        : step
+    );
+    setSteps(updatedSteps);
+    onTestStepsChange?.(updatedSteps);
+    setActiveAssertionPicker(null);
+    setActivePressKeyPicker(null);
   };
 
   const deleteStep = (stepId: number) => {
@@ -346,19 +457,59 @@ const EnhancedTestConfigDashboard: React.FC<EnhancedTestConfigDashboardProps> = 
                                 placeholder="Element identifier"
                               />
                             </div>
-                            <div>
+                            <div className="relative">
                               <label className="block text-sm font-medium text-gray-700 mb-1">
                                 Action Type
                               </label>
                               <select
-                                value={normalizeActionType(step.action_type)}
-                                onChange={(e) => updateStep(step.id, 'action_type', e.target.value)}
+                                value={isAssertionAction(normalizeActionType(step.action_type)) ? 'ASSERTION' : normalizeActionType(step.action_type)}
+                                onChange={(e) => handleActionTypeChange(step.id, e.target.value)}
+                                onClick={() => {
+                                  reopenPressKeyPicker(`step-${step.id}`, step.action_type);
+                                  reopenAssertionPicker(`step-${step.id}`, step.action_type);
+                                }}
+                                onFocus={() => {
+                                  reopenPressKeyPicker(`step-${step.id}`, step.action_type);
+                                  reopenAssertionPicker(`step-${step.id}`, step.action_type);
+                                }}
                                 className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
                               >
                                 {ACTION_TYPES.map(action => (
-                                  <option key={action} value={action}>{action}</option>
+                                  <option key={action} value={action}>{getActionOptionLabel(action, step.values, step.action_type)}</option>
                                 ))}
                               </select>
+                              {normalizeActionType(step.action_type) === 'PRESS_KEY' && activePressKeyPicker === `step-${step.id}` && (
+                                <div className="absolute left-full bottom-0 z-20 ml-2 w-48 rounded-md border border-gray-200 bg-white p-2 shadow-lg">
+                                  <div className="grid gap-1">
+                                    {PRESS_KEY_OPTIONS.map(keyOption => (
+                                      <button
+                                        key={keyOption}
+                                        type="button"
+                                        onClick={() => handlePressKeySelection(step.id, keyOption)}
+                                        className="rounded px-2 py-1 text-left text-xs text-gray-700 hover:bg-purple-50 hover:text-purple-700"
+                                      >
+                                        {keyOption}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                              {activeAssertionPicker === `step-${step.id}` && (
+                                <div className="absolute left-full bottom-0 z-20 ml-2 w-56 rounded-md border border-gray-200 bg-white p-2 shadow-lg">
+                                  <div className="grid gap-1">
+                                    {ASSERTION_OPTIONS.map(assertionOption => (
+                                      <button
+                                        key={assertionOption}
+                                        type="button"
+                                        onClick={() => handleAssertionSelection(step.id, assertionOption)}
+                                        className="rounded px-2 py-1 text-left text-xs text-gray-700 hover:bg-amber-50 hover:text-amber-700"
+                                      >
+                                        {assertionOption}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                             <div>
                               <label className="block text-sm font-medium text-gray-700 mb-1">

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import re
-from typing import Optional
+from typing import List, Optional
 
 
 _XPATH_CONCATENATED_WITH_INDEX = re.compile(r"^//[^(\s]+\s+\((//[^)]+)\)\[(\d+)\]$")
@@ -40,12 +40,24 @@ _ACTION_ALIAS_MAP = {
     "SWITCH_DEFAULT_CONTENT": "SWITCH_TO_DEFAULT_CONTENT",
     "DEFAULT_CONTENT": "SWITCH_TO_DEFAULT_CONTENT",
     "WAIT_FOR_PAGE": "WAIT",
+    "SMARTWAIT": "SMART_WAIT",
     "KEY": "PRESS_KEY",
+    "VERIFY_VALUE": "VERIFY_INPUT_VALUE",
+    "VERIFY_URL": "VERIFY_URL_CONTAINS",
+    "ASSERT_TEXT": "VERIFY_TEXT",
+    "ASSERT_VALUE": "VERIFY_INPUT_VALUE",
+    "ASSERT_URL": "VERIFY_URL_CONTAINS",
+    "ASSERT_TITLE": "VERIFY_PAGE_TITLE",
+    "ASSERT_ATTRIBUTE": "VERIFY_ATTRIBUTE",
 }
 
 _KEY_ALIAS_MAP = {
     "RETURN": "ENTER",
     "ESC": "ESCAPE",
+    "CTRL": "CONTROL",
+    "CMD": "META",
+    "COMMAND": "META",
+    "OPTION": "ALT",
     "SPACEBAR": "SPACE",
     "SPACE_BAR": "SPACE",
     "PGUP": "PAGE_UP",
@@ -67,6 +79,10 @@ _KEY_ALIAS_MAP = {
 }
 
 _PLAYWRIGHT_KEY_MAP = {
+    "CONTROL": "Control",
+    "ALT": "Alt",
+    "SHIFT": "Shift",
+    "META": "Meta",
     "ENTER": "Enter",
     "TAB": "Tab",
     "ESCAPE": "Escape",
@@ -84,6 +100,10 @@ _PLAYWRIGHT_KEY_MAP = {
 }
 
 _CYPRESS_KEY_MAP = {
+    "CONTROL": "{ctrl}",
+    "ALT": "{alt}",
+    "SHIFT": "{shift}",
+    "META": "{meta}",
     "ENTER": "{enter}",
     "TAB": "{tab}",
     "ESCAPE": "{esc}",
@@ -99,6 +119,8 @@ _CYPRESS_KEY_MAP = {
     "ARROW_LEFT": "{leftarrow}",
     "ARROW_RIGHT": "{rightarrow}",
 }
+
+_KEY_COMBO_SPLIT_RE = re.compile(r"\s*\+\s*")
 
 _EXPLICIT_PREFIXES = {
     "xpath=": "xpath",
@@ -196,20 +218,39 @@ def normalize_key_name(key_name: Optional[str]) -> str:
     return _KEY_ALIAS_MAP.get(normalized, normalized)
 
 
+def parse_key_sequence(key_name: Optional[str]) -> List[str]:
+    """Parse a key or key-combination string into normalized key tokens."""
+    raw = str(key_name or "").strip() or "ENTER"
+    if "+" not in raw:
+        return [normalize_key_name(raw)]
+
+    tokens = [segment.strip() for segment in _KEY_COMBO_SPLIT_RE.split(raw) if segment.strip()]
+    normalized_tokens = [normalize_key_name(token) for token in tokens]
+    return normalized_tokens or ["ENTER"]
+
+
 def to_playwright_key(key_name: Optional[str]) -> str:
     """Return a Playwright-compatible key name."""
-    normalized = normalize_key_name(key_name)
-    if len(normalized) == 1:
-        return normalized
-    return _PLAYWRIGHT_KEY_MAP.get(normalized, normalized)
+    sequence = parse_key_sequence(key_name)
+    mapped_tokens = []
+    for normalized in sequence:
+        if len(normalized) == 1:
+            mapped_tokens.append(normalized)
+        else:
+            mapped_tokens.append(_PLAYWRIGHT_KEY_MAP.get(normalized, normalized))
+    return "+".join(mapped_tokens)
 
 
 def to_cypress_key(key_name: Optional[str]) -> str:
     """Return a Cypress .type()-compatible key token."""
-    normalized = normalize_key_name(key_name)
-    if len(normalized) == 1:
-        return normalized
-    return _CYPRESS_KEY_MAP.get(normalized, f"{{{normalized.lower()}}}")
+    sequence = parse_key_sequence(key_name)
+    mapped_tokens = []
+    for normalized in sequence:
+        if len(normalized) == 1:
+            mapped_tokens.append(normalized.lower())
+        else:
+            mapped_tokens.append(_CYPRESS_KEY_MAP.get(normalized, f"{{{normalized.lower()}}}"))
+    return "".join(mapped_tokens)
 
 
 def parse_locator(locator: Optional[str]) -> Optional[ParsedLocator]:

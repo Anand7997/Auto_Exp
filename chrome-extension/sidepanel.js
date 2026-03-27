@@ -4,6 +4,7 @@
   let capturedItems = [];
   let latestCaptured = null;
   let lastScrapePayload = null;
+  let currentSessionId = null;
   const DEFAULT_SCRAPE_MESSAGE = 'Run scrape mode to extract list/table patterns as JSON.';
 
   if (document.readyState === 'loading') {
@@ -12,8 +13,9 @@
     initialize();
   }
 
-  function initialize() {
+  async function initialize() {
     bindEvents();
+    await hydratePanelState();
     checkExtensionStatus();
     renderAll();
   }
@@ -65,10 +67,18 @@
         chrome.runtime.sendMessage({
           action: 'SAVE_XPATHS_TO_BACKEND',
           xpaths: capturedItems,
-          session_id: `sidepanel_session_${Date.now()}`,
+          session_id: getCurrentSessionId(),
           user_email: userEmail
         }, (response) => {
           if (response && response.success) {
+            currentSessionId = response.session_id || currentSessionId || getCurrentSessionId();
+            persistState({
+              lastSavedSessionId: currentSessionId,
+              selectedXPaths: Array.isArray(response.stored_xpaths) && response.stored_xpaths.length
+                ? response.stored_xpaths
+                : capturedItems
+            });
+            void loadXpathsFromBackend(currentSessionId, false);
             showNotification('Saved selectors to backend', 'success');
           } else {
             showNotification(response?.error || 'Failed to save selectors', 'error');
@@ -244,6 +254,11 @@
     const output = document.getElementById('scrape-output');
     if (output) output.textContent = DEFAULT_SCRAPE_MESSAGE;
 
+    persistState({
+      selectedXPaths: [],
+      lastSavedSessionId: null
+    });
+    currentSessionId = null;
     renderAll();
     checkExtensionStatus();
   }
@@ -293,17 +308,15 @@
   function addCapturedItem(rawItem) {
     if (!rawItem || !rawItem.xpath) return;
 
-    const item = {
-      ...rawItem,
-      id: rawItem.id || getItemId(rawItem),
-      elementName: rawItem.elementName || rawItem.element_name || 'Captured Element'
-    };
+    const item = normalizeItem(rawItem);
+    if (!item) return;
 
     const exists = capturedItems.some(it => it.xpath === item.xpath);
     if (exists) return;
 
     capturedItems.unshift(item);
     latestCaptured = item;
+    persistCapturedItems();
     renderAll();
   }
 
@@ -312,6 +325,7 @@
     if (latestCaptured && getItemId(latestCaptured) === itemId) {
       latestCaptured = capturedItems[0] || null;
     }
+    persistCapturedItems();
     renderAll();
   }
 
@@ -462,6 +476,106 @@
       } else {
         updateStatusIndicator('not-ready', 'ERR', 'Not Ready');
       }
+    });
+  }
+
+  async function hydratePanelState() {
+    try {
+      const state = await sendMessage({ type: 'getState' });
+      if (state && Array.isArray(state.selectedXPaths) && state.selectedXPaths.length) {
+        capturedItems = state.selectedXPaths.map(normalizeItem).filter(Boolean);
+        latestCaptured = capturedItems[0] || null;
+      }
+
+      if (state?.lastSavedSessionId) {
+        currentSessionId = state.lastSavedSessionId;
+        await loadXpathsFromBackend(state.lastSavedSessionId, false);
+      }
+    } catch (error) {
+      console.warn('Failed to hydrate panel state:', error);
+    }
+  }
+
+  async function loadXpathsFromBackend(sessionId, notify) {
+    try {
+      const response = await sendMessage({
+        action: 'LOAD_XPATHS_FROM_BACKEND',
+        session_id: sessionId || null
+      });
+
+      if (!response || !response.success) {
+        throw new Error(response?.error || 'Failed to load selectors');
+      }
+
+      const loadedItems = Array.isArray(response.xpaths)
+        ? response.xpaths.map(normalizeItem).filter(Boolean)
+        : [];
+
+      if (loadedItems.length) {
+        capturedItems = loadedItems;
+        latestCaptured = loadedItems[0] || null;
+        currentSessionId = response.session_id || sessionId || currentSessionId;
+        persistState({
+          selectedXPaths: loadedItems,
+          lastSavedSessionId: currentSessionId
+        });
+      }
+
+      renderAll();
+
+      if (notify) {
+        showNotification(`Loaded ${loadedItems.length} selector(s) from backend`, 'success');
+      }
+    } catch (error) {
+      console.warn('Failed to load selectors from backend:', error);
+      if (notify) {
+        showNotification(error.message || 'Failed to load selectors from backend', 'error');
+      }
+    }
+  }
+
+  function getCurrentSessionId() {
+    if (!currentSessionId) {
+      currentSessionId = `sidepanel_session_${Date.now()}`;
+    }
+    return currentSessionId;
+  }
+
+  function persistCapturedItems() {
+    persistState({
+      selectedXPaths: capturedItems
+    });
+  }
+
+  function persistState(extraState) {
+    chrome.runtime.sendMessage({
+      type: 'saveState',
+      data: extraState
+    }, () => {
+      if (chrome.runtime.lastError) {
+        console.warn('Failed to persist side panel state:', chrome.runtime.lastError.message);
+      }
+    });
+  }
+
+  function normalizeItem(rawItem) {
+    if (!rawItem || !rawItem.xpath) return null;
+    return {
+      ...rawItem,
+      id: rawItem.id || getItemId(rawItem),
+      elementName: rawItem.elementName || rawItem.element_name || rawItem.object_name || 'Captured Element'
+    };
+  }
+
+  function sendMessage(message) {
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage(message, (response) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+          return;
+        }
+        resolve(response);
+      });
     });
   }
 

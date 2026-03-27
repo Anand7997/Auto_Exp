@@ -829,10 +829,7 @@ describe('{testcase_name}', () => {{
                 return f"{selector_cmd}.scrollIntoView().trigger('mouseover', {{ force: true, timeout: {timeout_ms} }})"
 
             elif action_type == "RADIO_BUTTON":
-                should_check = str(test_data or '').strip().lower() in ["", "true", "1", "yes", "on", "select", "selected"]
-                if should_check:
-                    return f"{selector_cmd}.scrollIntoView().check({{ force: true, timeout: {timeout_ms} }})"
-                return f"{selector_cmd}.scrollIntoView().uncheck({{ force: true, timeout: {timeout_ms} }})"
+                return self.generate_choice_control_command("radio", xpath, test_data, timeout_ms)
 
             elif action_type == "DRAG_AND_DROP":
                 target_locator = self._parse_drag_drop_target_locator(test_data)
@@ -845,18 +842,7 @@ describe('{testcase_name}', () => {{
                 )
 
             elif action_type == "HANDLE_CHECKBOX":
-                should_check = test_data_text.upper() in ["TRUE", "1", "YES"]
-                if should_check:
-                    return (
-                        f"{selector_cmd}.scrollIntoView()"
-                        ".then(($el) => { if ($el.prop('checked')) { cy.wrap($el).uncheck({ force: true }); } })"
-                        f".check({{ force: true, timeout: {timeout_ms} }})"
-                    )
-                else:
-                    return (
-                        f"{selector_cmd}.scrollIntoView()"
-                        ".then(($el) => { if ($el.prop('checked')) { cy.wrap($el).uncheck({ force: true }); } })"
-                    )
+                return self.generate_choice_control_command("checkbox", xpath, test_data, timeout_ms)
 
             elif action_type == "SELECT_COUNT":
                 return self.generate_count_selection_command(test_data_escaped, xpath, element_name)
@@ -902,6 +888,33 @@ describe('{testcase_name}', () => {{
                 if re.fullmatch(r"\d+(\.\d+)?", wait_value):
                     return f"cy.wait({int(float(wait_value) * 1000)})"
                 return "cy.document().its('readyState').should('eq', 'complete')"
+
+            elif action_type == "SMART_WAIT":
+                return self.generate_smart_wait_command(xpath, test_data, timeout_ms)
+
+            elif action_type == "VERIFY_EXISTS":
+                return self.generate_assertion_command("exists", xpath, test_data, timeout_ms)
+
+            elif action_type == "VERIFY_VISIBLE":
+                return self.generate_assertion_command("visible", xpath, test_data, timeout_ms)
+
+            elif action_type == "VERIFY_ENABLED":
+                return self.generate_assertion_command("enabled", xpath, test_data, timeout_ms)
+
+            elif action_type == "VERIFY_TEXT":
+                return self.generate_assertion_command("text", xpath, test_data, timeout_ms)
+
+            elif action_type == "VERIFY_INPUT_VALUE":
+                return self.generate_assertion_command("value", xpath, test_data, timeout_ms)
+
+            elif action_type == "VERIFY_URL_CONTAINS":
+                return self.generate_assertion_command("url", xpath, test_data, timeout_ms)
+
+            elif action_type == "VERIFY_PAGE_TITLE":
+                return self.generate_assertion_command("title", xpath, test_data, timeout_ms)
+
+            elif action_type == "VERIFY_ATTRIBUTE":
+                return self.generate_assertion_command("attribute", xpath, test_data, timeout_ms)
 
             elif action_type in ["PRESS_KEY", "KEY"]:
                 key_token = self.escape_string_for_js(to_cypress_key(test_data_text or 'ENTER'))
@@ -966,25 +979,171 @@ describe('{testcase_name}', () => {{
         return
       }}
 
-      if (_hasValue) {{
-        cy.wrap($target)
-          .scrollIntoView()
-          .click({{ force: true, timeout: {timeout_ms} }})
-          .resolveAnchoredInput()
-          .then(($input) => {{
-            cy.wrap($input).scrollIntoView().clear({{ force: true }}).type(_value, {{ force: true, delay: 35, timeout: {timeout_ms} }})
-            cy.wrap($input).selectAutocompleteOption(_value).then(($suggestion) => {{
-              if ($suggestion && $suggestion.length) {{
-                cy.wrap($suggestion).scrollIntoView().click({{ force: true }})
-              }} else {{
-                cy.wrap($input).type('{{downarrow}}{{enter}}', {{ force: true }})
-              }}
-            }})
-          }})
-        return
-      }}
-
       cy.wrap($target).scrollIntoView().click({{ force: true, timeout: {timeout_ms} }})
+    }})"""
+
+    def generate_smart_wait_command(self, xpath, test_data, timeout_ms):
+        raw = str(test_data or "").strip()
+        if re.fullmatch(r"\d+(\.\d+)?", raw):
+            return f"cy.wait({int(float(raw) * 1000)})"
+
+        condition = "visible"
+        expected_value = ""
+        effective_timeout = timeout_ms
+        for part in [segment.strip() for segment in raw.split(";") if segment.strip()]:
+            if "=" in part:
+                key, value = part.split("=", 1)
+                key = key.strip().lower()
+                value = value.strip()
+                if key in ["condition", "state", "wait", "type"]:
+                    condition = value.lower()
+                elif key in ["text", "value", "url"]:
+                    condition = key
+                    expected_value = value
+                elif key in ["timeout", "seconds"]:
+                    try:
+                        effective_timeout = max(int(float(value) * 1000), 500)
+                    except Exception:
+                        pass
+            else:
+                condition = part.lower()
+
+        if condition == "url":
+            if expected_value:
+                escaped = self.escape_string_for_js(expected_value)
+                return f"cy.url({{ timeout: {effective_timeout} }}).should('include', '{escaped}')"
+            return f"cy.document({{ timeout: {effective_timeout} }}).its('readyState').should('eq', 'complete')"
+
+        if not xpath or str(xpath).strip().upper() == "NA":
+            return f"cy.document({{ timeout: {effective_timeout} }}).its('readyState').should('eq', 'complete')"
+
+        selector_cmd = self._selector_command(xpath)
+        if condition in ["hidden", "invisible", "disappear", "gone"]:
+            return f"{selector_cmd}.should('not.be.visible')"
+        if condition in ["clickable", "enabled"]:
+            return f"{selector_cmd}.should('be.visible').and('not.be.disabled')"
+        if condition == "text":
+            escaped = self.escape_string_for_js(expected_value)
+            return f"{selector_cmd}.should('contain.text', '{escaped}')"
+        if condition == "value":
+            escaped = self.escape_string_for_js(expected_value)
+            return f"{selector_cmd}.should('have.value', '{escaped}')"
+        return f"{selector_cmd}.should('be.visible')"
+
+    def generate_assertion_command(self, assertion_type, xpath, test_data, timeout_ms):
+        expected = self.escape_string_for_js(str(test_data or "").strip())
+
+        if assertion_type == "url":
+            return f"cy.url({{ timeout: {timeout_ms} }}).should('include', '{expected}')"
+        if assertion_type == "title":
+            return f"cy.title({{ timeout: {timeout_ms} }}).should('include', '{expected}')"
+
+        if not xpath or str(xpath).strip().upper() == "NA":
+            return f"throw new Error('{assertion_type} assertion requires a locator')"
+
+        selector_cmd = self._selector_command(xpath)
+        if assertion_type == "exists":
+            return f"{selector_cmd}.should('exist')"
+        if assertion_type == "visible":
+            return f"{selector_cmd}.should('be.visible')"
+        if assertion_type == "enabled":
+            return f"{selector_cmd}.should('be.visible').and('not.be.disabled')"
+        if assertion_type == "text":
+            return f"{selector_cmd}.should('contain.text', '{expected}')"
+        if assertion_type == "value":
+            return f"{selector_cmd}.should('have.value').and('include', '{expected}')"
+        if assertion_type == "attribute":
+            raw = str(test_data or "").strip()
+            if "=" not in raw:
+                return "throw new Error('VERIFY_ATTRIBUTE expects attribute=value format')"
+            attribute_name, expected_value = raw.split("=", 1)
+            attr = self.escape_string_for_js(attribute_name.strip())
+            attr_value = self.escape_string_for_js(expected_value.strip())
+            return f"{selector_cmd}.invoke('attr', '{attr}').should('include', '{attr_value}')"
+        return f"// Unsupported assertion type: {assertion_type}"
+
+    def generate_choice_control_command(self, control_kind, xpath, test_data, timeout_ms):
+        raw_value = str(test_data or "").strip()
+        normalized = raw_value.lower()
+        selector_cmd = self._selector_command(xpath)
+
+        if control_kind == "radio" and normalized in ["", "true", "1", "yes", "on", "select", "selected"]:
+            return f"{selector_cmd}.scrollIntoView().check({{ force: true, timeout: {timeout_ms} }})"
+        if control_kind == "radio":
+            target_values = [raw_value]
+        elif normalized in ["true", "false", "1", "0", "yes", "no", "on", "off"]:
+            if normalized in ["true", "1", "yes", "on"]:
+                return f"{selector_cmd}.scrollIntoView().check({{ force: true, timeout: {timeout_ms} }})"
+            return f"{selector_cmd}.scrollIntoView().uncheck({{ force: true, timeout: {timeout_ms} }})"
+        else:
+            target_values = [part.strip() for part in re.split(r"[,;\n]+", raw_value) if part.strip()]
+
+        values_json = json.dumps(target_values)
+        kind_escaped = self.escape_string_for_js(control_kind)
+        return f"""{selector_cmd}.scrollIntoView().then(($root) => {{
+      const _rootEl = $root && $root.length ? $root[0] : null
+      const _kind = '{kind_escaped}'
+      const _targets = {values_json}
+      const _normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim().toLowerCase()
+      const _collectParts = (el) => {{
+        if (!el) return []
+        const parts = [
+          el.innerText,
+          el.textContent,
+          el.value,
+          el.getAttribute && el.getAttribute('value'),
+          el.getAttribute && el.getAttribute('aria-label'),
+          el.getAttribute && el.getAttribute('id'),
+          el.getAttribute && el.getAttribute('name'),
+          el.getAttribute && el.getAttribute('data-value'),
+          el.getAttribute && el.getAttribute('title'),
+        ]
+        if (el.labels) {{
+          parts.push(...Array.from(el.labels).map((label) => label.innerText || label.textContent || ''))
+        }}
+        const parentLabel = el.closest && el.closest('label')
+        if (parentLabel) {{
+          parts.push(parentLabel.innerText || parentLabel.textContent || '')
+        }}
+        const nested = el.querySelector && el.querySelector(`input[type="${{_kind}}"], [role="${{_kind}}"]`)
+        if (nested && nested !== el) {{
+          parts.push(
+            nested.value,
+            nested.getAttribute && nested.getAttribute('value'),
+            nested.getAttribute && nested.getAttribute('aria-label'),
+            nested.getAttribute && nested.getAttribute('id'),
+            nested.getAttribute && nested.getAttribute('name'),
+          )
+        }}
+        return parts.map(_normalize).filter(Boolean)
+      }}
+      const _resolveTarget = (el) => {{
+        if (!el) return null
+        if ((el.matches && el.matches(`input[type="${{_kind}}"], [role="${{_kind}}"]`))) return el
+        return el.querySelector ? el.querySelector(`input[type="${{_kind}}"], [role="${{_kind}}"]`) || el : el
+      }}
+      const _findMatch = (desired) => {{
+        const _desired = _normalize(desired)
+        const _scope = _rootEl || document
+        const _pool = Array.from(_scope.querySelectorAll(`input[type="${{_kind}}"], [role="${{_kind}}"], label, button, div, span`))
+        for (const _candidate of _pool) {{
+          const _parts = _collectParts(_candidate)
+          if (_parts.some((part) => part === _desired || part.includes(_desired) || _desired.includes(part))) {{
+            return _resolveTarget(_candidate)
+          }}
+        }}
+        return null
+      }}
+      return cy.wrap(_targets).each((desired) => {{
+        const _match = _findMatch(desired)
+        if (!_match) {{
+          throw new Error(`No ${{_kind}} option found for '${{desired}}'`)
+        }}
+        const _checked = Cypress.$(_match).prop('checked') === true || _normalize(Cypress.$(_match).attr('aria-checked')) === 'true'
+        if (!_checked) {{
+          cy.wrap(_match).scrollIntoView().click({{ force: true, timeout: {timeout_ms} }})
+        }}
+      }})
     }})"""
 
     def determine_selection_type(self, element_name, test_data):

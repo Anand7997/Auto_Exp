@@ -52,10 +52,15 @@ def ensure_auth_schema() -> None:
         # Migrate legacy capability names
         _LEGACY_RENAMES = {"test-lab": "test_lab"}
         for old_id, new_id in _LEGACY_RENAMES.items():
-            cursor.execute(
-                "UPDATE Functions SET id = ? WHERE id = ?",
-                (new_id, old_id),
-            )
+            cursor.execute("SELECT COUNT(1) FROM Functions WHERE id = ?", (new_id,))
+            new_exists = bool(cursor.fetchone()[0])
+            if new_exists:
+                cursor.execute("DELETE FROM Functions WHERE id = ?", (old_id,))
+            else:
+                cursor.execute(
+                    "UPDATE Functions SET id = ? WHERE id = ?",
+                    (new_id, old_id),
+                )
             cursor.execute(
                 "UPDATE FunctionAssignments SET function_name = ? WHERE function_name = ?",
                 (new_id, old_id),

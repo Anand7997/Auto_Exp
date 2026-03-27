@@ -7,6 +7,8 @@ import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import { getStoredUserEmail } from '@/auth/session';
 
+const EXTENSION_SESSION_STORAGE_KEY = 'qatalyst_extension_session_id';
+
 interface MapExtensionControllerProps {
   onXPathAdd: (xpath: string) => void;
   isExtensionConnected: boolean;
@@ -47,6 +49,11 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
   const [lastApiResponse, setLastApiResponse] = useState<any>(null);
   const [lastRefreshTime, setLastRefreshTime] = useState<number>(0);
   const REFRESH_CACHE_DURATION = 3000; // 3 seconds cache
+
+  const persistSessionId = (sessionId: string) => {
+    setCurrentSessionId(sessionId);
+    window.localStorage.setItem(EXTENSION_SESSION_STORAGE_KEY, sessionId);
+  };
 
   // Database integration functions
   const storeXPathToDatabase = async (xpath: string, elementName: string = 'Captured Element', pageName: string = 'Unknown Page', showToast: boolean = true) => {
@@ -143,7 +150,10 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
         return storedXPaths;
       }
       
-      const apiUrl = buildApiUrl('/api/extension-xpaths');
+      const sessionId = currentSessionId || window.localStorage.getItem(EXTENSION_SESSION_STORAGE_KEY) || '';
+      const apiUrl = sessionId
+        ? buildApiUrl(`/api/extension-xpaths?session_id=${encodeURIComponent(sessionId)}`)
+        : buildApiUrl('/api/extension-xpaths');
       console.log('🚀 Ultra-fast API call to:', apiUrl);
 
       // Make the API call with aggressive timeout
@@ -189,6 +199,12 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       
       // ⚡ INSTANT UI UPDATE - Update state immediately
       setStoredXPaths(xpaths);
+      if (xpaths.length > 0) {
+        const sessionIdFromData = xpaths[0]?.session_id || sessionId;
+        if (sessionIdFromData) {
+          persistSessionId(sessionIdFromData);
+        }
+      }
       
       const loadingTime = Math.round(performance.now() - loadingStartTime);
       console.log(`⚡ ULTRA-FAST LOAD COMPLETE: ${xpaths.length} XPaths loaded in ${loadingTime}ms`);
@@ -244,7 +260,11 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       console.log('✅ Cleared storedXPaths state immediately');
       
       // ✅ Call DELETE using the correct endpoint
-      const response = await fetch(buildApiUrl('/api/extension-xpaths/clear'), {
+      const sessionId = currentSessionId || window.localStorage.getItem(EXTENSION_SESSION_STORAGE_KEY) || '';
+      const clearUrl = sessionId
+        ? buildApiUrl(`/api/extension-xpaths/clear?session_id=${encodeURIComponent(sessionId)}`)
+        : buildApiUrl('/api/extension-xpaths/clear');
+      const response = await fetch(clearUrl, {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json'
@@ -268,6 +288,9 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       // ⚡ Clear cache immediately for instant UI update
       setLastApiResponse(null);
       setLastRefreshTime(0);
+      if (sessionId) {
+        window.localStorage.removeItem(EXTENSION_SESSION_STORAGE_KEY);
+      }
       
       if (showToast) {
         toast({
@@ -371,6 +394,10 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
         console.log('🎯 [DEBUG] RECEIVED XPATH_BATCH_SAVED_TO_DATABASE MESSAGE!');
         console.log('🎯 [DEBUG] Extension saved XPaths to database, refreshing from DB...');
         console.log('🎯 [DEBUG] Full event data:', JSON.stringify(event.data, null, 2));
+
+        if (event.data.session_id) {
+          persistSessionId(event.data.session_id);
+        }
 
         // Load XPaths from database since extension saved them directly
         loadStoredXPaths(true).then(() => {
@@ -481,6 +508,10 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
   useEffect(() => {
     // Add message listener only once
     window.addEventListener('message', handleMessage);
+    const savedSessionId = window.localStorage.getItem(EXTENSION_SESSION_STORAGE_KEY);
+    if (savedSessionId) {
+      setCurrentSessionId(savedSessionId);
+    }
     console.log('✅ MapExtensionController: Message listener added');
     
     return () => {
@@ -562,7 +593,7 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
     
     // Generate a new unique session ID for this connection batch
     const newSessionId = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-    setCurrentSessionId(newSessionId);
+    persistSessionId(newSessionId);
     console.log('🎫 Generated new session ID:', newSessionId);
     
     // Set connection status to connecting immediately to prevent multiple clicks

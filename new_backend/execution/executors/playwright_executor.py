@@ -1,4 +1,4 @@
-from playwright.sync_api import sync_playwright, Playwright, Browser, BrowserContext, Page, Locator, Frame, TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright, Playwright, Browser, BrowserContext, Page, Locator, Frame, TimeoutError as PlaywrightTimeoutError, expect
 import time
 import uuid
 from datetime import datetime
@@ -532,8 +532,6 @@ class PlaywrightTestExecutor:
                 print(f"[ACTION] Unified click/select failed, using generic fallback: {unified_error}")
                 target = self.find_element_with_advanced_wait(xpath)
                 self.perform_robust_click(target)
-                if test_data_text.strip():
-                    self.robust_fill_input(target, test_data_text, element_name)
 
         elif action_type == "CLICK_AND_SELECT_DATE":
             self.handle_date_selection(test_data, xpath, element_name)
@@ -685,6 +683,21 @@ class PlaywrightTestExecutor:
                 except Exception:
                     pass
 
+        elif action_type == "SMART_WAIT":
+            self.handle_smart_wait(test_data, xpath, element_name)
+
+        elif action_type in [
+            "VERIFY_EXISTS",
+            "VERIFY_VISIBLE",
+            "VERIFY_ENABLED",
+            "VERIFY_TEXT",
+            "VERIFY_INPUT_VALUE",
+            "VERIFY_URL_CONTAINS",
+            "VERIFY_PAGE_TITLE",
+            "VERIFY_ATTRIBUTE",
+        ]:
+            self.handle_assertion_action(action_type, test_data, xpath, element_name)
+
         elif action_type in ["PRESS_KEY", "KEY"]:
             key_name = to_playwright_key(test_data_text or "ENTER")
             if xpath and str(xpath).strip() and str(xpath).strip().upper() != "NA":
@@ -703,6 +716,131 @@ class PlaywrightTestExecutor:
     def normalize_action_type(self, action_type):
         """Normalize legacy action names to the shared supported action set."""
         return shared_normalize_action_type(action_type)
+
+    def _parse_smart_wait(self, test_data):
+        raw = str(test_data or "").strip()
+        config = {"condition": "visible", "value": "", "timeout": self.default_wait_timeout}
+        if not raw:
+            return config
+        if re.fullmatch(r"\d+(\.\d+)?", raw):
+            config["condition"] = "seconds"
+            config["value"] = raw
+            return config
+        for part in [segment.strip() for segment in raw.split(";") if segment.strip()]:
+            if "=" in part:
+                key, value = part.split("=", 1)
+                key = key.strip().lower()
+                value = value.strip()
+                if key in ["condition", "state", "wait", "type"]:
+                    config["condition"] = value.lower()
+                elif key in ["text", "value", "url"]:
+                    config["condition"] = key
+                    config["value"] = value
+                elif key in ["timeout", "seconds"]:
+                    try:
+                        config["timeout"] = max(float(value), 0.5)
+                    except Exception:
+                        pass
+            else:
+                config["condition"] = part.lower()
+        return config
+
+    def handle_smart_wait(self, test_data, xpath, element_name):
+        config = self._parse_smart_wait(test_data)
+        timeout_ms = int(max(float(config.get("timeout", self.default_wait_timeout)), 0.5) * 1000)
+        condition = str(config.get("condition") or "visible").lower()
+        value = str(config.get("value") or "").strip()
+
+        if condition == "seconds":
+            self.page.wait_for_timeout(int(float(value or "0") * 1000))
+            return
+        if condition == "url":
+            if value:
+                self.page.wait_for_url(f"**{value}**", timeout=timeout_ms)
+            else:
+                self.page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+            return
+        if not xpath or str(xpath).strip().upper() == "NA":
+            self.page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+            return
+
+        locator = self.find_element_with_advanced_wait(xpath)
+        if condition in ["hidden", "invisible", "disappear", "gone"]:
+            locator.wait_for(state="hidden", timeout=timeout_ms)
+            return
+        if condition in ["clickable", "enabled"]:
+            locator.wait_for(state="visible", timeout=timeout_ms)
+            expect(locator).to_be_enabled(timeout=timeout_ms)
+            return
+        if condition == "text":
+            if not value:
+                raise Exception("SMART_WAIT text condition requires text=expected value")
+            expect(locator).to_contain_text(value, timeout=timeout_ms)
+            return
+        if condition == "value":
+            if not value:
+                raise Exception("SMART_WAIT value condition requires value=expected value")
+            expect(locator).to_have_value(re.compile(re.escape(value), re.IGNORECASE), timeout=timeout_ms)
+            return
+
+        locator.wait_for(state="visible", timeout=timeout_ms)
+
+    def _parse_attribute_assertion(self, test_data):
+        raw = str(test_data or "").strip()
+        if "=" not in raw:
+            raise Exception('VERIFY_ATTRIBUTE expects "attribute=value" format')
+        attribute_name, expected_value = raw.split("=", 1)
+        attribute_name = attribute_name.strip()
+        if not attribute_name:
+            raise Exception("VERIFY_ATTRIBUTE requires a non-empty attribute name")
+        return attribute_name, expected_value.strip()
+
+    def handle_assertion_action(self, action_type, test_data, xpath, element_name):
+        action_type = self.normalize_action_type(action_type)
+        expected = str(test_data or "").strip()
+
+        if action_type == "VERIFY_URL_CONTAINS":
+            current_url = str(self.page.url or "")
+            if expected.lower() not in current_url.lower():
+                raise Exception(f'Expected URL to contain "{expected}", but found "{current_url}"')
+            return
+
+        if action_type == "VERIFY_PAGE_TITLE":
+            actual_title = str(self.page.title() or "").strip()
+            if expected.lower() not in actual_title.lower():
+                raise Exception(f'Expected page title "{expected}", but found "{actual_title}"')
+            return
+
+        if not xpath or str(xpath).strip().upper() == "NA":
+            raise Exception(f"{action_type} requires a valid locator")
+
+        locator = self.find_element_with_advanced_wait(xpath)
+
+        if action_type == "VERIFY_EXISTS":
+            expect(locator).to_have_count(1, timeout=self.default_wait_timeout * 1000)
+            return
+        if action_type == "VERIFY_VISIBLE":
+            expect(locator).to_be_visible(timeout=self.default_wait_timeout * 1000)
+            return
+        if action_type == "VERIFY_ENABLED":
+            expect(locator).to_be_enabled(timeout=self.default_wait_timeout * 1000)
+            return
+        if action_type == "VERIFY_TEXT":
+            expect(locator).to_contain_text(expected, timeout=self.default_wait_timeout * 1000)
+            return
+        if action_type == "VERIFY_INPUT_VALUE":
+            expect(locator).to_have_value(re.compile(re.escape(expected), re.IGNORECASE), timeout=self.default_wait_timeout * 1000)
+            return
+        if action_type == "VERIFY_ATTRIBUTE":
+            attribute_name, expected_value = self._parse_attribute_assertion(test_data)
+            actual_value = str(locator.get_attribute(attribute_name) or "").strip()
+            if expected_value.lower() not in actual_value.lower():
+                raise Exception(
+                    f'Expected attribute {attribute_name}="{expected_value}", but found "{actual_value}"'
+                )
+            return
+
+        raise Exception(f"Unsupported assertion action: {action_type}")
 
     def resolve_count_element_type(self, element_name):
         """Map varied element labels to a canonical count type."""
@@ -773,15 +911,91 @@ class PlaywrightTestExecutor:
         locator.hover(timeout=self.default_wait_timeout * 1000)
         print(f"[ACTION] Mouse over successful for {element_name}")
 
+    def _normalize_choice_value(self, value):
+        return re.sub(r"\s+", " ", str(value or "").strip()).lower()
+
+    def _parse_choice_values(self, test_data):
+        raw = str(test_data or "").strip()
+        if not raw:
+            return []
+        return [part.strip() for part in re.split(r"[,;\n]+", raw) if part.strip()]
+
+    def _is_boolean_choice_value(self, value, allow_blank=False):
+        normalized = self._normalize_choice_value(value)
+        if allow_blank and not normalized:
+            return True
+        return normalized in ["true", "false", "1", "0", "yes", "no", "on", "off", "select", "selected", "unselect", "unchecked"]
+
+    def _choice_should_select(self, value, default_value=False):
+        normalized = self._normalize_choice_value(value)
+        if not normalized:
+            return default_value
+        return normalized in ["true", "1", "yes", "on", "select", "selected"]
+
+    def _build_choice_locator_candidates(self, option_value, control_kind):
+        lowered = self._normalize_choice_value(option_value)
+        text_selector = f'text=/{re.escape(lowered)}/i'
+        role_selector = f'[role="{control_kind}"]'
+        input_selector = f'input[type="{control_kind}"]'
+        attr_selector = (
+            f'{input_selector}[value*="{option_value}" i], '
+            f'{input_selector}[aria-label*="{option_value}" i], '
+            f'{input_selector}[id*="{option_value}" i], '
+            f'{input_selector}[name*="{option_value}" i], '
+            f'{role_selector}[aria-label*="{option_value}" i], '
+            f'{role_selector}[id*="{option_value}" i], '
+            f'{role_selector}[name*="{option_value}" i]'
+        )
+        wrapper_selector = f'label:has-text("{option_value}"), button:has-text("{option_value}"), div:has-text("{option_value}"), span:has-text("{option_value}")'
+        return [attr_selector, text_selector, wrapper_selector]
+
+    def _find_choice_option_locator(self, xpath, option_value, control_kind):
+        root = self.find_element_with_advanced_wait(xpath)
+        root.wait_for(state="visible", timeout=self.default_wait_timeout * 1000)
+        for selector in self._build_choice_locator_candidates(option_value, control_kind):
+            try:
+                candidate = root.locator(selector).first
+                if candidate.count() > 0:
+                    nested = candidate.locator(f'input[type="{control_kind}"], [role="{control_kind}"]').first
+                    if nested.count() > 0:
+                        return nested
+                    return candidate
+            except Exception:
+                continue
+        return None
+
+    def _locator_is_checked(self, locator):
+        try:
+            return locator.is_checked()
+        except Exception:
+            try:
+                nested = locator.locator("input").first
+                if nested.count() > 0:
+                    return nested.is_checked()
+            except Exception:
+                pass
+            aria_checked = str(locator.get_attribute("aria-checked") or "").strip().lower()
+            return aria_checked in ["true", "checked", "selected", "on"]
+
     def handle_radio_button_action(self, test_data, xpath, element_name):
-        locator = self.find_element_with_advanced_wait(xpath)
-        locator.wait_for(state="visible", timeout=self.default_wait_timeout * 1000)
-        desired = str(test_data or "").strip().lower() in ["", "true", "1", "yes", "on", "select", "selected"]
-        if desired and not locator.is_checked():
-            locator.check(force=True)
-        elif (not desired) and locator.is_checked():
-            locator.uncheck(force=True)
-        print(f"[ACTION] Radio button action successful for {element_name}")
+        raw_value = str(test_data or "").strip()
+        if self._is_boolean_choice_value(raw_value, allow_blank=True):
+            locator = self.find_element_with_advanced_wait(xpath)
+            locator.wait_for(state="visible", timeout=self.default_wait_timeout * 1000)
+            desired = self._choice_should_select(raw_value, default_value=True)
+            if desired and not locator.is_checked():
+                locator.check(force=True)
+            print(f"[ACTION] Radio button action successful for {element_name}")
+            return
+
+        option_locator = self._find_choice_option_locator(xpath, raw_value, "radio")
+        if option_locator is None:
+            raise Exception(f"Radio option '{raw_value}' not found for {element_name}")
+        if not self._locator_is_checked(option_locator):
+            option_locator.click(force=True, timeout=self.default_wait_timeout * 1000)
+        if not self._locator_is_checked(option_locator):
+            raise Exception(f"Radio option '{raw_value}' is not selected for {element_name}")
+        print(f"[ACTION] Radio option '{raw_value}' selected for {element_name}")
 
     def handle_drag_and_drop(self, source_locator, test_data, element_name):
         target_locator = self._parse_drag_drop_target_locator(test_data)
@@ -2689,23 +2903,32 @@ class PlaywrightTestExecutor:
             raise e
 
     def handle_checkbox_action(self, test_data, xpath, element_name):
-        should_be_checked = test_data.upper() in ["TRUE", "1", "YES"]
-        normalized_xpath = self.normalize_selector(xpath)
-        checkbox = self._locator(normalized_xpath)
-        current_state = checkbox.is_checked()
+        raw_value = str(test_data or "").strip()
+        if self._is_boolean_choice_value(raw_value):
+            should_be_checked = self._choice_should_select(raw_value)
+            normalized_xpath = self.normalize_selector(xpath)
+            checkbox = self._locator(normalized_xpath)
+            current_state = checkbox.is_checked()
+            if current_state != should_be_checked:
+                if should_be_checked:
+                    checkbox.check(force=True)
+                else:
+                    checkbox.uncheck(force=True)
+            print(f"[CHECKBOX] {element_name} set to {'checked' if should_be_checked else 'unchecked'}")
+            return
 
-        # Clear default checked state first for deterministic behavior.
-        if current_state:
-            checkbox.uncheck()
-            self.page.wait_for_timeout(100)
-            print(f"[CHECKBOX] Cleared default checked state for {element_name}")
+        option_values = self._parse_choice_values(raw_value)
+        if not option_values:
+            raise Exception(f"Checkbox value is required for {element_name}")
 
-        if should_be_checked:
-            if not checkbox.is_checked():
-                checkbox.check()
-            print(f"[CHECKBOX] {element_name} checked")
-        else:
-            print(f"[CHECKBOX] {element_name} unchecked")
+        for option_value in option_values:
+            option_locator = self._find_choice_option_locator(xpath, option_value, "checkbox")
+            if option_locator is None:
+                raise Exception(f"Checkbox option '{option_value}' not found for {element_name}")
+            if not self._locator_is_checked(option_locator):
+                option_locator.click(force=True, timeout=self.default_wait_timeout * 1000)
+
+        print(f"[CHECKBOX] Value-based checkbox selection successful for {element_name}: {option_values}")
 
     # --- Window/Page Management ---
 
@@ -3034,18 +3257,87 @@ class PlaywrightTestExecutor:
                 return {'success': True, 'message': f'{action_type} completed using active focus'}
 
             if action_type == "HANDLE_CHECKBOX":
-                target = self.find_element_with_advanced_wait(xpath)
-                expected = str(test_data or "").strip().lower() in ["true", "1", "yes", "on", "checked"]
-                actual = target.is_checked()
-                if expected == actual:
-                    return {'success': True, 'message': f'Checkbox validation passed for "{element_name}"'}
-                return {'success': False, 'message': f'Checkbox mismatch for "{element_name}"'}
+                raw_value = str(test_data or "").strip()
+                if self._is_boolean_choice_value(raw_value):
+                    target = self.find_element_with_advanced_wait(xpath)
+                    expected = self._choice_should_select(raw_value)
+                    actual = target.is_checked()
+                    if expected == actual:
+                        return {'success': True, 'message': f'Checkbox validation passed for "{element_name}"'}
+                    return {'success': False, 'message': f'Checkbox mismatch for "{element_name}"'}
+                for option_value in self._parse_choice_values(raw_value):
+                    option_locator = self._find_choice_option_locator(xpath, option_value, "checkbox")
+                    if option_locator is None or not self._locator_is_checked(option_locator):
+                        return {'success': False, 'message': f'Checkbox option "{option_value}" is not selected for "{element_name}"'}
+                return {'success': True, 'message': f'Checkbox values selected for "{element_name}"'}
 
             if action_type == "RADIO_BUTTON":
-                target = self.find_element_with_advanced_wait(xpath)
-                if target.is_checked():
-                    return {'success': True, 'message': f'Radio button "{element_name}" selected'}
+                raw_value = str(test_data or "").strip()
+                if self._is_boolean_choice_value(raw_value, allow_blank=True):
+                    target = self.find_element_with_advanced_wait(xpath)
+                    if target.is_checked():
+                        return {'success': True, 'message': f'Radio button "{element_name}" selected'}
+                else:
+                    option_locator = self._find_choice_option_locator(xpath, raw_value, "radio")
+                    if option_locator is not None and self._locator_is_checked(option_locator):
+                        return {'success': True, 'message': f'Radio option "{raw_value}" selected for "{element_name}"'}
                 return {'success': False, 'message': f'Radio button "{element_name}" is not selected'}
+
+            if action_type == "VERIFY_EXISTS":
+                target = self.find_element_with_advanced_wait(xpath)
+                if target.count() > 0:
+                    return {'success': True, 'message': f'Element "{element_name}" exists'}
+                return {'success': False, 'message': f'Element "{element_name}" does not exist'}
+
+            if action_type == "VERIFY_VISIBLE":
+                target = self.find_element_with_advanced_wait(xpath)
+                if target.is_visible():
+                    return {'success': True, 'message': f'Element "{element_name}" is visible'}
+                return {'success': False, 'message': f'Element "{element_name}" is not visible'}
+
+            if action_type == "VERIFY_ENABLED":
+                target = self.find_element_with_advanced_wait(xpath)
+                if target.is_enabled():
+                    return {'success': True, 'message': f'Element "{element_name}" is enabled'}
+                return {'success': False, 'message': f'Element "{element_name}" is not enabled'}
+
+            if action_type == "VERIFY_TEXT":
+                target = self.find_element_with_advanced_wait(xpath)
+                actual_text = str(target.text_content() or "").strip()
+                expected_text = str(test_data or "").strip()
+                if expected_text.lower() in actual_text.lower():
+                    return {'success': True, 'message': f'Text validation passed for "{element_name}"'}
+                return {'success': False, 'message': f'Expected text "{expected_text}", but found "{actual_text}"'}
+
+            if action_type == "VERIFY_INPUT_VALUE":
+                target = self.find_element_with_advanced_wait(xpath)
+                actual_value = str(target.input_value() or "").strip()
+                expected_value = str(test_data or "").strip()
+                if expected_value.lower() in actual_value.lower():
+                    return {'success': True, 'message': f'Input value validation passed for "{element_name}"'}
+                return {'success': False, 'message': f'Expected value "{expected_value}", but found "{actual_value}"'}
+
+            if action_type == "VERIFY_URL_CONTAINS":
+                current_url = str(self.page.url or "")
+                expected_url = str(test_data or "").strip()
+                if expected_url.lower() in current_url.lower():
+                    return {'success': True, 'message': f'URL validation passed: {current_url}'}
+                return {'success': False, 'message': f'Expected URL containing "{expected_url}", but found "{current_url}"'}
+
+            if action_type == "VERIFY_PAGE_TITLE":
+                actual_title = str(self.page.title() or "").strip()
+                expected_title = str(test_data or "").strip()
+                if expected_title.lower() in actual_title.lower():
+                    return {'success': True, 'message': f'Page title validation passed: {actual_title}'}
+                return {'success': False, 'message': f'Expected page title "{expected_title}", but found "{actual_title}"'}
+
+            if action_type == "VERIFY_ATTRIBUTE":
+                target = self.find_element_with_advanced_wait(xpath)
+                attribute_name, expected_value = self._parse_attribute_assertion(test_data)
+                actual_value = str(target.get_attribute(attribute_name) or "").strip()
+                if expected_value.lower() in actual_value.lower():
+                    return {'success': True, 'message': f'Attribute validation passed for "{element_name}"'}
+                return {'success': False, 'message': f'Expected attribute {attribute_name}="{expected_value}", but found "{actual_value}"'}
 
             if action_type == "DRAG_AND_DROP":
                 state = getattr(self, "_last_drag_drop_state", None) or {}
@@ -3145,9 +3437,7 @@ class PlaywrightTestExecutor:
                     return {'success': False, 'message': f'{action_type} requires non-negative value; got "{test_data}"'}
 
             if action_type == "RADIO_BUTTON":
-                valid_radio_values = ['', 'true', '1', 'yes', 'on', 'select', 'selected']
-                if str(test_data or '').strip().lower() not in valid_radio_values:
-                    return {'success': False, 'message': f'Invalid RADIO_BUTTON value "{test_data}"'}
+                pass
 
             return {'success': True, 'message': f'Pre-validation passed for {action_type}'}
         except Exception as e:
