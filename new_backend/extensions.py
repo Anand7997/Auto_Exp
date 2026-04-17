@@ -6,15 +6,22 @@ socketio = SocketIO()
 
 
 def init_extensions(app, settings) -> None:
+    # Build origins list: configured origins + regex for chrome-extension:// scheme
+    allowed_origins = list(settings.cors_allowed_origins) + [
+        r"chrome-extension://.*",  # Allow all Chrome extension origins
+    ]
+
     CORS(
         app,
-        origins=settings.cors_allowed_origins,
+        origins=allowed_origins,
         methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=[
             "Content-Type",
             "Authorization",
             "X-Skip-Auth-Refresh",
             "x-skip-auth-refresh",
+            "X-User-Email",
+            "x-user-email",
             "Accept",
             "Origin",
             "X-Requested-With",

@@ -53,6 +53,33 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
   const [lastRefreshTime, setLastRefreshTime] = useState<number>(0);
   const REFRESH_CACHE_DURATION = 3000;
 
+  const normalizeStoredXpaths = (items: any[]): Array<{
+    id: number;
+    element_name: string;
+    xpath: string;
+    page_name: string;
+    page_url?: string;
+    page_domain?: string;
+    created_at: string;
+    session_id: string;
+    user_email?: string;
+  }> => {
+    return (items || [])
+      .filter(Boolean)
+      .map((item, index) => ({
+        id: Number(item.id) || Date.now() + index,
+        element_name: String(item.element_name || item.elementName || item.object_name || 'Captured Element'),
+        xpath: String(item.xpath || ''),
+        page_name: String(item.page_name || item.pageName || 'Unknown Page'),
+        page_url: item.page_url || item.pageUrl || '',
+        page_domain: item.page_domain || item.pageDomain || '',
+        created_at: String(item.created_at || new Date().toISOString()),
+        session_id: String(item.session_id || currentSessionId || ''),
+        user_email: item.user_email || item.userEmail || getCurrentUserEmail()
+      }))
+      .filter((item) => item.element_name && item.xpath);
+  };
+
   const storeXPathToDatabase = async (xpath: string, elementName: string = 'Captured Element', pageName: string = 'Unknown Page', showToast: boolean = true) => {
     try {
       setIsStoringToDB(true);
@@ -161,7 +188,7 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
           });
 
           if (!response.ok) {
-            const errorData = await response.json();
+            const errorData = await response.json().catch(async () => ({ error: await response.text() }));
             console.error('❌ API returned error:', errorData);
             throw new Error(errorData.error || 'Failed to load XPaths from database');
           }
@@ -194,8 +221,10 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
         }
       }
       
-      if (xpaths.length > 0) {
-        xpaths.sort((a: any, b: any) => {
+      const normalizedXpaths = normalizeStoredXpaths(xpaths);
+
+      if (normalizedXpaths.length > 0) {
+        normalizedXpaths.sort((a: any, b: any) => {
           const timeA = new Date(a.created_at).getTime();
           const timeB = new Date(b.created_at).getTime();
           return timeA - timeB;
@@ -204,26 +233,26 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       
       setLastApiResponse(responseData);
       setLastRefreshTime(currentTime);
-      setStoredXPaths(xpaths);
+      setStoredXPaths(normalizedXpaths);
 
       const loadingTime = Math.round(performance.now() - loadingStartTime);
-      console.log(`⚡ ULTRA-FAST LOAD COMPLETE: ${xpaths.length} XPaths loaded in ${loadingTime}ms`);
+      console.log(`⚡ ULTRA-FAST LOAD COMPLETE: ${normalizedXpaths.length} XPaths loaded in ${loadingTime}ms`);
       
       if (loadingTime < 100) {
         toast({
           title: "⚡ Instant Refresh!",
-          description: `Loaded ${xpaths.length} XPaths instantly`,
+          description: `Loaded ${normalizedXpaths.length} XPaths instantly`,
           duration: 1000,
         });
       } else {
         toast({
           title: "✅ Fast Refresh",
-          description: `Loaded ${xpaths.length} XPaths in ${loadingTime}ms`,
+          description: `Loaded ${normalizedXpaths.length} XPaths in ${loadingTime}ms`,
           duration: 2000,
         });
       }
       
-      return xpaths;
+      return normalizedXpaths;
     } catch (error: any) {
       console.error('❌ Error loading XPaths:', error);
       setIsRefreshingXPaths(false);
@@ -349,9 +378,18 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
         }
       } else if (event.data?.type === 'XPATH_BATCH_SAVED_TO_DATABASE') {
         console.log('🎯 [DEBUG] RECEIVED XPATH_BATCH_SAVED_TO_DATABASE MESSAGE!');
-        loadStoredXPaths(true).catch((error) => {
-          console.error('❌ Error loading XPaths from database:', error);
-        });
+        const savedXpaths = normalizeStoredXpaths(event.data.stored_xpaths || []);
+        if (savedXpaths.length > 0) {
+          setStoredXPaths(savedXpaths);
+          setLastApiResponse({ xpaths: savedXpaths });
+          setLastRefreshTime(Date.now());
+          setConnectionStatus('connected');
+          onConnectionChange(true);
+        } else {
+          loadStoredXPaths(true).catch((error) => {
+            console.error('❌ Error loading XPaths from database:', error);
+          });
+        }
 
       } else if (event.data?.type === 'XPATH_BATCH_CAPTURED_FROM_EXTENSION') {
         console.log('🎯 [DEBUG] RECEIVED XPATH_BATCH_CAPTURED_FROM_EXTENSION MESSAGE!');
@@ -708,6 +746,9 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
                         
                         <div className="text-xs text-gray-500">
                           📅 {new Date(xpathData.created_at).toLocaleString()}
+                        </div>
+                        <div className="text-xs text-gray-500 mt-1 break-all">
+                          URL: {xpathData.page_url || 'Unknown URL'}
                         </div>
                         <div className="text-xs text-gray-500 mt-1">
                           Domain: {xpathData.page_domain || 'Unknown Domain'}
