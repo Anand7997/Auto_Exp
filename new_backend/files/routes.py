@@ -24,6 +24,18 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from common.auth_context import get_current_user, get_current_user_email
 
 
+VALID_BRD_UPLOAD_MODES = {"brd-generation", "direct-implementation"}
+
+
+def _normalize_brd_upload_mode(raw_value):
+    value = str(raw_value or "").strip().lower()
+    if value in {"", "ai", "brd", "brd_generation", "brd-generation"}:
+        return "brd-generation"
+    if value in {"direct", "direct_implementation", "direct-implementation"}:
+        return "direct-implementation"
+    return None
+
+
 def _find_testcase_for_mapping(cursor, testcase_name: str, testcase_id=None, actor=None):
     actor_email = getattr(actor, "email", None)
     is_admin = bool(actor and getattr(actor, "role", None) == "Admin")
@@ -88,6 +100,12 @@ def create_files_blueprint(**deps):
             file_type = request.form.get('file_type', 'document')
             if file_type not in ['document', 'pdf', 'excel']:
                 return jsonify({'error': 'Invalid file type'}), 400
+
+            upload_mode = _normalize_brd_upload_mode(
+                request.form.get('upload_mode') or request.form.get('type')
+            )
+            if upload_mode not in VALID_BRD_UPLOAD_MODES:
+                return jsonify({'error': 'Invalid upload mode'}), 400
     
             # Get name and description from form data
             name = request.form.get('name', '').strip()
@@ -127,9 +145,9 @@ def create_files_blueprint(**deps):
             cursor = conn.cursor()
     
             cursor.execute("""
-                INSERT INTO BRD (file_name, file_type, original_name, file_path, file_size, uploaded_by, description)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (name, file_type, file.filename, file_path, file_size, user_email, description))
+                INSERT INTO BRD (file_name, file_type, upload_mode, [type], original_name, file_path, file_size, uploaded_by, description)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (name, file_type, upload_mode, upload_mode, file.filename, file_path, file_size, user_email, description))
     
             brd_id = cursor.execute("SELECT @@IDENTITY").fetchone()[0]
     
@@ -143,6 +161,8 @@ def create_files_blueprint(**deps):
                 'file_name': name,
                 'original_name': file.filename,
                 'file_type': file_type,
+                'upload_mode': upload_mode,
+                'type': upload_mode,
                 'file_size': file_size
             }), 201
     
@@ -154,6 +174,7 @@ def create_files_blueprint(**deps):
     def get_brd_files():
         """Get list of uploaded BRD files"""
         try:
+            create_brd_table_if_not_exists()
             # Get user email from JWT
             user_email = get_current_user_email()
             if not user_email:
@@ -161,13 +182,22 @@ def create_files_blueprint(**deps):
     
             conn = get_db_connection()
             cursor = conn.cursor()
-    
-            cursor.execute("""
-                SELECT id, file_name, file_type, original_name, file_size, uploaded_by, uploaded_at, status
+
+            upload_mode = _normalize_brd_upload_mode(
+                request.args.get('upload_mode') or request.args.get('type')
+            )
+            query = """
+                SELECT id, file_name, file_type, upload_mode, [type], original_name, file_size, uploaded_by, uploaded_at, status
                 FROM BRD
                 WHERE uploaded_by = ?
-                ORDER BY uploaded_at DESC
-            """, (user_email,))
+            """
+            params = [user_email]
+            if upload_mode:
+                query += " AND (upload_mode = ? OR [type] = ?)"
+                params.extend([upload_mode, upload_mode])
+            query += " ORDER BY uploaded_at DESC"
+    
+            cursor.execute(query, tuple(params))
     
             files = []
             for row in cursor.fetchall():
@@ -175,11 +205,13 @@ def create_files_blueprint(**deps):
                     'id': row[0],
                     'file_name': row[1],
                     'file_type': row[2],
-                    'original_name': row[3],
-                    'file_size': row[4],
-                    'uploaded_by': row[5],
-                    'uploaded_at': format_timestamp(row[6]) if row[6] else None,
-                    'status': row[7]
+                    'upload_mode': row[3] or row[4] or 'brd-generation',
+                    'type': row[4] or row[3] or 'brd-generation',
+                    'original_name': row[5],
+                    'file_size': row[6],
+                    'uploaded_by': row[7],
+                    'uploaded_at': format_timestamp(row[8]) if row[8] else None,
+                    'status': row[9]
                 })
     
             conn.close()
@@ -193,6 +225,7 @@ def create_files_blueprint(**deps):
     def download_brd_file(file_id):
         """Download BRD file"""
         try:
+            create_brd_table_if_not_exists()
             # Get user email from JWT
             user_email = get_current_user_email()
             if not user_email:
@@ -200,12 +233,20 @@ def create_files_blueprint(**deps):
     
             conn = get_db_connection()
             cursor = conn.cursor()
-    
-            cursor.execute("""
-                SELECT file_path, original_name, uploaded_by
+            upload_mode = _normalize_brd_upload_mode(
+                request.args.get('upload_mode') or request.args.get('type')
+            )
+            query = """
+                SELECT file_path, original_name, uploaded_by, upload_mode, [type]
                 FROM BRD
                 WHERE id = ? AND uploaded_by = ?
-            """, (file_id, user_email))
+            """
+            params = [file_id, user_email]
+            if upload_mode:
+                query += " AND (upload_mode = ? OR [type] = ?)"
+                params.extend([upload_mode, upload_mode])
+    
+            cursor.execute(query, tuple(params))
     
             row = cursor.fetchone()
             conn.close()
@@ -213,7 +254,7 @@ def create_files_blueprint(**deps):
             if not row:
                 return jsonify({'error': 'File not found or access denied'}), 404
     
-            file_path, original_name, uploaded_by = row
+            file_path, original_name, uploaded_by, stored_upload_mode, stored_type = row
     
             if not os.path.exists(file_path):
                 return jsonify({'error': 'File not found on disk'}), 404
@@ -233,6 +274,7 @@ def create_files_blueprint(**deps):
     def delete_brd_file(file_id):
         """Delete BRD file"""
         try:
+            create_brd_table_if_not_exists()
             # Get user email from JWT
             user_email = get_current_user_email()
             if not user_email:
@@ -240,13 +282,21 @@ def create_files_blueprint(**deps):
     
             conn = get_db_connection()
             cursor = conn.cursor()
+            upload_mode = _normalize_brd_upload_mode(
+                request.args.get('upload_mode') or request.args.get('type')
+            )
     
             # Get file info and verify ownership
-            cursor.execute("""
-                SELECT file_path, original_name, uploaded_by
+            query = """
+                SELECT file_path, original_name, uploaded_by, upload_mode, [type]
                 FROM BRD
                 WHERE id = ? AND uploaded_by = ?
-            """, (file_id, user_email))
+            """
+            params = [file_id, user_email]
+            if upload_mode:
+                query += " AND (upload_mode = ? OR [type] = ?)"
+                params.extend([upload_mode, upload_mode])
+            cursor.execute(query, tuple(params))
     
             row = cursor.fetchone()
     
@@ -254,7 +304,7 @@ def create_files_blueprint(**deps):
                 conn.close()
                 return jsonify({'error': 'File not found or access denied'}), 404
     
-            file_path, original_name, uploaded_by = row
+            file_path, original_name, uploaded_by, stored_upload_mode, stored_type = row
     
             # Delete file from disk if it exists
             if os.path.exists(file_path):

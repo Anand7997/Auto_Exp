@@ -25,6 +25,7 @@ import { useToast } from '@/hooks/use-toast';
 import AuthorizeUsers from './AuthorizeUsers';
 import AuthorizeFunctions from './AuthorizeFunctions';
 import LogoImage from '@/qa-talyst-logo.svg';
+import { motion, AnimatePresence, Float } from '@/components/ui/motion';
 
 interface User {
   id: number;
@@ -84,59 +85,77 @@ const Dashboard: React.FC<DashboardProps> = ({ user, onLogout, onEnterApp }) => 
 
       {/* Floating orbs */}
       <div className="fixed inset-0 pointer-events-none overflow-hidden">
-        <div className="absolute -top-40 -right-40 w-80 h-80 bg-purple-600/10 rounded-full blur-[100px] animate-morph" />
-        <div className="absolute -bottom-40 -left-40 w-96 h-96 bg-cyan-500/10 rounded-full blur-[120px] animate-morph" style={{ animationDelay: '3s' }} />
+        <Float amplitude={16} duration={8}>
+          <div className="absolute -top-40 -right-40 w-80 h-80 bg-purple-600/10 rounded-full blur-[100px]" />
+        </Float>
+        <Float amplitude={12} duration={10}>
+          <div className="absolute -bottom-40 -left-40 w-96 h-96 bg-cyan-500/10 rounded-full blur-[120px]" />
+        </Float>
       </div>
 
       {/* Header */}
-      <div className="relative z-10 border-b border-border/50 glass-effect">
-        <div className="container mx-auto px-6 py-4">
+      <motion.div
+        className="relative z-10 border-b border-border/40 glass-effect"
+        initial={{ opacity: 0, y: -20 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 120, damping: 14 }}
+      >
+        <div className="container mx-auto px-6 py-3.5">
           <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-3">
+            <div className="flex items-center gap-3">
               <div className="relative">
-                <div className="absolute inset-0 bg-purple-600/30 rounded-lg blur-md animate-pulse-glow" />
-                <div className="relative w-10 h-10 bg-gradient-to-br from-purple-600 to-cyan-600 rounded-lg flex items-center justify-center shadow-lg">
-                  <Sparkles className="w-6 h-6 text-white" />
+                <div className="absolute -inset-1 bg-purple-600/20 rounded-xl blur-md" />
+                <div className="relative w-10 h-10 bg-gradient-to-br from-purple-600 to-cyan-600 rounded-xl flex items-center justify-center shadow-lg shadow-purple-500/20">
+                  <Sparkles className="w-5 h-5 text-white" />
                 </div>
               </div>
               <div>
-                <h1 className="text-xl font-bold gradient-text">
+                <h1 className="text-lg font-bold gradient-text leading-tight">
                   QA-talyst Dashboard
                 </h1>
-                <p className="text-sm text-muted-foreground">
-                  Welcome back, <span className="text-purple-600 font-medium">{user.username}</span>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Welcome back, <span className="text-purple-600 dark:text-purple-400 font-medium">{user.username}</span>
                 </p>
               </div>
             </div>
-            <div className="flex items-center space-x-4">
-              <div className="text-right">
-                <p className="text-sm text-muted-foreground">
+            <div className="flex items-center gap-3">
+              <div className="hidden sm:flex items-center gap-2 glass-card px-3 py-1.5 rounded-lg">
+                <p className="text-xs text-muted-foreground font-medium tabular-nums">
                   {currentTime.toLocaleDateString()} {currentTime.toLocaleTimeString()}
                 </p>
-                <Badge variant="outline" className="text-xs bg-green-500/10 text-green-600 border-green-500/30">
-                  <Activity className="w-3 h-3 mr-1" />
+                <Badge variant="outline" className="text-[10px] bg-green-500/10 text-green-600 border-green-500/30 px-1.5 py-0">
+                  <Activity className="w-2.5 h-2.5 mr-0.5" />
                   Online
                 </Badge>
               </div>
-              <Button variant="outline" size="sm" onClick={handleLogout} className="border-border/50 hover:bg-red-500/10 hover:text-red-500 hover:border-red-500/30 transition-all duration-300">
-                <LogOut className="w-4 h-4 mr-2" />
+              <Button variant="outline" size="sm" onClick={handleLogout} className="border-border/50 hover:bg-red-500/10 hover:text-red-500 hover:border-red-500/30 transition-all duration-200 rounded-lg h-8 text-xs">
+                <LogOut className="w-3.5 h-3.5 mr-1.5" />
                 Logout
               </Button>
             </div>
           </div>
         </div>
-      </div>
+      </motion.div>
 
       {/* Main Content */}
       <div className="relative z-10 container mx-auto px-6 py-8">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
           {/* User Profile Card */}
-          <div className="lg:col-span-1 animate-slide-right">
+          <motion.div
+            className="lg:col-span-1"
+            initial={{ opacity: 0, x: -30 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ type: 'spring', stiffness: 100, damping: 16, delay: 0.1 }}
+          >
             <Card className="glass-card border-border/30 overflow-hidden">
               <div className="h-[2px] bg-gradient-to-r from-purple-600 via-cyan-600 to-purple-600" />
               <CardHeader className="text-center pt-8">
                 <div className="relative inline-flex mx-auto mb-4">
-                  <div className="absolute inset-0 bg-purple-600/30 rounded-full blur-xl animate-pulse-glow" />
+                  <motion.div
+                    className="absolute inset-0 bg-purple-600/30 rounded-full blur-xl"
+                    animate={{ opacity: [0.3, 0.7, 0.3], scale: [0.95, 1.05, 0.95] }}
+                    transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
+                  />
                   <Avatar className="w-20 h-20 relative">
                     <AvatarFallback className="text-2xl font-bold bg-gradient-to-br from-purple-600 to-cyan-600 text-white">
                       {user.username.charAt(0).toUpperCase()}
@@ -146,25 +165,25 @@ const Dashboard: React.FC<DashboardProps> = ({ user, onLogout, onEnterApp }) => 
                 <CardTitle className="text-xl gradient-text">{user.username}</CardTitle>
                 <CardDescription className="text-muted-foreground">User ID: {user.id}</CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="flex items-center space-x-3 p-2 rounded-lg bg-secondary/30">
-                  <Mail className="w-4 h-4 text-purple-600" />
-                  <span className="text-sm text-foreground/80">{user.email}</span>
+              <CardContent className="space-y-3 px-5 pb-6">
+                <div className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-secondary/30 border border-border/20 transition-colors hover:bg-secondary/40">
+                  <Mail className="w-4 h-4 text-purple-600 dark:text-purple-400 flex-shrink-0" />
+                  <span className="text-sm text-foreground/80 truncate">{user.email}</span>
                 </div>
-                <div className="flex items-center space-x-3 p-2 rounded-lg bg-secondary/30">
-                  <Calendar className="w-4 h-4 text-cyan-600" />
+                <div className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-secondary/30 border border-border/20 transition-colors hover:bg-secondary/40">
+                  <Calendar className="w-4 h-4 text-cyan-600 dark:text-cyan-400 flex-shrink-0" />
                   <span className="text-sm text-foreground/80">
                     Last Login: {formatLastLogin(user.last_login)}
                   </span>
                 </div>
-                <Separator className="bg-border/30" />
-                <div className="text-center space-y-2">
-                  <Badge variant="outline" className="bg-green-500/10 text-green-600 border-green-500/30">
+                <Separator className="bg-border/20 my-1" />
+                <div className="flex items-center justify-center gap-2 flex-wrap">
+                  <Badge variant="outline" className="bg-green-500/10 text-green-600 border-green-500/30 text-xs">
                     <Database className="w-3 h-3 mr-1" />
                     Active User
                   </Badge>
                   {user.role && (
-                    <Badge variant="outline" className={`${user.role === 'Admin' ? 'bg-purple-500/10 text-purple-600 border-purple-500/30' : 'bg-cyan-500/10 text-cyan-600 border-cyan-500/30'}`}>
+                    <Badge variant="outline" className={`text-xs ${user.role === 'Admin' ? 'bg-purple-500/10 text-purple-600 border-purple-500/30' : 'bg-cyan-500/10 text-cyan-600 border-cyan-500/30'}`}>
                       <Shield className="w-3 h-3 mr-1" />
                       {user.role}
                     </Badge>
@@ -172,10 +191,15 @@ const Dashboard: React.FC<DashboardProps> = ({ user, onLogout, onEnterApp }) => 
                 </div>
               </CardContent>
             </Card>
-          </div>
+          </motion.div>
 
           {/* Main Dashboard Content */}
-          <div className="lg:col-span-2 animate-slide-left">
+          <motion.div
+            className="lg:col-span-2"
+            initial={{ opacity: 0, x: 30 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ type: 'spring', stiffness: 100, damping: 16, delay: 0.2 }}
+          >
             <Tabs defaultValue="dashboard" className="w-full">
               <TabsList className="grid w-full grid-cols-3 glass-card p-1 rounded-xl border-0">
                 <TabsTrigger value="dashboard" className="rounded-lg data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600 data-[state=active]:to-violet-600 data-[state=active]:text-white data-[state=active]:shadow-lg transition-all duration-300">Dashboard</TabsTrigger>
@@ -257,20 +281,36 @@ const Dashboard: React.FC<DashboardProps> = ({ user, onLogout, onEnterApp }) => 
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                    <motion.div
+                      className="grid grid-cols-2 md:grid-cols-4 gap-3"
+                      initial="hidden"
+                      animate="visible"
+                      variants={{ hidden: {}, visible: { transition: { staggerChildren: 0.08, delayChildren: 0.2 } } }}
+                    >
                       {[
                         { label: 'Database', status: 'Connected', color: 'green' },
                         { label: 'Backend', status: 'Running', color: 'green' },
                         { label: 'Frontend', status: 'Active', color: 'green' },
                         { label: 'Tests', status: 'Ready', color: 'yellow' }
                       ].map((item, i) => (
-                        <div key={i} className="text-center p-3 rounded-xl bg-secondary/20 border border-border/30 hover-lift transition-all duration-300">
-                          <div className={`w-3 h-3 ${item.color === 'green' ? 'bg-green-500 shadow-green-500/50' : 'bg-yellow-500 shadow-yellow-500/50'} rounded-full mx-auto mb-2 animate-pulse shadow-lg`}></div>
-                          <p className="text-sm font-medium text-foreground">{item.label}</p>
-                          <p className={`text-xs ${item.color === 'green' ? 'text-green-600/70' : 'text-yellow-600/70'}`}>{item.status}</p>
-                        </div>
+                        <motion.div
+                          key={i}
+                          variants={{ hidden: { opacity: 0, y: 16 }, visible: { opacity: 1, y: 0 } }}
+                          transition={{ type: 'spring', stiffness: 200, damping: 20 }}
+                          whileHover={{ y: -2, scale: 1.03 }}
+                          className="text-center p-4 rounded-xl bg-secondary/20 border border-border/20 hover:bg-secondary/30 hover:border-border/40 transition-colors duration-200 group cursor-default"
+                        >
+                          <div className="flex justify-center mb-2.5">
+                            <span className="relative flex h-2.5 w-2.5">
+                              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full ${item.color === 'green' ? 'bg-green-400' : 'bg-yellow-400'} opacity-50`} />
+                              <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${item.color === 'green' ? 'bg-green-500' : 'bg-yellow-500'}`} />
+                            </span>
+                          </div>
+                          <p className="text-sm font-semibold text-foreground">{item.label}</p>
+                          <p className={`text-[11px] mt-0.5 ${item.color === 'green' ? 'text-green-600 dark:text-green-400' : 'text-yellow-600 dark:text-yellow-400'}`}>{item.status}</p>
+                        </motion.div>
                       ))}
-                    </div>
+                    </motion.div>
                   </CardContent>
                 </Card>
               </TabsContent>
@@ -291,7 +331,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, onLogout, onEnterApp }) => 
                 </>
               )}
             </Tabs>
-          </div>
+          </motion.div>
         </div>
       </div>
     </div>

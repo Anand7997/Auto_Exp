@@ -10,6 +10,7 @@ import { useToast } from '@/hooks/use-toast';
 import { AuthSession } from '@/auth/session';
 import { buildApiUrl } from '@/config/api';
 import LogoImage from '@/qa-talyst-logo.svg';
+import { motion, AnimatePresence, Float } from '@/components/ui/motion';
 
 interface LoginProps {
   onLoginSuccess: (session: AuthSession) => void;
@@ -152,29 +153,49 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess, onSwitchToSignup }) => {
 
   return (
     <div className="min-h-screen mesh-gradient particle-bg flex items-center justify-center p-4 overflow-hidden">
-      {/* Floating orbs background */}
+      {/* Floating orbs background – Framer Motion physics */}
       <div className="fixed inset-0 pointer-events-none overflow-hidden">
-        <div className="absolute -top-40 -left-40 w-80 h-80 bg-purple-600/20 rounded-full blur-[100px] animate-morph" />
-        <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-cyan-500/15 rounded-full blur-[120px] animate-morph" style={{ animationDelay: '2s' }} />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-64 h-64 bg-pink-500/10 rounded-full blur-[80px] animate-morph" style={{ animationDelay: '4s' }} />
+        <Float amplitude={18} duration={8}>
+          <div className="absolute -top-40 -left-40 w-80 h-80 bg-purple-600/20 rounded-full blur-[100px]" />
+        </Float>
+        <Float amplitude={14} duration={10}>
+          <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-cyan-500/15 rounded-full blur-[120px]" />
+        </Float>
+        <Float amplitude={10} duration={7}>
+          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-64 h-64 bg-pink-500/10 rounded-full blur-[80px]" />
+        </Float>
       </div>
 
-      <div className="relative z-10 w-full max-w-md animate-scale-in">
-        {/* Logo area */}
-        <div className="text-center mb-8 animate-slide-down">
+      <div className="relative z-10 w-full max-w-md">
+        {/* Logo area – scale-in */}
+        <motion.div
+          className="text-center mb-8"
+          initial={{ opacity: 0, y: -30, scale: 0.9 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ type: 'spring', stiffness: 120, damping: 14 }}
+        >
           <div className="relative inline-flex items-center justify-center">
-            <div className="absolute inset-8 rounded-full bg-cyan-500/15 blur-3xl" />
+            <motion.div
+              className="absolute inset-8 rounded-full bg-cyan-500/15 blur-3xl"
+              animate={{ opacity: [0.4, 0.8, 0.4], scale: [0.95, 1.08, 0.95] }}
+              transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
+            />
             <img
               src={LogoImage}
               alt="QA-talyst logo"
               className="relative w-full max-w-[380px] object-contain drop-shadow-[0_16px_28px_rgba(8,145,178,0.28)]"
             />
           </div>
-        </div>
+        </motion.div>
 
-        <Card className="glass-card border-0 shadow-2xl animate-slide-up overflow-hidden">
-          {/* Animated top border */}
-          <div className="h-[2px] bg-gradient-to-r from-transparent via-purple-500 to-transparent animate-shimmer" />
+        <motion.div
+          initial={{ opacity: 0, y: 30, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ type: 'spring', stiffness: 100, damping: 16, delay: 0.15 }}
+        >
+          <Card className="glass-card border-0 shadow-2xl overflow-hidden">
+            {/* Animated top border */}
+            <div className="h-[2px] bg-gradient-to-r from-transparent via-purple-500 to-transparent animate-shimmer" />
           
           <CardHeader className="text-center pb-2 pt-6">
             <CardTitle className="text-xl font-bold text-foreground">
@@ -226,19 +247,31 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess, onSwitchToSignup }) => {
                         type="button"
                         onClick={() => setShowPassword(!showPassword)}
                         className="absolute right-3 top-3 text-muted-foreground hover:text-purple-600 transition-colors"
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
                       >
                         {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
                     </div>
                   </div>
 
-                  {error && (
-                    <Alert variant="destructive" className="border-red-500/30 bg-red-500/10 animate-slide-up">
-                      <AlertDescription>{error}</AlertDescription>
-                    </Alert>
-                  )}
+                  <AnimatePresence mode="wait">
+                    {error && (
+                      <motion.div
+                        key="signin-error"
+                        initial={{ opacity: 0, y: -8, height: 0 }}
+                        animate={{ opacity: 1, y: 0, height: 'auto' }}
+                        exit={{ opacity: 0, y: -8, height: 0 }}
+                        transition={{ type: 'spring', stiffness: 300, damping: 24 }}
+                      >
+                        <Alert variant="destructive" className="border-red-500/30 bg-red-500/10">
+                          <AlertDescription>{error}</AlertDescription>
+                        </Alert>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
 
-                  <Button type="submit" className="w-full bg-gradient-to-r from-purple-600 to-violet-600 hover:from-purple-500 hover:to-violet-500 text-white shadow-lg shadow-purple-500/25 hover:shadow-purple-500/40 transition-all duration-300 rounded-xl h-11 font-semibold" disabled={isLoading}>
+                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.98 }}>
+                    <Button type="submit" className="w-full bg-gradient-to-r from-purple-600 to-violet-600 hover:from-purple-500 hover:to-violet-500 text-white shadow-lg shadow-purple-500/25 hover:shadow-purple-500/40 transition-all duration-300 rounded-xl h-11 font-semibold" disabled={isLoading}>
                     {isLoading ? (
                       <>
                         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -248,6 +281,7 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess, onSwitchToSignup }) => {
                       'Sign In'
                     )}
                   </Button>
+                  </motion.div>
                 </form>
               </TabsContent>
 
@@ -331,13 +365,24 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess, onSwitchToSignup }) => {
                     </div>
                   </div>
 
-                  {error && (
-                    <Alert variant="destructive" className="border-red-500/30 bg-red-500/10 animate-slide-up">
-                      <AlertDescription>{error}</AlertDescription>
-                    </Alert>
-                  )}
+                  <AnimatePresence mode="wait">
+                    {error && (
+                      <motion.div
+                        key="signup-error"
+                        initial={{ opacity: 0, y: -8, height: 0 }}
+                        animate={{ opacity: 1, y: 0, height: 'auto' }}
+                        exit={{ opacity: 0, y: -8, height: 0 }}
+                        transition={{ type: 'spring', stiffness: 300, damping: 24 }}
+                      >
+                        <Alert variant="destructive" className="border-red-500/30 bg-red-500/10">
+                          <AlertDescription>{error}</AlertDescription>
+                        </Alert>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
 
-                  <Button type="submit" className="w-full bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow-lg shadow-cyan-500/25 hover:shadow-cyan-500/40 transition-all duration-300 rounded-xl h-11 font-semibold" disabled={isLoading}>
+                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.98 }}>
+                    <Button type="submit" className="w-full bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow-lg shadow-cyan-500/25 hover:shadow-cyan-500/40 transition-all duration-300 rounded-xl h-11 font-semibold" disabled={isLoading}>
                     {isLoading ? (
                       <>
                         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -347,16 +392,23 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess, onSwitchToSignup }) => {
                       'Sign Up'
                     )}
                   </Button>
+                  </motion.div>
                 </form>
               </TabsContent>
             </Tabs>
           </CardContent>
         </Card>
+        </motion.div>
 
         {/* Bottom decorative text */}
-        <p className="text-center text-xs text-muted-foreground/50 mt-6 animate-slide-up" style={{ animationDelay: '300ms' }}>
+        <motion.p
+          className="text-center text-xs text-muted-foreground/50 mt-6"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.4, duration: 0.5 }}
+        >
           Powered by QA-talyst Automation Excellence
-        </p>
+        </motion.p>
       </div>
     </div>
   );

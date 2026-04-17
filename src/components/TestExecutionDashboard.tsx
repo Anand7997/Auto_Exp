@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -109,6 +109,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
   const [isKillingVNC, setIsKillingVNC] = useState(false);
   const [currentUserEmail, setCurrentUserEmail] = useState<string | null>(null);
   const [executionLabOverview, setExecutionLabOverview] = useState<ExecutionLabOverview | null>(null);
+  const suiteLoadRequestRef = useRef(0);
   const [selectedAgentPool, setSelectedAgentPool] = useState('shared-lab');
   const [selectedEnvironmentProfile, setSelectedEnvironmentProfile] = useState('default');
   const [scheduledLabRunAt, setScheduledLabRunAt] = useState('');
@@ -517,12 +518,57 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
     setTestCaseValueSelections(newSelections);
   };
 
+  const getSuiteIdFromCompoundKey = (compoundKey: string) => {
+    const separatorIndex = compoundKey.lastIndexOf('-');
+    return separatorIndex >= 0 ? compoundKey.slice(separatorIndex + 1) : '';
+  };
+
+  const pruneSelectionsForSuites = (suiteIds: string[]) => {
+    const allowedSuiteIds = new Set(suiteIds);
+
+    setSelectedTestCases(prev =>
+      prev.filter(compoundKey => allowedSuiteIds.has(getSuiteIdFromCompoundKey(compoundKey)))
+    );
+
+    setTestCaseValueSelections(prev => {
+      const next = new Map<string, boolean>();
+      prev.forEach((value, key) => {
+        if (allowedSuiteIds.has(getSuiteIdFromCompoundKey(key))) {
+          next.set(key, value);
+        }
+      });
+      return next;
+    });
+
+    setTestCaseValueMappings(prev => {
+      const next = new Map<string, any>();
+      prev.forEach((value, key) => {
+        if (allowedSuiteIds.has(getSuiteIdFromCompoundKey(key))) {
+          next.set(key, value);
+        }
+      });
+      return next;
+    });
+  };
+
   // Helper function to load test cases for multiple selected suites (API only)
   const loadTestCasesForSelectedSuites = async (suiteIds: string[]) => {
+    const requestId = ++suiteLoadRequestRef.current;
+    const normalizedSuiteIds = Array.from(new Set(suiteIds));
+    pruneSelectionsForSuites(normalizedSuiteIds);
+    setCreatedSuiteTestCases(prev =>
+      prev.filter(testCase => normalizedSuiteIds.includes(testCase.sourceSuite))
+    );
+
+    if (normalizedSuiteIds.length === 0) {
+      setCreatedSuiteTestCases([]);
+      return;
+    }
+
     try {
       const allTestCases: any[] = [];
       // Parallelize loading of test cases for all selected suites for responsiveness
-      const suitePromises = suiteIds.map(async (suiteId) => {
+      const suitePromises = normalizedSuiteIds.map(async (suiteId) => {
         const suite = createdTestSuites.find(s => s.id === suiteId);
         if (!suite) return [];
 
@@ -572,25 +618,38 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
         allTestCases.push(...arr);
       }
 
+      if (requestId !== suiteLoadRequestRef.current) {
+        return;
+      }
+
       // Immediately set test cases so UI can render fast
       setCreatedSuiteTestCases(allTestCases);
 
       // Start background mapping fetch with limited concurrency
-      fetchMappingsForTestCasesInBackground(allTestCases);
+      fetchMappingsForTestCasesInBackground(allTestCases, requestId);
      
-      console.log('Loaded test cases for suites (initial):', suiteIds, allTestCases);
-
-      // Initialize value selections (no auto-select)
-      setTestCaseValueSelections(new Map(testCaseValueSelections));
+      console.log('Loaded test cases for suites (initial):', normalizedSuiteIds, allTestCases);
     } catch (error) {
       console.error('Error loading test cases for suites:', error);
-      setCreatedSuiteTestCases([]);
+      if (requestId === suiteLoadRequestRef.current) {
+        setCreatedSuiteTestCases([]);
+      }
     }
   };
  
   useEffect(() => {
     loadCreatedTestSuites();
   }, []);
+
+  useEffect(() => {
+    if (selectedCreatedSuites.length === 0) {
+      suiteLoadRequestRef.current += 1;
+      setCreatedSuiteTestCases([]);
+      setSelectedTestCases([]);
+      setTestCaseValueSelections(new Map());
+      setTestCaseValueMappings(new Map());
+    }
+  }, [selectedCreatedSuites]);
  
   // Refresh test suites when component becomes visible (e.g., when navigating back)
   useEffect(() => {
@@ -661,18 +720,27 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
        
         // Only keep valid selected suites, don't auto-select any suite
         setSelectedCreatedSuites(validSelectedSuites);
+        pruneSelectionsForSuites(validSelectedSuites);
        
         // Load test cases only if there are valid selected suites
         if (validSelectedSuites.length > 0) {
           await loadTestCasesForSelectedSuites(validSelectedSuites);
         } else {
           // Clear test cases if no suites are selected
+          suiteLoadRequestRef.current += 1;
           setCreatedSuiteTestCases([]);
+          setSelectedTestCases([]);
+          setTestCaseValueSelections(new Map());
+          setTestCaseValueMappings(new Map());
         }
       } else {
         // No suites available, clear selection
+        suiteLoadRequestRef.current += 1;
         setSelectedCreatedSuites([]);
         setCreatedSuiteTestCases([]);
+        setSelectedTestCases([]);
+        setTestCaseValueSelections(new Map());
+        setTestCaseValueMappings(new Map());
       }
     } catch (error) {
       console.error('Error loading created test suites:', error);
@@ -699,15 +767,15 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
   };
  
   const handleSelectAll = () => {
-    const currentCompoundIds = createdSuiteTestCases.map(tc => `${tc.id.toString()}-${tc.sourceSuite}`);
+    const visibleCompoundIds = visibleSuiteTestCases.map(tc => `${tc.id.toString()}-${tc.sourceSuite}`);
+    const allVisibleSelected = visibleCompoundIds.length > 0 && visibleCompoundIds.every(id => selectedTestCases.includes(id));
 
-    if (selectedTestCases.length === currentCompoundIds.length) {
-      // Deselect all
-      setSelectedTestCases([]);
-    } else {
-      // Select all - this allows selecting the same testcase from multiple suites
-      setSelectedTestCases(currentCompoundIds);
+    if (allVisibleSelected) {
+      setSelectedTestCases(prev => prev.filter(id => !visibleCompoundIds.includes(id)));
+      return;
     }
+
+    setSelectedTestCases(prev => Array.from(new Set([...prev, ...visibleCompoundIds])));
   };
  
   const handleCreatedSuiteSelect = (suiteId: string, isSelected: boolean) => {
@@ -732,9 +800,12 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
 
     if (selectedCreatedSuites.length === allSuiteIds.length) {
       // Deselect all suites
+      suiteLoadRequestRef.current += 1;
       setSelectedCreatedSuites([]);
       setCreatedSuiteTestCases([]);
       setSelectedTestCases([]);
+      setTestCaseValueSelections(new Map());
+      setTestCaseValueMappings(new Map());
     } else {
       // Select all suites
       setSelectedCreatedSuites(allSuiteIds);
@@ -802,8 +873,8 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
 
     const testCasesToExecute = selectedTestCases
       .map(compoundKey => {
-        const [testCaseId, sourceSuiteId] = compoundKey.split('-');
-        const testCase = createdSuiteTestCases.find(tc => tc.id.toString() === testCaseId);
+        const sourceSuiteId = getSuiteIdFromCompoundKey(compoundKey);
+        const testCase = createdSuiteTestCases.find(tc => `${tc.id.toString()}-${tc.sourceSuite}` === compoundKey);
         if (testCase && sourceSuiteId) {
           const sourceSuite = selectedSuites.find(suite => suite.id === sourceSuiteId);
           return {
@@ -827,7 +898,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
   };
 
   // Background fetcher for Excel mappings with limited concurrency
-  const fetchMappingsForTestCasesInBackground = async (testCases: any[]) => {
+  const fetchMappingsForTestCasesInBackground = async (testCases: any[], requestId: number) => {
     const concurrency = 5;
     let idx = 0;
 
@@ -843,6 +914,9 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
 
         try {
           const vm = await fetchTestCaseDataSources(tc.id.toString(), tc.name, tc.project_name, tc.module_name);
+          if (requestId !== suiteLoadRequestRef.current) {
+            return;
+          }
           if (vm) {
             const totalSets = vm.totalSets || 0;
             // Update single testcase entry in state
@@ -882,7 +956,9 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
     const workers = [];
     for (let w = 0; w < concurrency; w++) workers.push(worker());
     await Promise.all(workers);
-    console.log('[BackgroundMapping] Completed background mapping fetch');
+    if (requestId === suiteLoadRequestRef.current) {
+      console.log('[BackgroundMapping] Completed background mapping fetch');
+    }
   };
 
   const syncLocalExecutionStatus = (
@@ -1887,8 +1963,8 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
       // Get the test cases to execute - need to extract original testcase IDs from compound keys and add suite_type
       const testCasesToExecute = selectedTestCases
         .map(compoundKey => {
-          const [testCaseId, sourceSuiteId] = compoundKey.split('-');
-          const testCase = createdSuiteTestCases.find(tc => tc.id.toString() === testCaseId);
+          const sourceSuiteId = getSuiteIdFromCompoundKey(compoundKey);
+          const testCase = createdSuiteTestCases.find(tc => `${tc.id.toString()}-${tc.sourceSuite}` === compoundKey);
           if (testCase && sourceSuiteId) {
             const sourceSuite = selectedSuites.find(s => s.id === sourceSuiteId);
             return {
@@ -1953,7 +2029,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
       if (runLegacyExecutionPath) {
         for (let i = 0; i < selectedTestCases.length; i++) {
         const testCaseId = selectedTestCases[i];
-        const testCase = createdSuiteTestCases.find(tc => tc.id.toString() === testCaseId);
+        const testCase = createdSuiteTestCases.find(tc => `${tc.id.toString()}-${tc.sourceSuite}` === testCaseId);
        
         if (!testCase) {
           console.error(`Test case with ID ${testCaseId} not found`);
@@ -2286,7 +2362,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
  
   const calculateTotalTime = () => {
     return selectedTestCases.reduce((total, tcId) => {
-      const testCase = createdSuiteTestCases.find(tc => tc.id.toString() === tcId);
+      const testCase = createdSuiteTestCases.find(tc => `${tc.id.toString()}-${tc.sourceSuite}` === tcId);
      
       if (testCase) {
         // For created suite test cases, use default 5 minutes if no estimated_time
@@ -2297,6 +2373,14 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
       return total;
     }, 0);
   };
+
+  const visibleSuiteTestCases = createdSuiteTestCases.filter(testCase =>
+    selectedCreatedSuites.includes(testCase.sourceSuite)
+  );
+  const visibleCompoundKeys = visibleSuiteTestCases.map(testCase => `${testCase.id.toString()}-${testCase.sourceSuite}`);
+  const visibleSelectedTestCaseCount = selectedTestCases.filter(compoundKey =>
+    visibleCompoundKeys.includes(compoundKey)
+  ).length;
  
   // Show loading while checking authorization
   if (authLoading) {
@@ -2436,7 +2520,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
                           <Checkbox
                             checked={isSelected}
                             onCheckedChange={(checked) =>
-                              handleCreatedSuiteSelect(suite.id, checked as boolean)
+                              handleCreatedSuiteSelect(suite.id, checked === true)
                             }
                             onClick={(e) => e.stopPropagation()} // Prevent double triggering
                           />
@@ -2481,21 +2565,21 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
             </div>
             <div className="flex items-center space-x-4">
               <div className="text-sm text-gray-600">
-                  Selected: {selectedTestCases.length} / {createdSuiteTestCases.length} (independent per suite)
-                </div>
+                Selected: {visibleSelectedTestCaseCount} / {visibleSuiteTestCases.length} (independent per suite)
+              </div>
               <Button
                 variant="outline"
                 onClick={handleSelectAll}
                 className="border-blue-200 text-blue-600"
               >
-                {selectedTestCases.length === createdSuiteTestCases.length ? 'Deselect All' : 'Select All'}
+                {visibleSuiteTestCases.length > 0 && visibleSelectedTestCaseCount === visibleSuiteTestCases.length ? 'Deselect All' : 'Select All'}
               </Button>
             </div>
           </div>
         </CardHeader>
         <CardContent>
           <div className="space-y-3">
-            {createdSuiteTestCases.length === 0 ? (
+            {visibleSuiteTestCases.length === 0 ? (
               <div className="text-center py-8 text-gray-500">
                 <Target className="w-12 h-12 mx-auto mb-4 text-gray-300" />
                 <p>
@@ -2512,7 +2596,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
                 </p>
               </div>
             ) : (
-              createdSuiteTestCases.map((testCase) => {
+              visibleSuiteTestCases.map((testCase) => {
                 const compoundKey = `${testCase.id.toString()}-${testCase.sourceSuite}`;
                 const hasValues = hasTestCaseDataSources(testCase);
                 const valueCounts = getEnhancedTestCaseValueCount(testCase);
@@ -2520,14 +2604,14 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
                 const valueSelection = testCaseValueSelections.get(compoundKey);
 
                 return (
-                  <Card key={testCase.id} className="border border-gray-200 hover:border-gray-300 transition-colors">
+                  <Card key={compoundKey} className="border border-gray-200 hover:border-gray-300 transition-colors">
                     <CardContent className="p-4">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center space-x-4 flex-1">
                           <Checkbox
                             checked={isSelected}
                             onCheckedChange={(checked) =>
-                              handleTestCaseSelect(compoundKey, checked as boolean)
+                              handleTestCaseSelect(compoundKey, checked === true)
                             }
                           />
                           <div className="flex-1">

@@ -81,6 +81,10 @@ def create_catalog_blueprint(**deps):
                 ALTER TABLE pages_master ADD owner_email NVARCHAR(255) NULL
             """,
             """
+            IF OBJECT_ID('pages_master', 'U') IS NOT NULL AND COL_LENGTH('pages_master', 'browser_url') IS NULL
+                ALTER TABLE pages_master ADD browser_url NVARCHAR(1000) NULL
+            """,
+            """
             IF OBJECT_ID('pages', 'U') IS NOT NULL AND COL_LENGTH('pages', 'owner_email') IS NULL
                 ALTER TABLE pages ADD owner_email NVARCHAR(255) NULL
             """,
@@ -309,9 +313,19 @@ def create_catalog_blueprint(**deps):
         except Exception as e:
             print(f"[ERROR] Error creating ExtensionXpaths table: {str(e)}")
     
+    def resolve_extension_user_email(data: dict | None = None) -> str:
+        user_email = (
+            get_current_user_email()
+            or request.headers.get('X-User-Email')
+            or (data or {}).get('user_email')
+            or (data or {}).get('created_by')
+            or 'extension_user'
+        )
+        user_email = str(user_email).strip()
+        return user_email or 'extension_user'
+
     # ExtensionXpaths API endpoints
     @bp.route('/api/extension-xpaths', methods=['POST'])
-    @require_auth
     def store_extension_xpaths():
         """Store xpaths from extension to database - handles both single and batch xpaths"""
         try:
@@ -354,9 +368,7 @@ def create_catalog_blueprint(**deps):
                     print(f"[DEBUG] Created xpaths_data from single xpath: {xpaths_data}")
     
             session_id = data.get('session_id')
-            user_email = (get_current_user_email() or data.get('user_email') or data.get('created_by') or 'extension_user').strip()
-            if not user_email:
-                user_email = 'extension_user'
+            user_email = resolve_extension_user_email(data)
             print(f"[DEBUG] session_id: {session_id}")
             print(f"[DEBUG] user_email: {user_email}")
     
@@ -550,14 +562,11 @@ def create_catalog_blueprint(**deps):
                     return jsonify({'error': str(e), 'found': False}), 500
     
     @bp.route('/api/extension-xpaths', methods=['GET'])
-    @require_auth
     def get_extension_xpaths():
         """Get extension xpaths from database without deleting anything - with session_id filtering"""
         try:
             session_id = request.args.get('session_id')
-            user_email = (get_current_user_email() or 'extension_user').strip()
-            if not user_email:
-                user_email = 'extension_user'
+            user_email = resolve_extension_user_email()
             conn = get_db_connection()
             cursor = conn.cursor()
             ensure_extension_xpaths_table(conn)
@@ -616,15 +625,12 @@ def create_catalog_blueprint(**deps):
             return jsonify({'error': str(e)}), 500
     
     @bp.route('/api/extension-xpaths/reset', methods=['POST', 'DELETE'])
-    @require_auth
     def reset_extension_xpaths():
         """Reset/delete extension xpaths - only when user clicks the reset button"""
         try:
             data = request.get_json() if request.method == 'POST' else {}
             session_id = data.get('session_id') if data else request.args.get('session_id')
-            user_email = (get_current_user_email() or (data.get('user_email') if data else None) or 'extension_user').strip()
-            if not user_email:
-                user_email = 'extension_user'
+            user_email = resolve_extension_user_email(data)
     
             conn = get_db_connection()
             cursor = conn.cursor()
@@ -659,13 +665,10 @@ def create_catalog_blueprint(**deps):
     
     # NEW SESSION-SPECIFIC ENDPOINT - For fetching XPaths from a specific session
     @bp.route('/api/extension-xpaths/session/<session_id>', methods=['GET'])
-    @require_auth
     def get_extension_xpaths_by_session(session_id: str):
         """Get extension xpaths for a specific session from database"""
         try:
-            user_email = (get_current_user_email() or 'extension_user').strip()
-            if not user_email:
-                user_email = 'extension_user'
+            user_email = resolve_extension_user_email()
             print(f"[INFO] Getting XPaths for user: {user_email}, session: {session_id}")
             
             conn = get_db_connection()
@@ -709,14 +712,11 @@ def create_catalog_blueprint(**deps):
     
     
     @bp.route('/api/extension-xpaths/clear', methods=['DELETE'])
-    @require_auth
     def clear_extension_xpaths():
         """Clear extension xpaths from database"""
         try:
             session_id = request.args.get('session_id')
-            user_email = (get_current_user_email() or 'extension_user').strip()
-            if not user_email:
-                user_email = 'extension_user'
+            user_email = resolve_extension_user_email()
     
             conn = get_db_connection()
             cursor = conn.cursor()
@@ -797,7 +797,7 @@ def create_catalog_blueprint(**deps):
             conn = get_db_connection()
             cursor = conn.cursor()
 
-            query = "SELECT id, page_name FROM pages_master"
+            query = "SELECT id, page_name, browser_url FROM pages_master"
             params = []
             if not _is_admin(actor):
                 query += " WHERE owner_email = ?"
@@ -811,7 +811,8 @@ def create_catalog_blueprint(**deps):
             for row in rows:
                 pages.append({
                     'id': row[0],
-                    'page_name': row[1]
+                    'page_name': row[1],
+                    'browser_url': row[2] or '',
                 })
             
             conn.close()
@@ -827,6 +828,7 @@ def create_catalog_blueprint(**deps):
             actor = _current_actor()
             data = request.get_json()
             page_name = data.get('page_name', '').strip()
+            browser_url = data.get('browser_url', '').strip()
             
             if not page_name:
                 return jsonify({'error': 'Page name is required'}), 400
@@ -842,8 +844,8 @@ def create_catalog_blueprint(**deps):
             
             # Insert new page
             cursor.execute(
-                "INSERT INTO pages_master (page_name, owner_email) VALUES (?, ?)",
-                (page_name, actor.email),
+                "INSERT INTO pages_master (page_name, browser_url, owner_email) VALUES (?, ?, ?)",
+                (page_name, browser_url or None, actor.email),
             )
             conn.commit()
             
@@ -852,7 +854,12 @@ def create_catalog_blueprint(**deps):
             page_id = cursor.fetchone()[0]
             
             conn.close()
-            return jsonify({'id': page_id, 'page_name': page_name, 'message': 'Page created successfully'})
+            return jsonify({
+                'id': page_id,
+                'page_name': page_name,
+                'browser_url': browser_url,
+                'message': 'Page created successfully'
+            })
         except Exception as e:
             print(f"[ERROR] Create page name: {str(e)}")
             return jsonify({'error': str(e)}), 500
@@ -864,6 +871,7 @@ def create_catalog_blueprint(**deps):
             actor = _current_actor()
             data = request.get_json()
             page_name = data.get('page_name', '').strip()
+            browser_url = data.get('browser_url', '').strip()
             
             if not page_name:
                 return jsonify({'error': 'Page name is required'}), 400
@@ -886,7 +894,10 @@ def create_catalog_blueprint(**deps):
                 return jsonify({'error': 'Page name already exists'}), 400
             
             # Update page name
-            cursor.execute("UPDATE pages_master SET page_name = ? WHERE id = ?", (page_name, page_id))
+            cursor.execute(
+                "UPDATE pages_master SET page_name = ?, browser_url = ? WHERE id = ?",
+                (page_name, browser_url or None, page_id),
+            )
             
             # Also update all objects in pages table that reference this page
             if _is_admin(actor):
@@ -900,7 +911,12 @@ def create_catalog_blueprint(**deps):
             conn.commit()
             conn.close()
             
-            return jsonify({'id': page_id, 'page_name': page_name, 'message': 'Page updated successfully'})
+            return jsonify({
+                'id': page_id,
+                'page_name': page_name,
+                'browser_url': browser_url,
+                'message': 'Page updated successfully'
+            })
         except Exception as e:
             print(f"[ERROR] Update page name: {str(e)}")
             return jsonify({'error': str(e)}), 500
@@ -985,11 +1001,13 @@ def create_catalog_blueprint(**deps):
             data = request.get_json()
             page_name = data.get('page_name', '').strip()
             objects = data.get('objects', [])
-    
+            has_browser_url_field = 'browser_url' in data
+            browser_url = data.get('browser_url', '').strip()
+
             if not page_name:
                 return jsonify({'error': 'Page name is required'}), 400
-    
-            if not objects:
+
+            if not objects and not has_browser_url_field:
                 return jsonify({'error': 'Objects array is required'}), 400
     
             conn = get_db_connection()
@@ -1005,6 +1023,11 @@ def create_catalog_blueprint(**deps):
             if not cursor.fetchone():
                 conn.close()
                 return jsonify({'error': 'Page not found'}), 404
+
+            cursor.execute(
+                "UPDATE pages_master SET browser_url = ? WHERE page_name = ?" + ("" if _is_admin(actor) else " AND owner_email = ?"),
+                (browser_url or None, page_name) if _is_admin(actor) else (browser_url or None, page_name, actor.email),
+            )
     
             # Validate objects and track changes for auto-update
             valid_objects = []
@@ -1177,6 +1200,7 @@ def create_catalog_blueprint(**deps):
                 'message': f'Successfully processed {len(valid_objects)} insertions and {len(updated_objects)} updates for page "{page_name}"',
                 'inserted_count': len(valid_objects),
                 'updated_count': len(updated_objects),
+                'browser_url': browser_url,
                 'auto_updated_steps': total_updated_steps,
                 'affected_testcases': affected_testcases,
                 'auto_synced_compositions': composed_sync_summary,
@@ -1474,14 +1498,29 @@ def create_catalog_blueprint(**deps):
             conn = get_db_connection()
             cursor = conn.cursor()
     
-            # Get all page objects grouped by page
-            cursor.execute("""
+            actor = _current_actor()
+            cursor.execute(
+                """
                 SELECT page_name, object_name, xpath
                 FROM pages
+                """ + ("" if _is_admin(actor) else " WHERE owner_email = ?") + """
                 ORDER BY page_name, object_name
-            """)
-    
+                """,
+                () if _is_admin(actor) else (actor.email,),
+            )
+
             rows = cursor.fetchall()
+            cursor.execute(
+                """
+                SELECT page_name, browser_url
+                FROM pages_master
+                WHERE COALESCE(LTRIM(RTRIM(browser_url)), '') <> ''
+                """ + ("" if _is_admin(actor) else " AND owner_email = ?") + """
+                ORDER BY page_name
+                """,
+                () if _is_admin(actor) else (actor.email,),
+            )
+            browser_rows = cursor.fetchall()
     
             # Group objects by page
             pages_data = {}
@@ -1497,7 +1536,9 @@ def create_catalog_blueprint(**deps):
                     'page_name': page_name,
                     'object_name': object_name,
                     'xpath': xpath,
-                    'display_name': f"{page_name} - {object_name}"
+                    'display_name': f"{page_name} - {object_name}",
+                    'browser_url': '',
+                    'is_browser': False,
                 })
     
                 # Group by page for hierarchical dropdown
@@ -1506,7 +1547,31 @@ def create_catalog_blueprint(**deps):
     
                 pages_data[page_name].append({
                     'object_name': object_name,
-                    'xpath': xpath
+                    'xpath': xpath,
+                    'browser_url': '',
+                    'is_browser': False,
+                })
+
+            for row in browser_rows:
+                page_name = row[0]
+                browser_url = row[1] or ''
+                browser_item = {
+                    'page_name': page_name,
+                    'object_name': 'BROWSER',
+                    'xpath': '',
+                    'display_name': f"{page_name} - BROWSER",
+                    'browser_url': browser_url,
+                    'is_browser': True,
+                }
+                all_objects.append(browser_item)
+
+                if page_name not in pages_data:
+                    pages_data[page_name] = []
+                pages_data[page_name].append({
+                    'object_name': 'BROWSER',
+                    'xpath': '',
+                    'browser_url': browser_url,
+                    'is_browser': True,
                 })
     
             conn.close()
@@ -3227,8 +3292,8 @@ def create_catalog_blueprint(**deps):
                 module_name = metadata[1]
                 table_name = generate_unique_table_name(project_name, module_name, testcase_name)
     
-            ensure_page_column_exists(cursor, table_name)
-            cursor.execute(f"SELECT id, tc_id, step_no, test_step_description, element_name, action_type, xpath, [values], page FROM [{table_name}] ORDER BY step_no")
+            ensure_test_step_metadata_columns(cursor, table_name)
+            cursor.execute(f"SELECT id, tc_id, step_no, test_step_description, element_name, action_type, xpath, [values], page, assertion_type, secondary_action, secondary_value FROM [{table_name}] ORDER BY step_no")
     
             steps = []
             for row in cursor.fetchall():
@@ -3241,7 +3306,10 @@ def create_catalog_blueprint(**deps):
                     'action_type': row[5],
                     'xpath': row[6],
                     'values': row[7],
-                    'page': row[8]
+                    'page': row[8],
+                    'assertion_type': row[9],
+                    'secondary_action': row[10],
+                    'secondary_value': row[11]
                 })
     
             conn.close()
@@ -3322,13 +3390,14 @@ def create_catalog_blueprint(**deps):
             proper_testcase_id = testcase_result[0] if testcase_result else testcase_name
             print(f"Using testcase_id: {proper_testcase_id} for test case: {testcase_name}")
     
-            ensure_page_column_exists(cursor, table_name)
+            ensure_test_step_metadata_columns(cursor, table_name)
             cursor.execute(f"""
-                INSERT INTO [{table_name}] (tc_id, step_no, test_step_description, element_name, action_type, xpath, [values], page)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO [{table_name}] (tc_id, step_no, test_step_description, element_name, action_type, xpath, [values], page, assertion_type, secondary_action, secondary_value)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 proper_testcase_id, data['step_no'], data['test_step_description'],
-                data['element_name'], data['action_type'], data.get('xpath', ''), data.get('values', ''), data.get('page', None)
+                data['element_name'], data['action_type'], data.get('xpath', ''), data.get('values', ''), data.get('page', None),
+                data.get('assertion_type', None), data.get('secondary_action', None), data.get('secondary_value', None)
             ))
             step_id = cursor.execute("SELECT @@IDENTITY").fetchone()[0]
             conn.commit()
@@ -3417,7 +3486,10 @@ def create_catalog_blueprint(**deps):
                         expected_result NVARCHAR(MAX),
                         actual_result NVARCHAR(MAX),
                         status NVARCHAR(20) DEFAULT 'Not Executed',
-                        page NVARCHAR(MAX) NULL
+                        page NVARCHAR(MAX) NULL,
+                        assertion_type NVARCHAR(MAX) NULL,
+                        secondary_action NVARCHAR(MAX) NULL,
+                        secondary_value NVARCHAR(MAX) NULL
                     )
                 """)
                 print(f"[SUCCESS] Created table {table_name}")
@@ -3442,12 +3514,15 @@ def create_catalog_blueprint(**deps):
                         expected_result NVARCHAR(MAX),
                         actual_result NVARCHAR(MAX),
                         status NVARCHAR(20) DEFAULT 'Not Executed',
-                        page NVARCHAR(MAX) NULL
+                        page NVARCHAR(MAX) NULL,
+                        assertion_type NVARCHAR(MAX) NULL,
+                        secondary_action NVARCHAR(MAX) NULL,
+                        secondary_value NVARCHAR(MAX) NULL
                     )
                 """)
                 print(f"[SUCCESS] Created table {table_name}")
             else:
-                ensure_page_column_exists(cursor, table_name)
+                ensure_test_step_metadata_columns(cursor, table_name)
             ensure_test_steps_columns_unlimited(cursor, table_name)
     
             # Get the proper testcase_id from TestCases table
@@ -3464,8 +3539,8 @@ def create_catalog_blueprint(**deps):
             inserted_count = 0
             for step in steps:
                 cursor.execute(f"""
-                    INSERT INTO [{table_name}] (tc_id, step_no, test_step_description, element_name, action_type, xpath, [values], page)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO [{table_name}] (tc_id, step_no, test_step_description, element_name, action_type, xpath, [values], page, assertion_type, secondary_action, secondary_value)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     proper_testcase_id,
                     step['step_no'],
@@ -3474,7 +3549,10 @@ def create_catalog_blueprint(**deps):
                     step['action_type'],
                     step.get('xpath', ''),
                     step.get('values', ''),
-                    step.get('page', None)
+                    step.get('page', None),
+                    step.get('assertion_type', None),
+                    step.get('secondary_action', None),
+                    step.get('secondary_value', None)
                 ))
                 inserted_count += 1
             conn.commit()
@@ -3491,6 +3569,22 @@ def create_catalog_blueprint(**deps):
             IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = ? AND COLUMN_NAME = 'page')
             ALTER TABLE [{table_name}] ADD page NVARCHAR(MAX) NULL
         """, (table_name,))
+
+    def ensure_test_step_metadata_columns(cursor, table_name):
+        """Ensure optional test-step metadata columns exist for newer UIs."""
+        ensure_page_column_exists(cursor, table_name)
+        cursor.execute(f"""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = ? AND COLUMN_NAME = 'assertion_type')
+            ALTER TABLE [{table_name}] ADD assertion_type NVARCHAR(MAX) NULL
+        """, (table_name,))
+        cursor.execute(f"""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = ? AND COLUMN_NAME = 'secondary_action')
+            ALTER TABLE [{table_name}] ADD secondary_action NVARCHAR(MAX) NULL
+        """, (table_name,))
+        cursor.execute(f"""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = ? AND COLUMN_NAME = 'secondary_value')
+            ALTER TABLE [{table_name}] ADD secondary_value NVARCHAR(MAX) NULL
+        """, (table_name,))
     
     def ensure_test_steps_columns_unlimited(cursor, table_name):
         """Ensure test step text columns are NVARCHAR(MAX) to avoid length caps."""
@@ -3502,7 +3596,10 @@ def create_catalog_blueprint(**deps):
             'values',
             'expected_result',
             'actual_result',
-            'page'
+            'page',
+            'assertion_type',
+            'secondary_action',
+            'secondary_value'
         ]:
             cursor.execute(f"""
                 IF EXISTS (

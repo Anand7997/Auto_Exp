@@ -367,15 +367,15 @@ def dashboard():
             .container { max-width: 1200px; margin: 0 auto; background: white; padding: 30px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
             h1 { color: #333; margin-bottom: 30px; }
             .stats { display: flex; gap: 20px; margin-bottom: 30px; }
-            .stat-card { background: #9f1239; color: white; padding: 20px; border-radius: 6px; text-align: center; }
+            .stat-card { background: #667eea; color: white; padding: 20px; border-radius: 6px; text-align: center; }
             .stat-value { font-size: 2em; font-weight: bold; }
             .stat-label { font-size: 0.9em; opacity: 0.9; }
             .xpath-list { margin-top: 30px; }
-            .xpath-item { background: #fff7f7; padding: 15px; margin-bottom: 10px; border-radius: 6px; border-left: 4px solid #9f1239; }
+            .xpath-item { background: #f8f9fa; padding: 15px; margin-bottom: 10px; border-radius: 6px; border-left: 4px solid #667eea; }
             .xpath-text { font-family: 'Courier New', monospace; background: #333; color: #0f0; padding: 8px; border-radius: 4px; margin: 5px 0; }
             .metadata { font-size: 0.9em; color: #666; margin-top: 5px; }
-            .btn { background: #9f1239; color: white; padding: 8px 16px; border: none; border-radius: 4px; cursor: pointer; text-decoration: none; display: inline-block; margin: 5px; }
-            .btn:hover { background: #881337; }
+            .btn { background: #667eea; color: white; padding: 8px 16px; border: none; border-radius: 4px; cursor: pointer; text-decoration: none; display: inline-block; margin: 5px; }
+            .btn:hover { background: #5a6fd8; }
             .error { color: #dc3545; background: #f8d7da; padding: 10px; border-radius: 4px; margin: 10px 0; }
         </style>
     </head>

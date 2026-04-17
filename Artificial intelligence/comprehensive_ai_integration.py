@@ -1,10 +1,12 @@
 """
 Comprehensive AI Integration for BRD Test Case Generation
 Unified implementation combining EnhancedAIEngine and EnhancedBRDProcessor
-Provides improved test case generation using llama-3.3-70b-versatile with comprehensive details
+Provides improved BRD test case generation using OpenAI models.
+
+This helper is for BRD Test Generation [AI] only.
+It is not used for Direct Test Implementation flows.
 """
 
-from groq import Groq
 import json
 import os
 import traceback
@@ -12,11 +14,16 @@ from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
+from openai import OpenAI
 
 
 ROOT_ENV = Path(__file__).resolve().parents[1] / ".env"
 if ROOT_ENV.exists():
     load_dotenv(ROOT_ENV, override=False)
+
+
+OPENAI_API_KEY = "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"
+OPENAI_DEFAULT_MODEL = "gpt-5.2"
 
 class EnhancedAIEngine:
     """
@@ -25,24 +32,20 @@ class EnhancedAIEngine:
     
     def __init__(self, api_key=None):
         """
-        Initialize the AI engine with Groq client
+        Initialize the AI engine with an OpenAI client
         """
-        resolved_api_key = api_key or os.getenv("AI_GROQ_API_KEY", "")
+        resolved_api_key = api_key or os.getenv("OPENAI_API_KEY", "") or os.getenv("AI_OPENAI_API_KEY", "") or OPENAI_API_KEY
         if not resolved_api_key:
-            raise ValueError("AI_GROQ_API_KEY is not configured")
-        self.client = Groq(api_key=resolved_api_key)
-        self.model = os.getenv("AI_GROQ_MODEL_BRD", "llama-3.3-70b-versatile")
+            raise ValueError("OPENAI_API_KEY is not configured")
+        self.client = OpenAI(api_key=resolved_api_key)
+        self.model = os.getenv("OPENAI_MODEL", "") or os.getenv("AI_OPENAI_MODEL_BRD", "") or OPENAI_DEFAULT_MODEL
         self.enhanced_parameters = {
-            "max_tokens": 8000,      # Increased from 4000
-            "temperature": 0.1,      # More deterministic
-            "top_p": 0.9,           # Better quality
-            "frequency_penalty": 0.2, # Reduces repetition
-            "presence_penalty": 0.2   # Encourages diversity
+            "max_output_tokens": 8000
         }
         print(f"[AI-ENGINE] Initialized with model: {self.model}")
         print(f"[AI-ENGINE] Parameters: {self.enhanced_parameters}")
     
-    def generate_comprehensive_testcases(self, brd_content, project_name="", module_name=""):
+    def generate_comprehensive_testcases(self, brd_content, project_name="", module_name="", selected_model=""):
         """
         Generate comprehensive test cases from BRD content
         
@@ -147,23 +150,35 @@ class EnhancedAIEngine:
             if project_name and module_name:
                 print(f"[AI-ENGINE] Context: {project_name}/{module_name}")
             
-            # Enhanced API call with improved parameters
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=[
+            model_name = (selected_model or "").strip() or self.model
+
+            response = self.client.responses.create(
+                model=model_name,
+                input=[
                     {
-                        "role": "system", 
-                        "content": "You are a senior QA engineer with 15+ years of experience. Create extremely detailed, comprehensive test cases that cover all scenarios including edge cases, error handling, and integration points. Be thorough and detailed in every aspect."
+                        "role": "system",
+                        "content": [
+                            {
+                                "type": "input_text",
+                                "text": "You are a senior QA engineer. Return valid JSON only with comprehensive BRD testcases and steps."
+                            }
+                        ]
                     },
                     {
-                        "role": "user", 
-                        "content": enhanced_prompt
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "input_text",
+                                "text": enhanced_prompt
+                            }
+                        ]
                     }
                 ],
+                text={"format": {"type": "json_object"}},
                 **self.enhanced_parameters
             )
 
-            ai_response = response.choices[0].message.content
+            ai_response = (getattr(response, "output_text", "") or "").strip()
             print(f"[AI-ENGINE] Raw response length: {len(ai_response)} characters")
 
             # Clean up the response to ensure it's valid JSON
@@ -181,7 +196,7 @@ class EnhancedAIEngine:
                 
                 print(f"[AI-ENGINE] SUCCESS: Successfully generated {testcase_count} test cases")
                 print(f"[AI-ENGINE] STATS: Total test steps: {total_steps}")
-                print(f"[AI-ENGINE] MODEL: {self.model}")
+                print(f"[AI-ENGINE] MODEL: {model_name}")
                 
                 # Enhanced response with detailed summary
                 return {
@@ -191,7 +206,7 @@ class EnhancedAIEngine:
                         "total_testcases": testcase_count,
                         "total_test_steps": total_steps,
                         "average_steps_per_testcase": round(total_steps / testcase_count if testcase_count > 0 else 0, 1),
-                        "model_used": self.model,
+                        "model_used": model_name,
                         "parameters_used": self.enhanced_parameters,
                         "processing_time": datetime.now().isoformat(),
                         "complexity_score": "High" if total_steps > 50 else "Medium" if total_steps > 20 else "Low"
@@ -241,15 +256,15 @@ class EnhancedAIEngine:
             }
 
 # Flask Integration Helper Functions
-def enhanced_generate_testcases_from_brd_api(brd_content, project_name="", module_name=""):
+def enhanced_generate_testcases_from_brd_api(brd_content, project_name="", module_name="", selected_model=""):
     """
     API-compatible function for Flask integration
     This can be called directly from your Flask endpoint
     """
     ai_engine = EnhancedAIEngine()
-    return ai_engine.generate_comprehensive_testcases(brd_content, project_name, module_name)
+    return ai_engine.generate_comprehensive_testcases(brd_content, project_name, module_name, selected_model)
 
-def enhanced_generate_testcases_from_brd(user_email, brd_files, project_id, module_id, project_name="", module_name=""):
+def enhanced_generate_testcases_from_brd(user_email, brd_files, project_id, module_id, project_name="", module_name="", selected_model=""):
     """
     Enhanced BRD test case generation function for Flask integration
     Call this from your Flask endpoint instead of the current implementation
@@ -299,7 +314,7 @@ def enhanced_generate_testcases_from_brd(user_email, brd_files, project_id, modu
 
         # Use enhanced AI engine
         ai_engine = EnhancedAIEngine()
-        result = ai_engine.generate_comprehensive_testcases(brd_content, project_name, module_name)
+        result = ai_engine.generate_comprehensive_testcases(brd_content, project_name, module_name, selected_model)
         
         if result["success"]:
             return {
@@ -308,9 +323,9 @@ def enhanced_generate_testcases_from_brd(user_email, brd_files, project_id, modu
                 'generated_testcases': result["testcases"],
                 'enhanced_summary': result["enhanced_summary"],
                 'improvements': [
-                    "Double token limit (8000 vs 4000)",
-                    "Lower temperature (0.1 vs 0.3) for consistency",
-                    "Added top_p, frequency_penalty, presence_penalty",
+                    "OpenAI Responses API for BRD generation",
+                    "JSON output mode for reliable parsing",
+                    "Selected-model support with OpenAI defaults",
                     "Enhanced prompt engineering",
                     "Detailed test step descriptions",
                     "Comprehensive test coverage",
@@ -486,8 +501,8 @@ if __name__ == "__main__":
     print("=" * 80)
     print("[COMPREHENSIVE-AI] Features:")
     print("[COMPREHENSIVE-AI] * 8000 token limit (2x current)")
-    print("[COMPREHENSIVE-AI] * 0.1 temperature (more consistent)")
-    print("[COMPREHENSIVE-AI] * Advanced sampling parameters")
+    print("[COMPREHENSIVE-AI] * OpenAI Responses API")
+    print("[COMPREHENSIVE-AI] * JSON output mode")
     print("[COMPREHENSIVE-AI] * Enhanced prompt engineering")
     print("[COMPREHENSIVE-AI] * Comprehensive test coverage")
     print("[COMPREHENSIVE-AI] * Detailed step descriptions")

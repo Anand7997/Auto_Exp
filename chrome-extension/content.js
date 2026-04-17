@@ -27,6 +27,7 @@
   function initialize() {
     console.log('QA-talyst Extension: Content script initialized on', window.location.href);
     setupMessageListener();
+    setupWindowBridge();
   }
 
   function setupMessageListener() {
@@ -37,6 +38,29 @@
     } catch (error) {
       console.log('QA-talyst Extension: Error setting up message listener:', error);
     }
+  }
+
+  function setupWindowBridge() {
+    window.addEventListener('message', handlePageBridgeMessage);
+  }
+
+  function handlePageBridgeMessage(event) {
+    if (event.source !== window || !event.data || typeof event.data !== 'object') {
+      return;
+    }
+
+    if (event.data.type !== 'QATALYST_SYNC_AUTH_SESSION') {
+      return;
+    }
+
+    chrome.runtime.sendMessage({
+      action: 'SYNC_AUTH_SESSION',
+      access_token: event.data.access_token || null,
+      refresh_token: event.data.refresh_token || null,
+      user_email: event.data.user_email || 'extension_user'
+    }).catch((error) => {
+      console.warn('QA-talyst Extension: Failed to sync auth session to background:', error);
+    });
   }
 
   function handleMessage(request, sender, sendResponse) {
@@ -55,6 +79,19 @@
 
         case 'STOP_CAPTURE':
           disableCaptureMode();
+          sendResponseSafe(sendResponse, { success: true });
+          break;
+
+        case 'XPATH_BATCH_SAVED_TO_DATABASE':
+          window.postMessage({
+            type: 'XPATH_BATCH_SAVED_TO_DATABASE',
+            count: request.count || 0,
+            session_id: request.session_id || null,
+            stored_xpaths: request.stored_xpaths || [],
+            user_email: request.user_email || null,
+            source: 'qa-talyst-extension',
+            timestamp: request.timestamp || new Date().toISOString()
+          }, '*');
           sendResponseSafe(sendResponse, { success: true });
           break;
 

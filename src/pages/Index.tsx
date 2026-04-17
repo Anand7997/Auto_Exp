@@ -18,11 +18,13 @@ import AuthDashboard, { type AuthDashboardPage } from '@/components/AuthDashboar
 import RequirementsAnalysisDashboard, { type RequirementsAnalysisDashboardPage } from '@/components/RequirementsAnalysisDashboard';
 import { UserManagement } from '@/components/UserManagement';
 import QueuedLabDashboard from '@/components/QueuedLabDashboard';
-import { Database } from 'lucide-react';
+import { Database, Sun, Moon } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import { useAuthorization } from '@/hooks/useAuthorization';
+import { useTheme } from 'next-themes';
 import LogoImage from '@/qa-talyst-logo.svg';
+import { motion, AnimatePresence } from '@/components/ui/motion';
  
 const Index = () => {
   const [currentView, setCurrentView] = useState('main');
@@ -46,6 +48,7 @@ const Index = () => {
   const [selectedFunction, setSelectedFunction] = useState(null);
  
   const { toast } = useToast();
+  const { theme, setTheme } = useTheme();
  
   // Authorization checks for different functions
   const adminUsersAuth = useAuthorization('admin_users');
@@ -685,33 +688,64 @@ const Index = () => {
           }}
         />
        
-        <SidebarInset className="flex-1">
-          <div className="sticky top-0 z-50 border-b border-border/50 glass-effect">
-            <div className="container mx-auto px-6 py-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center space-x-4">
-                  <SidebarTrigger className="hover:bg-secondary/50 transition-colors rounded-lg" />
-                  <div className="flex items-center">
+        <SidebarInset className="flex-1 min-w-0">
+          <motion.div
+            className="sticky top-0 z-50 border-b border-border/40 glass-effect"
+            initial={{ opacity: 0, y: -12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: 'spring', stiffness: 120, damping: 14 }}
+          >
+            <div className="px-4 sm:px-6 py-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <SidebarTrigger className="hover:bg-secondary/50 transition-colors rounded-lg flex-shrink-0" />
+                  <div className="flex items-center min-w-0">
                     <img
                       src={LogoImage}
                       alt="QA-talyst Logo"
-                      className="h-14 w-auto max-w-[58vw] object-contain md:h-[4.5rem] md:max-w-[390px] lg:max-w-[440px]"
+                      className="h-10 w-auto max-w-[50vw] object-contain md:h-12 md:max-w-[320px] lg:max-w-[360px]"
                     />
                   </div>
                 </div>
-                <div className="glass-card px-4 py-2 rounded-xl hidden lg:flex items-center space-x-2 text-sm text-muted-foreground">
-                  <Database className="w-4 h-4 text-purple-600" />
-                  <span>QA-talyst Automation DB</span>
-                  <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse shadow-lg shadow-green-500/50" />
+                <div className="flex items-center gap-2.5 flex-shrink-0">
+                  <div className="glass-card px-3 py-1.5 rounded-lg hidden lg:flex items-center gap-2 text-xs text-muted-foreground">
+                    <Database className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+                    <span className="font-medium">Automation DB</span>
+                    <span className="relative flex h-2 w-2">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-50" />
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500" />
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                    className="p-2 rounded-lg hover:bg-secondary/60 transition-colors border border-border/30"
+                    title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                    aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                  >
+                    {theme === 'dark' ? (
+                      <Sun className="w-4 h-4 text-amber-500" />
+                    ) : (
+                      <Moon className="w-4 h-4 text-indigo-500" />
+                    )}
+                  </button>
                 </div>
               </div>
             </div>
-          </div>
+          </motion.div>
  
           {/* Main Content */}
-          <div className="w-full">
-          {renderCurrentContent()}
-          </div>
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={currentView}
+              className="w-full"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            >
+              {renderCurrentContent()}
+            </motion.div>
+          </AnimatePresence>
         </SidebarInset>
       </div>
     </SidebarProvider>

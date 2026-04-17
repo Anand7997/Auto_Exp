@@ -124,6 +124,15 @@
   ::-webkit-scrollbar-thumb:hover {
     background: hsl(262 83% 58% / 0.55);
   }
+  .dark ::-webkit-scrollbar-track {
+    background: hsl(225 20% 10%);
+  }
+  .dark ::-webkit-scrollbar-thumb {
+    background: hsl(262 83% 58% / 0.25);
+  }
+  .dark ::-webkit-scrollbar-thumb:hover {
+    background: hsl(262 83% 58% / 0.45);
+  }
 }
 
 @layer utilities {
@@ -143,6 +152,12 @@
     box-shadow: 0 8px 32px hsl(262 83% 58% / 0.06);
   }
 
+  .dark .glass-effect {
+    background: hsl(225 25% 7% / 0.85);
+    border: 1px solid hsl(262 83% 58% / 0.15);
+    box-shadow: 0 8px 32px hsl(0 0% 0% / 0.3);
+  }
+
   .glass-card {
     backdrop-filter: blur(16px) saturate(160%);
     -webkit-backdrop-filter: blur(16px) saturate(160%);
@@ -152,6 +167,15 @@
       0 0 0 1px hsl(262 83% 58% / 0.04),
       0 8px 40px hsl(262 83% 58% / 0.06),
       inset 0 1px 0 hsl(0 0% 100% / 0.6);
+  }
+
+  .dark .glass-card {
+    background: hsl(225 25% 9% / 0.85);
+    border: 1px solid hsl(262 83% 58% / 0.15);
+    box-shadow:
+      0 0 0 1px hsl(262 83% 58% / 0.06),
+      0 8px 40px hsl(0 0% 0% / 0.25),
+      inset 0 1px 0 hsl(0 0% 100% / 0.04);
   }
 
   .neon-glow-purple {
@@ -198,6 +222,16 @@
       radial-gradient(at 0% 50%, hsl(330 90% 70% / 0.05) 0px, transparent 50%),
       radial-gradient(at 80% 50%, hsl(150 80% 50% / 0.04) 0px, transparent 50%),
       radial-gradient(at 0% 100%, hsl(25 95% 60% / 0.04) 0px, transparent 50%),
+      hsl(var(--background));
+  }
+
+  .dark .mesh-gradient {
+    background:
+      radial-gradient(at 40% 20%, hsl(262 83% 40% / 0.12) 0px, transparent 50%),
+      radial-gradient(at 80% 0%, hsl(185 100% 30% / 0.08) 0px, transparent 50%),
+      radial-gradient(at 0% 50%, hsl(330 90% 40% / 0.06) 0px, transparent 50%),
+      radial-gradient(at 80% 50%, hsl(150 80% 30% / 0.05) 0px, transparent 50%),
+      radial-gradient(at 0% 100%, hsl(25 95% 40% / 0.05) 0px, transparent 50%),
       hsl(var(--background));
   }
 
@@ -325,4 +359,322 @@
   .stagger-5 { animation-delay: 300ms; }
   .stagger-6 { animation-delay: 375ms; }
   .stagger-7 { animation-delay: 450ms; }
+
+  /* Thin scrollbar for sidebar and overflow containers */
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(262 83% 58% / 0.2) transparent;
+  }
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 4px;
+  }
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background: hsl(262 83% 58% / 0.2);
+    border-radius: 2px;
+  }
+  .scrollbar-thin::-webkit-scrollbar-thumb:hover {
+    background: hsl(262 83% 58% / 0.35);
+  }
+
+  /* Tabular numbers for dates/times/counts */
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   DARK MODE OVERRIDES
+   ─────────────────────────────────────────────────────────────────
+   Many components use hardcoded Tailwind gray/white utilities that
+   don't respond to the CSS-variable theme. These overrides remap
+   them when the .dark class is active.
+   Placed OUTSIDE @layer so they beat Tailwind utility specificity.
+   ═══════════════════════════════════════════════════════════════════ */
+
+/* ── Backgrounds ────────────────────────────────────────────────── */
+.dark .bg-white {
+  background-color: hsl(225 25% 7%);
+}
+.dark .bg-gray-50 {
+  background-color: hsl(225 25% 9%);
+}
+.dark .bg-gray-100 {
+  background-color: hsl(225 20% 13%);
+}
+.dark .bg-gray-200 {
+  background-color: hsl(225 18% 16%);
+}
+.dark .bg-gray-300 {
+  background-color: hsl(225 15% 20%);
+}
+
+/* ── Text colors ────────────────────────────────────────────────── */
+.dark .text-gray-900 {
+  color: hsl(210 40% 96%);
+}
+.dark .text-gray-800 {
+  color: hsl(210 35% 90%);
+}
+.dark .text-gray-700 {
+  color: hsl(210 30% 82%);
+}
+.dark .text-gray-600 {
+  color: hsl(215 20% 65%);
+}
+.dark .text-gray-500 {
+  color: hsl(215 16% 58%);
+}
+.dark .text-gray-400 {
+  color: hsl(215 14% 50%);
+}
+.dark .text-gray-300 {
+  color: hsl(215 12% 60%);
+}
+.dark .text-black {
+  color: hsl(210 40% 96%);
+}
+
+/* ── Borders ────────────────────────────────────────────────────── */
+.dark .border-gray-100 {
+  border-color: hsl(225 15% 14%);
+}
+.dark .border-gray-200 {
+  border-color: hsl(225 15% 16%);
+}
+.dark .border-gray-300 {
+  border-color: hsl(225 15% 20%);
+}
+.dark .divide-gray-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: hsl(225 15% 16%);
+}
+
+/* ── Hover states ───────────────────────────────────────────────── */
+.dark .hover\:bg-gray-50:hover {
+  background-color: hsl(225 25% 11%);
+}
+.dark .hover\:bg-gray-100:hover {
+  background-color: hsl(225 20% 15%);
+}
+.dark .hover\:bg-gray-200:hover {
+  background-color: hsl(225 18% 18%);
+}
+.dark .hover\:text-gray-900:hover {
+  color: hsl(210 40% 96%);
+}
+.dark .hover\:border-gray-300:hover {
+  border-color: hsl(225 15% 22%);
+}
+
+/* ── Form elements: inputs, selects, textareas ──────────────────── */
+.dark input,
+.dark textarea,
+.dark select {
+  color-scheme: dark;
+}
+
+.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+.dark textarea,
+.dark select {
+  background-color: hsl(225 25% 9%);
+  color: hsl(210 40% 96%);
+  border-color: hsl(225 15% 20%);
+}
+
+.dark input::placeholder,
+.dark textarea::placeholder {
+  color: hsl(215 16% 50%);
+}
+
+/* ── Table heads that use bg-gray-50 ────────────────────────────── */
+.dark thead.bg-gray-50,
+.dark thead .bg-gray-50 {
+  background-color: hsl(225 25% 9%);
+}
+.dark thead.text-gray-700,
+.dark thead .text-gray-700 {
+  color: hsl(210 30% 82%);
+}
+.dark tbody.bg-white {
+  background-color: hsl(225 25% 7%);
+}
+
+/* ── Focus ring overrides ───────────────────────────────────────── */
+.dark .focus\:ring-gray-500:focus {
+  --tw-ring-color: hsl(225 15% 30%);
+}
+.dark .ring-offset-background {
+  --tw-ring-offset-color: hsl(225 25% 4%);
+}
+
+/* ── Shadows in dark mode (soften to avoid harsh edges) ─────────── */
+.dark .shadow,
+.dark .shadow-sm,
+.dark .shadow-md,
+.dark .shadow-lg,
+.dark .shadow-xl,
+.dark .shadow-2xl {
+  --tw-shadow-color: hsl(0 0% 0% / 0.4);
+}
+
+/* ── Dialog / overlay backgrounds ───────────────────────────────── */
+.dark .bg-gray-600.bg-opacity-50 {
+  background-color: hsl(0 0% 0% / 0.6);
+}
+
+/* ── ExcelUploadSidebar and similar fixed panels ────────────────── */
+.dark [class*="fixed"][class*="bg-white"] {
+  background-color: hsl(225 25% 7%);
+}
+
+/* ── Colored light backgrounds (blue, green, purple, etc.) ──────── */
+.dark .bg-blue-50 {
+  background-color: hsl(217 50% 12%);
+}
+.dark .bg-blue-100 {
+  background-color: hsl(217 45% 16%);
+}
+.dark .bg-indigo-50 {
+  background-color: hsl(230 50% 12%);
+}
+.dark .bg-indigo-100 {
+  background-color: hsl(230 45% 16%);
+}
+.dark .bg-green-50 {
+  background-color: hsl(150 40% 10%);
+}
+.dark .bg-green-100 {
+  background-color: hsl(150 35% 14%);
+}
+.dark .bg-emerald-50 {
+  background-color: hsl(160 40% 10%);
+}
+.dark .bg-emerald-100 {
+  background-color: hsl(160 35% 14%);
+}
+.dark .bg-purple-50 {
+  background-color: hsl(270 40% 12%);
+}
+.dark .bg-purple-100 {
+  background-color: hsl(270 35% 16%);
+}
+.dark .bg-violet-50 {
+  background-color: hsl(260 40% 12%);
+}
+.dark .bg-violet-100 {
+  background-color: hsl(260 35% 16%);
+}
+.dark .bg-cyan-50 {
+  background-color: hsl(185 40% 10%);
+}
+.dark .bg-cyan-100 {
+  background-color: hsl(185 35% 14%);
+}
+.dark .bg-red-50 {
+  background-color: hsl(0 40% 12%);
+}
+.dark .bg-red-100 {
+  background-color: hsl(0 35% 16%);
+}
+.dark .bg-yellow-50 {
+  background-color: hsl(45 40% 12%);
+}
+.dark .bg-yellow-100 {
+  background-color: hsl(45 35% 16%);
+}
+.dark .bg-orange-50 {
+  background-color: hsl(25 40% 12%);
+}
+.dark .bg-orange-100 {
+  background-color: hsl(25 35% 16%);
+}
+
+/* ── Gradient stops (from-*-50, to-*-100) ───────────────────────── */
+.dark .from-blue-50 {
+  --tw-gradient-from: hsl(217 50% 12%) var(--tw-gradient-from-position);
+}
+.dark .to-indigo-100 {
+  --tw-gradient-to: hsl(230 45% 16%) var(--tw-gradient-to-position);
+}
+.dark .from-green-50 {
+  --tw-gradient-from: hsl(150 40% 10%) var(--tw-gradient-from-position);
+}
+.dark .to-emerald-100 {
+  --tw-gradient-to: hsl(160 35% 14%) var(--tw-gradient-to-position);
+}
+.dark .from-purple-50 {
+  --tw-gradient-from: hsl(270 40% 12%) var(--tw-gradient-from-position);
+}
+.dark .to-violet-100 {
+  --tw-gradient-to: hsl(260 35% 16%) var(--tw-gradient-to-position);
+}
+.dark .to-blue-50 {
+  --tw-gradient-to: hsl(217 50% 12%) var(--tw-gradient-to-position);
+}
+.dark .from-green-50.to-blue-50,
+.dark .from-green-50 + .to-blue-50 {
+  --tw-gradient-from: hsl(150 40% 10%) var(--tw-gradient-from-position);
+  --tw-gradient-to: hsl(217 50% 12%) var(--tw-gradient-to-position);
+}
+.dark .to-cyan-100 {
+  --tw-gradient-to: hsl(185 35% 14%) var(--tw-gradient-to-position);
+}
+
+/* ── Colored border overrides ───────────────────────────────────── */
+.dark .border-blue-200 {
+  border-color: hsl(217 40% 25%);
+}
+.dark .border-blue-300 {
+  border-color: hsl(217 35% 30%);
+}
+.dark .border-green-200 {
+  border-color: hsl(150 35% 22%);
+}
+.dark .border-green-300 {
+  border-color: hsl(150 30% 28%);
+}
+.dark .border-purple-200 {
+  border-color: hsl(270 35% 25%);
+}
+.dark .border-indigo-200 {
+  border-color: hsl(230 35% 25%);
+}
+.dark .border-red-200 {
+  border-color: hsl(0 35% 25%);
+}
+
+/* ── Colored hover border overrides ─────────────────────────────── */
+.dark .hover\:border-blue-300:hover {
+  border-color: hsl(217 35% 32%);
+}
+.dark .hover\:border-green-300:hover {
+  border-color: hsl(150 30% 30%);
+}
+
+/* ── Colored text overrides ─────────────────────────────────────── */
+.dark .text-blue-600 {
+  color: hsl(217 80% 65%);
+}
+.dark .text-blue-700 {
+  color: hsl(217 70% 60%);
+}
+.dark .text-green-600 {
+  color: hsl(150 70% 55%);
+}
+.dark .text-green-700 {
+  color: hsl(150 60% 50%);
+}
+.dark .text-purple-600 {
+  color: hsl(270 70% 65%);
+}
+.dark .text-purple-700 {
+  color: hsl(270 60% 60%);
+}
+.dark .text-red-600 {
+  color: hsl(0 70% 60%);
+}
+.dark .text-red-700 {
+  color: hsl(0 60% 55%);
 }

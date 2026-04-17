@@ -25,7 +25,7 @@ from ai.service import AIServiceError, create_chat_completion, get_brd_runtime_c
 from auth import repository as auth_repository
 from auth import service as auth_service
 from common.auth_context import get_current_user, get_current_user_email
-from common.db import get_db_connection as shared_get_db_connection
+from common.db import check_db_connection, get_db_connection as shared_get_db_connection
 from common.types import ExecutionRequest
 from config import get_settings
 from execution.orchestrator import ExecutionOrchestrator
@@ -1169,6 +1169,8 @@ def create_brd_table_if_not_exists():
                 id INT IDENTITY(1,1) PRIMARY KEY,
                 file_name NVARCHAR(255) NOT NULL,
                 file_type NVARCHAR(50) NOT NULL,
+                upload_mode NVARCHAR(100) NOT NULL DEFAULT 'brd-generation',
+                [type] NVARCHAR(100) NOT NULL DEFAULT 'brd-generation',
                 original_name NVARCHAR(255) NOT NULL,
                 file_path NVARCHAR(500) NOT NULL,
                 file_size BIGINT NOT NULL,
@@ -1178,6 +1180,21 @@ def create_brd_table_if_not_exists():
                 status NVARCHAR(50) DEFAULT 'Active',
                 FOREIGN KEY (uploaded_by) REFERENCES Authentication(email) ON DELETE CASCADE
             )
+        """)
+
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'BRD' AND COLUMN_NAME = 'upload_mode')
+            ALTER TABLE BRD ADD upload_mode NVARCHAR(100) NOT NULL DEFAULT 'brd-generation'
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'BRD' AND COLUMN_NAME = 'type')
+            ALTER TABLE BRD ADD [type] NVARCHAR(100) NOT NULL DEFAULT 'brd-generation'
+        """)
+        cursor.execute("""
+            UPDATE BRD
+            SET upload_mode = COALESCE(NULLIF(LTRIM(RTRIM(upload_mode)), ''), NULLIF(LTRIM(RTRIM([type])), ''), 'brd-generation'),
+                [type] = COALESCE(NULLIF(LTRIM(RTRIM([type])), ''), NULLIF(LTRIM(RTRIM(upload_mode)), ''), 'brd-generation')
+            WHERE upload_mode IS NULL OR LTRIM(RTRIM(upload_mode)) = '' OR [type] IS NULL OR LTRIM(RTRIM([type])) = ''
         """)
         
         # Create indexes if they don't exist
@@ -1189,6 +1206,18 @@ def create_brd_table_if_not_exists():
         cursor.execute("""
             IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = 'IX_BRD_UploadedBy')
             CREATE INDEX IX_BRD_UploadedBy ON BRD(uploaded_by)
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = 'IX_BRD_UploadMode')
+            CREATE INDEX IX_BRD_UploadMode ON BRD(upload_mode)
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = 'IX_BRD_Type')
+            CREATE INDEX IX_BRD_Type ON BRD([type])
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = 'IX_BRD_UploadedByModeType')
+            CREATE INDEX IX_BRD_UploadedByModeType ON BRD(uploaded_by, upload_mode, [type], file_type)
         """)
         
         conn.commit()
@@ -1703,6 +1732,7 @@ def create_pages_master_table():
             CREATE TABLE pages_master (
                 id INT IDENTITY(1,1) PRIMARY KEY,
                 page_name NVARCHAR(255) NOT NULL UNIQUE,
+                browser_url NVARCHAR(1000) NULL,
                 owner_email NVARCHAR(255) NULL,
                 created_date DATETIME DEFAULT GETDATE()
             )
@@ -1716,6 +1746,16 @@ def create_pages_master_table():
             )
             BEGIN
                 ALTER TABLE pages_master ADD owner_email NVARCHAR(255) NULL;
+            END
+        """)
+        cursor.execute("""
+            IF OBJECT_ID('pages_master', 'U') IS NOT NULL
+            AND NOT EXISTS (
+                SELECT * FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_NAME = 'pages_master' AND COLUMN_NAME = 'browser_url'
+            )
+            BEGIN
+                ALTER TABLE pages_master ADD browser_url NVARCHAR(1000) NULL;
             END
         """)
         conn.commit()
@@ -1737,6 +1777,8 @@ def create_brd_table():
                 id INT IDENTITY(1,1) PRIMARY KEY,
                 file_name NVARCHAR(255) NOT NULL,
                 file_type NVARCHAR(50) NOT NULL,
+                upload_mode NVARCHAR(100) NOT NULL DEFAULT 'brd-generation',
+                [type] NVARCHAR(100) NOT NULL DEFAULT 'brd-generation',
                 original_name NVARCHAR(255) NOT NULL,
                 file_path NVARCHAR(500) NOT NULL,
                 file_size BIGINT NOT NULL,
@@ -1748,6 +1790,20 @@ def create_brd_table():
             )
             """
         )
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'BRD' AND COLUMN_NAME = 'upload_mode')
+            ALTER TABLE BRD ADD upload_mode NVARCHAR(100) NOT NULL DEFAULT 'brd-generation'
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'BRD' AND COLUMN_NAME = 'type')
+            ALTER TABLE BRD ADD [type] NVARCHAR(100) NOT NULL DEFAULT 'brd-generation'
+        """)
+        cursor.execute("""
+            UPDATE BRD
+            SET upload_mode = COALESCE(NULLIF(LTRIM(RTRIM(upload_mode)), ''), NULLIF(LTRIM(RTRIM([type])), ''), 'brd-generation'),
+                [type] = COALESCE(NULLIF(LTRIM(RTRIM([type])), ''), NULLIF(LTRIM(RTRIM(upload_mode)), ''), 'brd-generation')
+            WHERE upload_mode IS NULL OR LTRIM(RTRIM(upload_mode)) = '' OR [type] IS NULL OR LTRIM(RTRIM([type])) = ''
+        """)
         cursor.execute(
             """
             IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = 'IX_BRD_FileType')
@@ -1760,6 +1816,18 @@ def create_brd_table():
             CREATE INDEX IX_BRD_UploadedBy ON BRD(uploaded_by)
             """
         )
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = 'IX_BRD_UploadMode')
+            CREATE INDEX IX_BRD_UploadMode ON BRD(upload_mode)
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = 'IX_BRD_Type')
+            CREATE INDEX IX_BRD_Type ON BRD([type])
+        """)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = 'IX_BRD_UploadedByModeType')
+            CREATE INDEX IX_BRD_UploadedByModeType ON BRD(uploaded_by, upload_mode, [type], file_type)
+        """)
         conn.commit()
         conn.close()
         print("[SUCCESS] BRD table created/verified")
@@ -1768,9 +1836,23 @@ def create_brd_table():
 
 
 def initialize_startup_resources():
+    db_available, db_error = check_db_connection()
+    if not db_available:
+        print(
+            "[WARNING] Database startup initialization skipped because the configured "
+            f"SQL Server is unreachable at {settings.database.host}:{settings.database.port} "
+            f"for database {settings.database.name}"
+        )
+        print(f"[WARNING] Database connection error: {db_error}")
+        return
+
     create_selenium_results_table()
     create_queued_testcases_table()
-    auth_repository.ensure_auth_schema()
+    try:
+        auth_repository.ensure_auth_schema()
+        print("[SUCCESS] Authentication schema created/verified")
+    except Exception as e:
+        print(f"[ERROR] Error creating Authentication schema: {str(e)}")
     create_pages_master_table()
     create_pages_table()
     create_testcases_table_if_missing()

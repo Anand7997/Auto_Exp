@@ -6,6 +6,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Progress } from '@/components/ui/progress';
 import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
+import { motion, AnimatePresence } from '@/components/ui/motion';
 import {
   ClipboardList,
   Shield,
@@ -215,33 +216,34 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
     ];
 
     return (
-      <div className="space-y-8">
+      <div className="space-y-6">
         {/* Hero Section */}
-        <div className="relative overflow-hidden rounded-2xl glass-card p-8 animate-slide-up">
-          <div className="absolute inset-0 bg-gradient-to-r from-purple-600/10 via-transparent to-cyan-600/10" />
-          <div className="absolute top-0 right-0 w-64 h-64 bg-purple-600/10 rounded-full blur-[80px]" />
-          <div className="absolute bottom-0 left-0 w-48 h-48 bg-cyan-600/10 rounded-full blur-[60px]" />
+        <motion.div
+          className="relative overflow-hidden rounded-2xl glass-card p-6 md:p-8"
+          initial={{ opacity: 0, y: 24 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ type: 'spring', stiffness: 120, damping: 14 }}
+        >
+          <div className="absolute inset-0 bg-gradient-to-br from-purple-600/8 via-transparent to-cyan-600/8" />
+          <div className="absolute -top-20 -right-20 w-64 h-64 bg-purple-600/8 rounded-full blur-[80px]" />
+          <div className="absolute -bottom-20 -left-20 w-48 h-48 bg-cyan-600/8 rounded-full blur-[60px]" />
           
-          <div className="relative z-10 flex items-center justify-between flex-wrap gap-6">
-            <div className="space-y-3">
-              <div className="flex items-center gap-3">
-                <div className="relative">
-                  <div className="absolute inset-0 bg-purple-600/30 rounded-xl blur-md animate-pulse-glow" />
-                  <div className="relative w-12 h-12 bg-gradient-to-br from-purple-600 to-cyan-600 rounded-xl flex items-center justify-center">
-                    <Rocket className="w-6 h-6 text-white" />
-                  </div>
-                </div>
-                <div>
-                  <h1 className="text-3xl md:text-4xl font-black gradient-text tracking-tight">
-                    Automation Pro Suite
-                  </h1>
-                  <p className="text-muted-foreground text-sm mt-1">
-                    Comprehensive Test Automation Lifecycle Management
-                  </p>
+          <div className="relative z-10 flex items-center justify-between flex-wrap gap-4">
+            <div className="flex items-center gap-4">
+              <div className="relative flex-shrink-0">
+                <div className="absolute -inset-1 bg-purple-600/20 rounded-xl blur-lg" />
+                <div className="relative w-12 h-12 bg-gradient-to-br from-purple-600 to-cyan-600 rounded-xl flex items-center justify-center shadow-lg shadow-purple-500/20">
+                  <Rocket className="w-6 h-6 text-white" />
                 </div>
               </div>
-
-
+              <div>
+                <h1 className="text-2xl md:text-3xl font-extrabold gradient-text tracking-tight leading-tight">
+                  Automation Pro Suite
+                </h1>
+                <p className="text-muted-foreground text-sm mt-0.5">
+                  Comprehensive Test Automation Lifecycle Management
+                </p>
+              </div>
             </div>
 
             {/* User dashboard link */}
@@ -255,23 +257,31 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
               </Button>
             )}
           </div>
-        </div>
+        </motion.div>
 
         {/* Phase Navigation Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <motion.div
+          className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
+          initial="hidden"
+          animate="visible"
+          variants={{ hidden: {}, visible: { transition: { staggerChildren: 0.06, delayChildren: 0.15 } } }}
+        >
           {phases.map((phase, index) => {
             const Icon = phase.icon;
             const isDisabled = phase.loading || !phase.authorized;
             
             return (
-              <div 
+              <motion.div
                 key={phase.key}
-                className={`animate-slide-up stagger-${index + 1}`}
+                variants={{ hidden: { opacity: 0, y: 20 }, visible: { opacity: 1, y: 0 } }}
+                transition={{ type: 'spring', stiffness: 180, damping: 18 }}
+                whileHover={!isDisabled ? { y: -4, scale: 1.015 } : undefined}
+                whileTap={!isDisabled ? { scale: 0.98 } : undefined}
               >
                 <Card
-                  className={`group relative overflow-hidden transition-all duration-500 border ${phase.borderColor} bg-card/50 backdrop-blur-sm hover-lift card-shine cursor-pointer ${
-                    isDisabled ? 'opacity-40 cursor-not-allowed' : ''
-                  } ${phase.glow} shadow-lg hover:shadow-xl`}
+                  className={`group relative overflow-hidden transition-all duration-300 border ${phase.borderColor} bg-card/80 backdrop-blur-sm cursor-pointer ${
+                    isDisabled ? 'opacity-40 cursor-not-allowed' : 'hover:shadow-lg hover:-translate-y-0.5'
+                  } shadow-sm`}
                   onClick={() => {
                     if (!isDisabled) {
                       setActiveTab(phase.key as TabType);
@@ -281,40 +291,38 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
                   {/* Gradient top line */}
                   <div className={`h-[2px] bg-gradient-to-r ${phase.gradient}`} />
                   
-                  {/* Hover glow effect */}
-                  <div className={`absolute inset-0 bg-gradient-to-br ${phase.gradient} opacity-0 group-hover:opacity-[0.04] transition-opacity duration-500`} />
+                  {/* Subtle hover background */}
+                  <div className={`absolute inset-0 bg-gradient-to-br ${phase.gradient} opacity-0 group-hover:opacity-[0.03] transition-opacity duration-300`} />
                   
-                  <CardHeader className="pb-3 relative z-10">
+                  <CardHeader className="pb-2 relative z-10">
                     <div className="flex items-center justify-between">
-                      <div className="flex items-center space-x-3">
-                        <div className={`relative w-11 h-11 ${phase.iconBg} rounded-xl flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform duration-300`}>
-                          <Icon className="w-5 h-5 text-white" />
+                      <div className="flex items-center gap-3">
+                        <div className={`relative w-10 h-10 ${phase.iconBg} rounded-xl flex items-center justify-center shadow-md group-hover:scale-105 transition-transform duration-200`}>
+                          <Icon className="w-[18px] h-[18px] text-white" />
                         </div>
-                        <div>
-                          <CardTitle className="text-base font-bold text-foreground group-hover:text-foreground transition-colors">{phase.label}</CardTitle>
-                        </div>
+                        <CardTitle className="text-sm font-bold text-foreground">{phase.label}</CardTitle>
                       </div>
                       {!phase.authorized && !phase.loading && (
-                        <Lock className="w-4 h-4 text-muted-foreground/50" />
+                        <Lock className="w-3.5 h-3.5 text-muted-foreground/40" />
                       )}
                     </div>
                   </CardHeader>
-                  <CardContent className="relative z-10">
-                    <p className="text-muted-foreground text-sm mb-4 leading-relaxed">
+                  <CardContent className="relative z-10 pt-0">
+                    <p className="text-muted-foreground text-xs mb-3 leading-relaxed line-clamp-2">
                       {phase.desc}
                     </p>
                     <div className="flex items-center justify-between">
-                      <Badge variant="outline" className={`text-xs font-medium ${phase.badgeColor} border`}>
+                      <Badge variant="outline" className={`text-[10px] font-medium ${phase.badgeColor} border px-2 py-0`}>
                         {phase.badge}
                       </Badge>
-                      <ChevronRight className={`w-4 h-4 text-muted-foreground group-hover:translate-x-1 group-hover:text-foreground transition-all duration-300`} />
+                      <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/40 group-hover:translate-x-0.5 group-hover:text-muted-foreground transition-all duration-200" />
                     </div>
                   </CardContent>
                 </Card>
-              </div>
+              </motion.div>
             );
           })}
-        </div>
+        </motion.div>
 
 
       </div>
@@ -340,7 +348,12 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
   );
 
   const renderUnauthorizedContent = (functionName: string) => (
-    <div className="space-y-6 animate-scale-in">
+    <motion.div
+      className="space-y-6"
+      initial={{ opacity: 0, scale: 0.96 }}
+      animate={{ opacity: 1, scale: 1 }}
+      transition={{ type: 'spring', stiffness: 200, damping: 20 }}
+    >
       <Card className="glass-card border-red-500/20 overflow-hidden">
         <div className="h-[2px] bg-gradient-to-r from-red-600 to-orange-600" />
         <CardHeader>
@@ -372,23 +385,28 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
           </div>
         </CardContent>
       </Card>
-    </div>
+    </motion.div>
   );
 
   return (
-    <div className="min-h-screen mesh-gradient">
-      <div className="container mx-auto px-6 py-8">
+    <div className="min-h-screen">
+      <div className="container mx-auto px-4 sm:px-6 py-6">
         {/* Top Navigation Tabs */}
-        <div className="mb-8 animate-slide-down">
-          <div className="flex flex-wrap gap-2 glass-card p-2 rounded-xl">
+        <motion.div
+          className="mb-6"
+          initial={{ opacity: 0, y: -16 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ type: 'spring', stiffness: 120, damping: 14 }}
+        >
+          <div className="flex flex-wrap gap-1.5 glass-card p-1.5 rounded-xl overflow-x-auto scrollbar-hide">
             {[
               { key: 'Home', label: 'Home', icon: Target },
               { key: 'auth', label: 'AUTH', icon: Shield },
-              { key: 'requirements', label: 'Requirements & Feasibility', icon: ClipboardList },
-              { key: 'planning', label: 'Automation Planning', icon: Lightbulb },
-              { key: 'development', label: 'Automation Development', icon: Code2 },
-              { key: 'execution', label: 'Test Execution', icon: Play },
-              { key: 'reporting', label: 'Reporting', icon: BarChart3 },
+              { key: 'requirements', label: 'Requirements', icon: ClipboardList },
+              { key: 'planning', label: 'Planning', icon: Lightbulb },
+              { key: 'development', label: 'Development', icon: Code2 },
+              { key: 'execution', label: 'Test Lab', icon: Play },
+              { key: 'reporting', label: 'Reports', icon: BarChart3 },
               { key: 'maintenance', label: 'Maintenance', icon: Settings }
             ].map(({ key, label, icon: Icon }) => {
               // Check authorization for each tab
@@ -428,29 +446,38 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
                     }
                   }}
                   disabled={isLoading || !isAuthorized}
-                  className={`flex items-center space-x-2 text-sm rounded-lg transition-all duration-300 ${
+                  className={`flex items-center gap-1.5 text-xs sm:text-sm rounded-lg transition-all duration-200 h-8 px-3 ${
                     activeTab === key
-                      ? 'bg-gradient-to-r from-purple-600 to-violet-600 text-white shadow-lg shadow-purple-500/25 hover:shadow-purple-500/40'
+                      ? 'bg-gradient-to-r from-purple-600 to-violet-600 text-white shadow-md shadow-purple-500/20'
                       : isLoading
                         ? 'text-muted-foreground cursor-wait'
                         : !isAuthorized
-                          ? 'text-red-500/60 cursor-not-allowed'
+                          ? 'text-muted-foreground/40 cursor-not-allowed'
                           : 'text-muted-foreground hover:text-foreground hover:bg-secondary/50'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
-                  <span className="hidden sm:inline">{label}</span>
-                  {!isAuthorized && !isLoading && <Lock className="w-3.5 h-3.5" />}
+                  <Icon className="w-3.5 h-3.5 flex-shrink-0" />
+                  <span className="hidden sm:inline whitespace-nowrap">{label}</span>
+                  {!isAuthorized && !isLoading && <Lock className="w-3 h-3 opacity-50" />}
                 </Button>
               );
             })}
           </div>
-        </div>
+        </motion.div>
 
         {/* Tab Content */}
-        <div className="w-full">
-          {renderTabContent()}
-        </div>
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={activeTab}
+            className="w-full"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ type: 'spring', stiffness: 200, damping: 22 }}
+          >
+            {renderTabContent()}
+          </motion.div>
+        </AnimatePresence>
       </div>
     </div>
   );

@@ -6,7 +6,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
-import { Plus, Edit, Trash2, TestTube, ArrowRight, ArrowLeft, Database, Eye, List, Save, FileText, Download, Search, Filter, X, Layers3 } from 'lucide-react';
+import { Progress } from '@/components/ui/progress';
+import { Plus, Edit, Trash2, TestTube, ArrowRight, ArrowLeft, Database, Eye, List, Save, FileText, Download, Search, Filter, X, Layers3, Loader2 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import { formatExecutionDate } from '@/lib/utils';
@@ -43,6 +44,17 @@ interface TestStep {
     xpath: string;
     values: string;
 }
+
+const OPENAI_MODEL_OPTIONS = [
+    { value: 'gpt-5.4', label: 'GPT-5.4' },
+    { value: 'gpt-5.4-mini', label: 'GPT-5.4 Mini' },
+    { value: 'gpt-5.2', label: 'GPT-5.2' },
+    { value: 'gpt-5.2-codex', label: 'GPT-5.2 Codex' },
+    { value: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' },
+    { value: 'gpt-5.1-codex-max', label: 'GPT-5.1 Codex Max' },
+    { value: 'gpt-4.1', label: 'GPT-4.1' },
+    { value: 'gpt-4.1-mini', label: 'GPT-4.1 Mini' },
+];
 
 interface TestCaseDashboardProps {
     selectedProject: any;
@@ -91,8 +103,18 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
     const [brdFiles, setBrdFiles] = useState<any[]>([]);
     const [brdPanelOpen, setBrdPanelOpen] = useState(false);
     const [brdSearchTerm, setBrdSearchTerm] = useState('');
+    const [brdFilterUploadMode, setBrdFilterUploadMode] = useState<string>('all');
     const [brdFilterType, setBrdFilterType] = useState<string>('all');
     const [selectedBrdFiles, setSelectedBrdFiles] = useState<any[]>([]);
+    const [selectedAiModel, setSelectedAiModel] = useState<string>('gpt-5.2');
+    const [isModelSelectionOpen, setIsModelSelectionOpen] = useState(false);
+    const [isGeneratingBrd, setIsGeneratingBrd] = useState(false);
+    const [generationProgress, setGenerationProgress] = useState(0);
+    const [generationStageMessage, setGenerationStageMessage] = useState('');
+    const [generationContextText, setGenerationContextText] = useState('');
+    const [isGenerationProgressOpen, setIsGenerationProgressOpen] = useState(false);
+    const [isGenerationSummaryOpen, setIsGenerationSummaryOpen] = useState(false);
+    const [generationSummary, setGenerationSummary] = useState<any | null>(null);
 
     useEffect(() => {
         if (selectedModule) {
@@ -108,6 +130,37 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
             }
         };
     }, []);
+
+    useEffect(() => {
+        if (!isGeneratingBrd) {
+            return;
+        }
+
+        const stages = [
+            { progress: 12, message: 'Preparing BRD test generation', context: 'Validating selected files and generation settings.' },
+            { progress: 28, message: 'Reading requirement documents', context: 'Collecting readable content from the selected BRD files.' },
+            { progress: 52, message: 'Generating testcases with OpenAI', context: 'Building testcase and test step coverage from the BRD.' },
+            { progress: 74, message: 'Reviewing generated structure', context: 'Checking JSON structure and testcase completeness.' },
+            { progress: 90, message: 'Saving generated testcases', context: 'Persisting generated testcases and steps to the database.' },
+        ];
+
+        let index = 0;
+        setGenerationProgress(stages[0].progress);
+        setGenerationStageMessage(stages[0].message);
+        setGenerationContextText(stages[0].context);
+
+        const intervalId = window.setInterval(() => {
+            index = Math.min(index + 1, stages.length - 1);
+            setGenerationProgress(current => Math.max(current, stages[index].progress));
+            setGenerationStageMessage(stages[index].message);
+            setGenerationContextText(stages[index].context);
+            if (index === stages.length - 1) {
+                window.clearInterval(intervalId);
+            }
+        }, 1400);
+
+        return () => window.clearInterval(intervalId);
+    }, [isGeneratingBrd]);
 
     const fetchTestCases = async () => {
         try {
@@ -478,10 +531,63 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
             return;
         }
 
+        const selectedModes = Array.from(new Set(
+            selectedBrdFiles
+                .map(file => file.upload_mode || file.type || 'brd-generation')
+                .filter(Boolean)
+        ));
+
+        if (selectedModes.length > 1) {
+            toast({
+                title: "Error",
+                description: "Please select files from only one flow at a time",
+                variant: "destructive"
+            });
+            return;
+        }
+
+        const selectedUploadMode = selectedModes[0] || 'brd-generation';
+        const generationMode = selectedUploadMode === 'direct-implementation' ? 'direct' : 'ai';
+        const isAiGeneration = generationMode === 'ai';
+
+        if (isAiGeneration) {
+            setIsModelSelectionOpen(true);
+            return;
+        }
+
+        await executeGenerateTestcase({
+            selectedUploadMode,
+            generationMode,
+            isAiGeneration,
+        });
+    };
+
+    const executeGenerateTestcase = async ({
+        selectedUploadMode,
+        generationMode,
+        isAiGeneration,
+    }: {
+        selectedUploadMode: string;
+        generationMode: 'ai' | 'direct';
+        isAiGeneration: boolean;
+    }) => {
+        setIsModelSelectionOpen(false);
+
         try {
+            if (isAiGeneration) {
+                setGenerationSummary(null);
+                setIsGeneratingBrd(true);
+                setIsGenerationProgressOpen(true);
+                setGenerationProgress(8);
+                setGenerationStageMessage('Preparing BRD test generation');
+                setGenerationContextText(`Using ${selectedAiModel} for BRD Test Generation [AI].`);
+            }
+
             toast({
                 title: "Generating Test Cases",
-                description: "Processing BRD documents with AI...",
+                description: generationMode === 'direct'
+                    ? "Importing structured test cases from the selected files..."
+                    : `Processing BRD documents with ${selectedAiModel}...`,
             });
 
             const response = await fetch(buildApiUrl('/api/generate-testcases-from-brd'), {
@@ -490,21 +596,43 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                     'Content-Type': 'application/json',
                 },
                 body: JSON.stringify({
-                    brd_files: selectedBrdFiles.map(file => ({ id: file.id, name: file.file_name })),
+                    brd_files: selectedBrdFiles.map(file => ({
+                        id: file.id,
+                        name: file.file_name,
+                        upload_mode: file.upload_mode || file.type || 'brd-generation',
+                        type: file.type || file.upload_mode || 'brd-generation'
+                    })),
                     project_id: selectedProject?.id,
-                    module_id: selectedModule?.id
+                    module_id: selectedModule?.id,
+                    upload_mode: selectedUploadMode,
+                    generation_mode: generationMode,
+                    selected_model: isAiGeneration ? selectedAiModel : undefined
                 })
             });
 
             if (response.ok) {
                 const result = await response.json();
+                if (isAiGeneration) {
+                    setGenerationProgress(100);
+                    setGenerationStageMessage('Generation complete');
+                    setGenerationContextText(`Completed with ${result.model_used || selectedAiModel}.`);
+                }
                 toast({
                     title: "Success",
-                    description: `Generated ${result.generated_testcases.length} test cases from BRD documents!`,
+                    description: isAiGeneration
+                        ? `Generated ${result.generated_testcases.length} test cases using ${result.model_used || selectedAiModel}.`
+                        : `Imported ${result.generated_testcases.length} test cases successfully.`,
                 });
 
                 // Refresh test cases list to show the new ones
                 await fetchTestCases();
+
+                if (isAiGeneration) {
+                    setGenerationSummary(result.generation_summary || null);
+                    setIsGenerationSummaryOpen(true);
+                }
+
+                await loadBrdFiles();
 
                 // Clear BRD selection
                 setSelectedBrdFiles([]);
@@ -521,7 +649,7 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
 
             if (error instanceof Error) {
                 // Handle specific error types
-                if (error.message.includes('Groq API error')) {
+                if (error.message.includes('OpenAI provider error')) {
                     errorMessage = "AI service temporarily unavailable. Please try again later.";
                 } else if (error.message.includes('JSON')) {
                     errorMessage = "AI response format error. Please try again.";
@@ -541,6 +669,9 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                 description: errorMessage,
                 variant: "destructive"
             });
+        } finally {
+            setIsGeneratingBrd(false);
+            setIsGenerationProgressOpen(false);
         }
     };
 
@@ -559,14 +690,49 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
     // BRD Functions
     const loadBrdFiles = async () => {
         try {
-            const response = await fetch(buildApiUrl('/api/brd/files'), {
+            const [brdGenerationResult, directImplementationResult] = await Promise.allSettled([
+                fetch(buildApiUrl('/api/brd/files?upload_mode=brd-generation'), {
+                    method: 'GET',
+                }),
+                fetch(buildApiUrl('/api/brd/files?upload_mode=direct-implementation'), {
+                    method: 'GET',
+                }),
+            ]);
+
+            const mergedFiles = new Map<number, any>();
+
+            if (brdGenerationResult.status === 'fulfilled' && brdGenerationResult.value.ok) {
+                const result = await brdGenerationResult.value.json();
+                (result.files || []).forEach((file: any) => {
+                    mergedFiles.set(file.id, file);
+                });
+            }
+
+            if (directImplementationResult.status === 'fulfilled' && directImplementationResult.value.ok) {
+                const result = await directImplementationResult.value.json();
+                (result.files || []).forEach((file: any) => {
+                    mergedFiles.set(file.id, file);
+                });
+            }
+
+            const fallbackResponse = await fetch(buildApiUrl('/api/brd/files'), {
                 method: 'GET',
             });
 
-            if (response.ok) {
-                const result = await response.json();
-                setBrdFiles(result.files || []);
+            if (fallbackResponse.ok) {
+                const result = await fallbackResponse.json();
+                (result.files || []).forEach((file: any) => {
+                    mergedFiles.set(file.id, file);
+                });
             }
+
+            setBrdFiles(
+                Array.from(mergedFiles.values()).sort((left, right) => {
+                    const leftDate = new Date(left.uploaded_at || 0).getTime();
+                    const rightDate = new Date(right.uploaded_at || 0).getTime();
+                    return rightDate - leftDate;
+                })
+            );
         } catch (error) {
             console.error('Error loading BRD files:', error);
         }
@@ -574,7 +740,10 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
 
     const handleBrdDownload = async (fileId: number, fileName: string) => {
         try {
-            const response = await fetch(buildApiUrl(`/api/brd/download/${fileId}`), {
+            const file = brdFiles.find(item => item.id === fileId) || selectedBrdFiles.find(item => item.id === fileId);
+            const uploadMode = file?.upload_mode || file?.type;
+            const query = uploadMode ? `?upload_mode=${encodeURIComponent(uploadMode)}` : '';
+            const response = await fetch(buildApiUrl(`/api/brd/download/${fileId}${query}`), {
                 method: 'GET',
             });
 
@@ -600,6 +769,16 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
             if (isSelected) {
                 return prev.filter(f => f.id !== file.id);
             } else {
+                const existingModes = Array.from(new Set(prev.map(item => item.upload_mode || item.type || 'brd-generation')));
+                const nextMode = file.upload_mode || file.type || 'brd-generation';
+                if (existingModes.length > 0 && !existingModes.includes(nextMode)) {
+                    toast({
+                        title: "Error",
+                        description: "BRD Test Generation [AI] and Direct Test Implementation files cannot be mixed in one request",
+                        variant: "destructive"
+                    });
+                    return prev;
+                }
                 return [...prev, file];
             }
         });
@@ -613,11 +792,19 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
         return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
     };
 
+    const selectedBrdUploadMode = Array.from(new Set(
+        selectedBrdFiles.map(file => file.upload_mode || file.type || 'brd-generation')
+    ))[0] || null;
+    const getUploadModeLabel = (mode: string) =>
+        mode === 'direct-implementation' ? 'Direct Test Implementation' : 'BRD Test Generation [AI]';
+
     const filteredBrdFiles = brdFiles.filter(file => {
         const matchesSearch = file.file_name.toLowerCase().includes(brdSearchTerm.toLowerCase()) ||
                              file.original_name.toLowerCase().includes(brdSearchTerm.toLowerCase());
+        const matchesUploadMode = brdFilterUploadMode === 'all' ||
+            (file.upload_mode || file.type || 'brd-generation') === brdFilterUploadMode;
         const matchesType = brdFilterType === 'all' || file.file_type === brdFilterType;
-        return matchesSearch && matchesType;
+        return matchesSearch && matchesUploadMode && matchesType;
     });
 
     const getPriorityColor = (priority: string) => {
@@ -932,6 +1119,122 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
 
     return (
         <div className="space-y-6">
+            <Dialog open={isGenerationProgressOpen} onOpenChange={() => undefined}>
+                <DialogContent className="sm:max-w-lg bg-white">
+                    <DialogHeader>
+                        <DialogTitle className="text-gray-900">BRD Test Generation [AI]</DialogTitle>
+                    </DialogHeader>
+                    <div className="space-y-4">
+                        <div className="flex items-center space-x-3 rounded-lg border border-blue-200 bg-blue-50 p-4">
+                            <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
+                            <div>
+                                <p className="font-medium text-blue-900">{generationStageMessage || 'Generating testcases'}</p>
+                                <p className="text-sm text-blue-700">{generationContextText || 'Preparing generation request.'}</p>
+                            </div>
+                        </div>
+                        <div className="space-y-2">
+                            <div className="flex items-center justify-between text-sm text-gray-600">
+                                <span>Progress</span>
+                                <span>{generationProgress}%</span>
+                            </div>
+                            <Progress value={generationProgress} className="h-2" />
+                        </div>
+                    </div>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog open={isModelSelectionOpen} onOpenChange={setIsModelSelectionOpen}>
+                <DialogContent className="sm:max-w-md bg-white">
+                    <DialogHeader>
+                        <DialogTitle className="text-gray-900">Choose OpenAI Model</DialogTitle>
+                    </DialogHeader>
+                    <div className="space-y-4">
+                        <p className="text-sm text-gray-600">
+                            BRD Test Generation [AI] uses the selected model only for this generation run.
+                        </p>
+                        <div className="space-y-2">
+                            <label className="text-sm font-medium text-gray-900">Model</label>
+                            <select
+                                value={selectedAiModel}
+                                onChange={(e) => setSelectedAiModel(e.target.value)}
+                                className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
+                            >
+                                {OPENAI_MODEL_OPTIONS.map((model) => (
+                                    <option key={model.value} value={model.value}>{model.label}</option>
+                                ))}
+                            </select>
+                        </div>
+                        <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
+                            Selected files: {selectedBrdFiles.length}
+                        </div>
+                        <div className="flex justify-end space-x-2">
+                            <Button variant="outline" onClick={() => setIsModelSelectionOpen(false)}>
+                                Cancel
+                            </Button>
+                            <Button
+                                onClick={() => executeGenerateTestcase({
+                                    selectedUploadMode: selectedBrdUploadMode || 'brd-generation',
+                                    generationMode: 'ai',
+                                    isAiGeneration: true,
+                                })}
+                                className="bg-blue-600 hover:bg-blue-700"
+                            >
+                                Start Generation
+                            </Button>
+                        </div>
+                    </div>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog open={isGenerationSummaryOpen} onOpenChange={setIsGenerationSummaryOpen}>
+                <DialogContent className="sm:max-w-2xl bg-white">
+                    <DialogHeader>
+                        <DialogTitle className="text-gray-900">Generation Summary</DialogTitle>
+                    </DialogHeader>
+                    {generationSummary && (
+                        <div className="space-y-4 text-sm text-gray-700">
+                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                <div className="rounded-lg border border-gray-200 p-4">
+                                    <p className="text-gray-500">Coverage Rating</p>
+                                    <p className="mt-1 text-lg font-semibold text-gray-900">{generationSummary.coverage_rating}</p>
+                                    <p className="text-xs text-gray-500">Score: {generationSummary.coverage_score}/100</p>
+                                </div>
+                                <div className="rounded-lg border border-gray-200 p-4">
+                                    <p className="text-gray-500">Model Used</p>
+                                    <p className="mt-1 text-lg font-semibold text-gray-900">{generationSummary.model_used || selectedAiModel}</p>
+                                </div>
+                                <div className="rounded-lg border border-gray-200 p-4">
+                                    <p className="text-gray-500">Testcases</p>
+                                    <p className="mt-1 text-lg font-semibold text-gray-900">{generationSummary.testcase_count}</p>
+                                </div>
+                                <div className="rounded-lg border border-gray-200 p-4">
+                                    <p className="text-gray-500">Test Steps</p>
+                                    <p className="mt-1 text-lg font-semibold text-gray-900">{generationSummary.teststep_count}</p>
+                                </div>
+                            </div>
+                            <div className="rounded-lg border border-gray-200 p-4">
+                                <p className="text-gray-500">Average Steps per Testcase</p>
+                                <p className="mt-1 text-lg font-semibold text-gray-900">{generationSummary.average_steps_per_testcase}</p>
+                            </div>
+                            <div className="rounded-lg border border-gray-200 p-4">
+                                <p className="text-gray-500">Suite Types</p>
+                                <p className="mt-2">{(generationSummary.suite_types_used || []).join(', ') || 'None'}</p>
+                            </div>
+                            <div className="rounded-lg border border-gray-200 p-4">
+                                <p className="text-gray-500">Coverage Signals</p>
+                                <div className="mt-2 flex flex-wrap gap-2">
+                                    {Object.entries(generationSummary.coverage_signals || {}).map(([signal, present]) => (
+                                        <Badge key={signal} variant={present ? 'default' : 'outline'}>
+                                            {signal}
+                                        </Badge>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </DialogContent>
+            </Dialog>
+
             {/* Header Section */}
             <Card className="bg-white backdrop-blur-sm border-gray-200">
                 <CardHeader>
@@ -955,6 +1258,10 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                                             variant="outline"
                                             className="border-blue-200 text-blue-600 hover:bg-blue-50"
                                             onClick={() => {
+                                                setSelectedBrdFiles([]);
+                                                setBrdSearchTerm('');
+                                                setBrdFilterUploadMode('all');
+                                                setBrdFilterType('all');
                                                 loadBrdFiles();
                                                 setBrdPanelOpen(true);
                                             }}
@@ -965,8 +1272,8 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                                     </SheetTrigger>
                                     <SheetContent className="w-[400px] sm:w-[540px] bg-white">
                                         <SheetHeader>
-                                            <SheetTitle className="text-gray-900">Select BRD Documents</SheetTitle>
-                                            <p className="text-sm text-gray-600">Choose BRD documents to associate with your test cases</p>
+                                            <SheetTitle className="text-gray-900">Select Documents</SheetTitle>
+                                            <p className="text-sm text-gray-600">Choose uploaded documents to generate or import test cases</p>
                                         </SheetHeader>
 
                                         {/* Search and Filter */}
@@ -979,6 +1286,19 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                                                     onChange={(e) => setBrdSearchTerm(e.target.value)}
                                                     className="pl-10 bg-gray-50 border-gray-200"
                                                 />
+                                            </div>
+
+                                            <div className="flex items-center space-x-2">
+                                                <Filter className="w-4 h-4 text-gray-400" />
+                                                <select
+                                                    value={brdFilterUploadMode}
+                                                    onChange={(e) => setBrdFilterUploadMode(e.target.value)}
+                                                    className="flex-1 bg-gray-50 border border-gray-200 rounded-md px-3 py-2 text-sm text-gray-900"
+                                                >
+                                                    <option value="all">All Types</option>
+                                                    <option value="brd-generation">BRD Test Generation [AI]</option>
+                                                    <option value="direct-implementation">Direct Test Implementation</option>
+                                                </select>
                                             </div>
 
                                             <div className="flex items-center space-x-2">
@@ -1050,6 +1370,9 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                                                                 <p className="font-medium text-gray-900 truncate">{file.file_name}</p>
                                                                 <p className="text-sm text-gray-600 truncate">{file.original_name}</p>
                                                                 <div className="flex items-center space-x-2 mt-1">
+                                                                    <span className="text-xs text-gray-500">
+                                                                        {getUploadModeLabel(file.upload_mode || file.type || 'brd-generation')}
+                                                                    </span>
                                                                     <span className="text-xs text-gray-500 uppercase">{file.file_type}</span>
                                                                     <span className="text-xs text-gray-500">{formatFileSize(file.file_size)}</span>
                                                                 </div>
@@ -1101,11 +1424,15 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                                 </Sheet>
                                 <Button
                                     onClick={handleGenerateTestcase}
-                                    disabled={selectedBrdFiles.length === 0}
+                                    disabled={selectedBrdFiles.length === 0 || isGeneratingBrd}
                                     className="bg-gradient-to-r from-purple-500 to-indigo-500 hover:from-purple-600 hover:to-indigo-600 disabled:opacity-50"
                                 >
-                                    <TestTube className="w-4 h-4 mr-2" />
-                                    Generate Testcase
+                                    {isGeneratingBrd ? (
+                                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                                    ) : (
+                                        <TestTube className="w-4 h-4 mr-2" />
+                                    )}
+                                    {isGeneratingBrd ? 'Generating...' : 'Generate Testcase'}
                                 </Button>
                             </div>
                         )}
@@ -1429,5 +1756,3 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
 };
 
 export default TestCaseDashboard;
-
-

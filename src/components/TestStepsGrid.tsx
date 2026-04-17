@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Edit, Trash2, ArrowUp, ArrowDown, PlusCircle, Save, X, RefreshCw, CheckCircle, Copy, FileSpreadsheet, Database, Layers3 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
@@ -29,8 +30,26 @@ interface TestStep {
   page?: string; // New: associated page name
   element_name: string;
   action_type: string;
+  assertion_type?: string;
+  secondary_action?: string;
+  secondary_value?: string;
   xpath: string;
   values: string;
+}
+
+interface PageRecord {
+  id: number;
+  page_name: string;
+  browser_url?: string;
+}
+
+interface PageObjectRecord {
+  page_name: string;
+  object_name: string;
+  xpath: string;
+  display_name: string;
+  browser_url?: string;
+  is_browser?: boolean;
 }
 
 interface TestStepsGridProps {
@@ -155,8 +174,44 @@ const ASSERTION_OPTIONS = [
   'VERIFY_ATTRIBUTE'
 ];
 
+const SECONDARY_ACTION_OPTIONS = ['', 'LOG_STEP', 'AUTO_GENERATE_VALUE', 'TAKE_SCREENSHOT'];
+
 const isAssertionAction = (action?: string): boolean =>
   ASSERTION_OPTIONS.includes(String(action || '').trim());
+
+const getSecondaryActionDisplayLabel = (secondaryAction?: string): string => {
+  switch ((secondaryAction || '').toUpperCase().trim()) {
+    case 'LOG_STEP':
+      return 'Log Step';
+    case 'AUTO_GENERATE_VALUE':
+      return 'Auto-Generate Value';
+    case 'TAKE_SCREENSHOT':
+      return 'Take Screenshot';
+    default:
+      return 'None';
+  }
+};
+
+const generateSmartAutoValue = (elementName?: string): string => {
+  const normalized = String(elementName || '').toLowerCase().trim();
+  const now = new Date();
+  const stamp = `${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+  const token = Math.random().toString(36).slice(2, 6);
+
+  if (['email', 'e mail', 'mail id', 'email id'].some((keyword) => normalized.includes(keyword))) {
+    return `autouser_${stamp}${token}@example.com`;
+  }
+  if (['username', 'user name', 'userid', 'user id', 'login id', 'login'].some((keyword) => normalized.includes(keyword))) {
+    return `autouser_${stamp}${token}`;
+  }
+  if (['phone', 'mobile', 'contact number', 'phone number', 'mobile number'].some((keyword) => normalized.includes(keyword))) {
+    return `9${Math.floor(100000000 + Math.random() * 900000000)}`;
+  }
+  if (['date', 'time'].some((keyword) => normalized.includes(keyword))) {
+    return now.toISOString().slice(0, 19).replace('T', ' ');
+  }
+  return `Auto${stamp}${token}`;
+};
 
 const normalizePressKeyDisplay = (value?: string): string => (
   String(value || '')
@@ -196,6 +251,9 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
     page: '',
     element_name: '',
     action_type: 'CLICK',
+    assertion_type: '',
+    secondary_action: '',
+    secondary_value: '',
     xpath: '',
     values: ''
   });
@@ -460,6 +518,9 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
       page: '',
       element_name: '',
       action_type: 'CLICK',
+      assertion_type: '',
+      secondary_action: '',
+      secondary_value: '',
       xpath: '',
       values: ''
     });
@@ -490,6 +551,9 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
       page: '',
       element_name: '',
       action_type: 'CLICK',
+      assertion_type: '',
+      secondary_action: '',
+      secondary_value: '',
       xpath: '',
       values: ''
     });
@@ -507,6 +571,9 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
       page: '',
       element_name: '',
       action_type: 'CLICK',
+      assertion_type: '',
+      secondary_action: '',
+      secondary_value: '',
       xpath: '',
       values: ''
     });
@@ -561,23 +628,23 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
   };
 
   // Page dropdown data
-  const [pages, setPages] = useState<{ id: number; page_name: string }[]>([]);
+  const [pages, setPages] = useState<PageRecord[]>([]);
   const [loadingPages, setLoadingPages] = useState<boolean>(false);
   
   // Page objects data for dropdowns
   const [pageObjects, setPageObjects] = useState<{
-    all_objects: Array<{
-      page_name: string;
-      object_name: string;
-      xpath: string;
-      display_name: string;
-    }>;
+    all_objects: PageObjectRecord[];
     pages_data: Record<string, Array<{
       object_name: string;
       xpath: string;
+      browser_url?: string;
+      is_browser?: boolean;
     }>>;
   }>({ all_objects: [], pages_data: {} });
   const [loadingPageObjects, setLoadingPageObjects] = useState<boolean>(false);
+  const [generatingValueTarget, setGeneratingValueTarget] = useState<string | number | null>(null);
+  const [openSecondaryLogEditor, setOpenSecondaryLogEditor] = useState<string | number | null>(null);
+  const [secondaryLogDraft, setSecondaryLogDraft] = useState('');
 
   useEffect(() => {
     const loadPages = async () => {
@@ -876,6 +943,15 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
     return pageObjects.pages_data[pageName] || [];
   };
 
+  const findSelectedObject = (elementName: string, currentPage?: string): PageObjectRecord | undefined => {
+    if (currentPage) {
+      return pageObjects.all_objects.find(obj =>
+        obj.object_name === elementName && obj.page_name === currentPage
+      );
+    }
+    return pageObjects.all_objects.find(obj => obj.object_name === elementName);
+  };
+
   // Helper function to check if an element name exists in available options
   const isElementNameValid = (elementName: string, pageName?: string) => {
     if (!elementName) return false;
@@ -893,41 +969,37 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
   // Helper function to handle element selection and auto-populate xpath
   const handleElementSelection = (elementName: string, isNewStep: boolean = false, stepId?: number, currentPage?: string) => {
     console.log('handleElementSelection called:', { elementName, isNewStep, stepId, currentPage });
-    
-    // Find the selected object to get its xpath
-    // If we have a current page, prioritize objects from that page
-    let selectedObject;
-    
-    if (currentPage) {
-      selectedObject = pageObjects.all_objects.find(obj => 
-        obj.object_name === elementName && obj.page_name === currentPage
-      );
-    } else {
-      selectedObject = pageObjects.all_objects.find(obj => obj.object_name === elementName);
-    }
+    const selectedObject = findSelectedObject(elementName, currentPage);
     
     console.log('selectedObject found:', selectedObject);
     
     if (selectedObject) {
+      const isBrowserObject = !!selectedObject.is_browser || selectedObject.object_name === 'BROWSER';
       if (isNewStep) {
         // Update new step data
         setNewStepData(prev => ({
           ...prev,
           element_name: elementName,
-          xpath: selectedObject.xpath,
-          page: selectedObject.page_name
+          xpath: isBrowserObject ? '' : selectedObject.xpath,
+          action_type: isBrowserObject ? 'OPEN_BROWSER' : prev.action_type,
+          page: selectedObject.page_name,
+          values: isBrowserObject ? (selectedObject.browser_url || '') : prev.values,
         }));
       } else if (stepId) {
         // Update existing step - use single update to avoid race conditions
         const currentStep = testSteps.find(s => s.id === stepId);
         const updates: Partial<TestStep> = {
           element_name: elementName,
-          xpath: selectedObject.xpath
+          xpath: isBrowserObject ? '' : selectedObject.xpath,
+          action_type: isBrowserObject ? 'OPEN_BROWSER' : (currentStep?.action_type || 'CLICK'),
         };
         
         // Only update page if it's not already set
         if (!currentStep?.page) {
           updates.page = selectedObject.page_name;
+        }
+        if (isBrowserObject) {
+          updates.values = selectedObject.browser_url;
         }
         
         updateStepMultiple(stepId, updates);
@@ -942,6 +1014,109 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
       } else if (stepId) {
         updateStep(stepId, 'element_name', elementName);
       }
+    }
+  };
+
+  const generateValueForStep = async (
+    target: string | number,
+    context: Pick<TestStep, 'element_name' | 'test_step_description' | 'action_type' | 'page'>,
+    isNewStep: boolean = false,
+  ) => {
+    try {
+      setGeneratingValueTarget(target);
+      const res = await fetch(buildApiUrl('/api/ai/generate-test-value'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          element_name: context.element_name || '',
+          test_step_description: context.test_step_description || '',
+          action_type: context.action_type || '',
+          page: context.page || '',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to generate value');
+      }
+
+      const generatedValue = String(data?.value || '').trim();
+      if (!generatedValue) {
+        const fallbackValue = generateSmartAutoValue(context.element_name);
+        if (isNewStep) {
+          updateNewStepData('values', fallbackValue);
+        } else if (typeof target === 'number') {
+          updateStep(target, 'values', fallbackValue);
+        }
+        toast({
+          title: 'AI Fallback Used',
+          description: 'Used a generated fallback value because AI returned empty output.',
+        });
+        return;
+      }
+
+      if (isNewStep) {
+        updateNewStepData('values', generatedValue);
+      } else if (typeof target === 'number') {
+        updateStep(target, 'values', generatedValue);
+      }
+
+      toast({
+        title: 'AI Value Generated',
+        description: `Filled value using ${data?.model || 'the configured AI model'}.`,
+      });
+    } catch (error) {
+      console.error('AI value generation failed:', error);
+      toast({
+        title: 'AI Generation Failed',
+        description: error instanceof Error ? error.message : 'Unable to generate a value',
+        variant: 'destructive',
+      });
+    } finally {
+      setGeneratingValueTarget(null);
+    }
+  };
+
+  const applyNewStepSecondaryAction = async (nextAction: string) => {
+    if (nextAction === 'AUTO_GENERATE_VALUE') {
+      await generateValueForStep('new', newStepData, true);
+      setNewStepData(prev => ({
+        ...prev,
+        secondary_action: 'AUTO_GENERATE_VALUE',
+        secondary_value: '',
+      }));
+      return;
+    }
+
+    setNewStepData(prev => ({
+      ...prev,
+      secondary_action: nextAction,
+      secondary_value: nextAction === 'TAKE_SCREENSHOT' ? '' : prev.secondary_value,
+    }));
+
+    if (nextAction === 'LOG_STEP') {
+      setSecondaryLogDraft(newStepData.secondary_value || '');
+      setOpenSecondaryLogEditor('new');
+    }
+  };
+
+  const applyRowSecondaryAction = async (step: TestStep, nextAction: string) => {
+    if (nextAction === 'AUTO_GENERATE_VALUE') {
+      await generateValueForStep(step.id, step);
+      updateStepMultiple(step.id, {
+        secondary_action: 'AUTO_GENERATE_VALUE',
+        secondary_value: '',
+      });
+      return;
+    }
+
+    updateStepMultiple(step.id, {
+      secondary_action: nextAction,
+      secondary_value: nextAction === 'TAKE_SCREENSHOT' ? '' : (step.secondary_value || ''),
+    });
+
+    if (nextAction === 'LOG_STEP') {
+      setSecondaryLogDraft(step.secondary_value || '');
+      setOpenSecondaryLogEditor(step.id);
     }
   };
 
@@ -1217,6 +1392,42 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
                             </div>
                           </div>
                         )}
+                        <select
+                          value={newStepData.secondary_action || ''}
+                          onChange={(e) => { void applyNewStepSecondaryAction(e.target.value); }}
+                          className="mt-2 w-full px-3 py-2 border border-rose-300 rounded-md focus:outline-none focus:ring-2 focus:ring-rose-400 text-sm"
+                        >
+                          {SECONDARY_ACTION_OPTIONS.map((action) => (
+                            <option key={action || 'none'} value={action}>
+                              {getSecondaryActionDisplayLabel(action)}
+                            </option>
+                          ))}
+                        </select>
+                        {newStepData.secondary_action === 'LOG_STEP' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="mt-2 border-rose-200 text-rose-700 hover:bg-rose-50"
+                            onClick={() => {
+                              setSecondaryLogDraft(newStepData.secondary_value || '');
+                              setOpenSecondaryLogEditor('new');
+                            }}
+                          >
+                            {newStepData.secondary_value ? 'Edit Log' : 'Add Log'}
+                          </Button>
+                        )}
+                        {newStepData.secondary_action && (
+                          <div className="mt-1 text-xs font-medium text-rose-700">
+                            {generatingValueTarget === 'new' && newStepData.secondary_action === 'AUTO_GENERATE_VALUE'
+                              ? 'Generating AI value into the Values box...'
+                              : newStepData.secondary_action === 'LOG_STEP'
+                              ? (newStepData.secondary_value || 'No log message saved yet')
+                              : newStepData.secondary_action === 'AUTO_GENERATE_VALUE'
+                                ? 'Uses the element name and step description to write a value into the Values box'
+                                : 'Screenshot will be captured after the main action'}
+                          </div>
+                        )}
                       </div>
                     </td>
 
@@ -1418,6 +1629,48 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
                             </div>
                           </div>
                         )}
+                        <select
+                          value={step.secondary_action || ''}
+                          onChange={(e) => {
+                            if (!readOnlyMode) {
+                              void applyRowSecondaryAction(step, e.target.value);
+                            }
+                          }}
+                          className={`mt-2 w-full px-3 py-2 border border-rose-200 rounded-md focus:outline-none focus:ring-2 focus:ring-rose-400 text-sm ${readOnlyMode ? 'bg-gray-100 cursor-not-allowed' : ''}`}
+                          disabled={readOnlyMode}
+                        >
+                          {SECONDARY_ACTION_OPTIONS.map((action) => (
+                            <option key={action || 'none'} value={action}>
+                              {getSecondaryActionDisplayLabel(action)}
+                            </option>
+                          ))}
+                        </select>
+                        {step.secondary_action === 'LOG_STEP' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="mt-2 border-rose-200 text-rose-700 hover:bg-rose-50"
+                            onClick={() => {
+                              setSecondaryLogDraft(step.secondary_value || '');
+                              setOpenSecondaryLogEditor(step.id);
+                            }}
+                            disabled={readOnlyMode}
+                          >
+                            {step.secondary_value ? 'Edit Log' : 'Add Log'}
+                          </Button>
+                        )}
+                        {step.secondary_action && (
+                          <div className="mt-1 text-xs font-medium text-rose-700">
+                            {generatingValueTarget === step.id && step.secondary_action === 'AUTO_GENERATE_VALUE'
+                              ? 'Generating AI value into the Values box...'
+                              : step.secondary_action === 'LOG_STEP'
+                              ? (step.secondary_value || 'No log message saved yet')
+                              : step.secondary_action === 'AUTO_GENERATE_VALUE'
+                                ? 'Uses the element name and step description to write a value into the Values box'
+                                : 'Screenshot will be captured after the main action'}
+                          </div>
+                        )}
                       </div>
                     </td>
 
@@ -1517,6 +1770,84 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
         testCaseName={testCaseName || 'Unknown Test Case'}
         testCaseId={testCaseId}
       />
+
+      <Dialog open={openSecondaryLogEditor !== null} onOpenChange={(open) => {
+        if (!open) {
+          setOpenSecondaryLogEditor(null);
+          setSecondaryLogDraft('');
+        }
+      }}>
+        <DialogContent className="bg-white border-gray-200 max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="text-gray-900">Log Step Message</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <Textarea
+              value={secondaryLogDraft}
+              onChange={(e) => setSecondaryLogDraft(e.target.value)}
+              placeholder="Type the custom message to save after the main action completes"
+              className="min-h-[140px] bg-gray-50 border-gray-200 text-gray-900"
+            />
+            <div className="flex justify-end space-x-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="border-red-200 text-red-600 hover:bg-red-50"
+                onClick={() => {
+                  if (openSecondaryLogEditor === 'new') {
+                    setNewStepData((prev) => ({
+                      ...prev,
+                      secondary_action: '',
+                      secondary_value: '',
+                    }));
+                  } else if (typeof openSecondaryLogEditor === 'number') {
+                    updateStepMultiple(openSecondaryLogEditor, {
+                      secondary_action: '',
+                      secondary_value: '',
+                    });
+                  }
+                  setOpenSecondaryLogEditor(null);
+                  setSecondaryLogDraft('');
+                }}
+              >
+                Delete
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setOpenSecondaryLogEditor(null);
+                  setSecondaryLogDraft('');
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                className="bg-gradient-to-r from-rose-500 to-orange-500"
+                onClick={() => {
+                  if (openSecondaryLogEditor === 'new') {
+                    setNewStepData((prev) => ({
+                      ...prev,
+                      secondary_action: 'LOG_STEP',
+                      secondary_value: secondaryLogDraft,
+                    }));
+                  } else if (typeof openSecondaryLogEditor === 'number') {
+                    updateStepMultiple(openSecondaryLogEditor, {
+                      secondary_action: 'LOG_STEP',
+                      secondary_value: secondaryLogDraft,
+                    });
+                  }
+                  setOpenSecondaryLogEditor(null);
+                  setSecondaryLogDraft('');
+                }}
+              >
+                Save Log
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <ReusableDesignComposer
         open={isReusableDesignOpen}

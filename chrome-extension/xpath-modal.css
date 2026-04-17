@@ -1,4 +1,4 @@
-/* QA-talyst XPath Capture - Modal Styles (Maroon/Red + Cyan Theme) */
+/* Smart XPath Capture - Modal Styles */
 
 /* Modal Overlay */
 #xpath-result-modal {
@@ -51,18 +51,18 @@ button:active {
 
 /* Modal Content Enhancements */
 .xpath-modal-content {
-  font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
   line-height: 1.4;
 }
 
 /* XPath Display */
 .xpath-display {
   font-family: 'Courier New', 'Consolas', 'Monaco', monospace;
-  background: linear-gradient(135deg, #3b0a1b 0%, #111827 100%);
-  color: #fecdd3;
-  padding: 14px;
-  border-radius: 10px;
-  border: 1px solid rgba(127, 29, 29, 0.28);
+  background: linear-gradient(135deg, #2d3748 0%, #1a202c 100%);
+  color: #00ff00;
+  padding: 12px;
+  border-radius: 6px;
+  border: 1px solid #4a5568;
   word-break: break-all;
   position: relative;
   overflow: hidden;
@@ -75,7 +75,7 @@ button:active {
   left: 0;
   right: 0;
   height: 2px;
-  background: linear-gradient(90deg, #7f1d1d, #0891b2, #b91c1c);
+  background: linear-gradient(90deg, #00ff00, #00cc00, #00ff00);
   animation: pulse 2s infinite;
 }
 
@@ -86,26 +86,24 @@ button:active {
 
 /* Alternative Candidates */
 .candidate-item {
-  background: linear-gradient(135deg, #fff5f5 0%, #fff1f2 100%);
-  border: 1px solid #fecaca;
-  border-radius: 10px;
+  background: linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%);
+  border: 1px solid #dee2e6;
   transition: all 0.2s ease;
 }
 
 .candidate-item:hover {
-  background: linear-gradient(135deg, #fff1f2 0%, #ffe4e6 100%);
-  border-color: #fda4af;
+  background: linear-gradient(135deg, #e9ecef 0%, #dee2e6 100%);
+  border-color: #adb5bd;
   transform: translateX(2px);
-  box-shadow: 0 2px 8px rgba(127, 29, 29, 0.12);
 }
 
 /* Copy Button Enhanced */
 .copy-btn {
-  background: linear-gradient(135deg, #7f1d1d 0%, #b91c1c 100%);
+  background: linear-gradient(135deg, #007bff 0%, #0056b3 100%);
   color: white;
   border: none;
-  padding: 6px 14px;
-  border-radius: 8px;
+  padding: 6px 12px;
+  border-radius: 4px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -115,18 +113,18 @@ button:active {
 }
 
 .copy-btn:hover {
-  background: linear-gradient(135deg, #b91c1c 0%, #881337 100%);
-  box-shadow: 0 4px 12px rgba(127, 29, 29, 0.35);
+  background: linear-gradient(135deg, #0056b3 0%, #004085 100%);
+  box-shadow: 0 2px 8px rgba(0,123,255,0.4);
   transform: translateY(-1px);
 }
 
 /* Action Buttons */
 .action-btn-primary {
-  background: linear-gradient(135deg, #7f1d1d 0%, #0891b2 100%);
+  background: linear-gradient(135deg, #28a745 0%, #1e7e34 100%);
   color: white;
   border: none;
-  padding: 10px 22px;
-  border-radius: 10px;
+  padding: 10px 20px;
+  border-radius: 6px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.2s ease;
@@ -135,17 +133,17 @@ button:active {
 }
 
 .action-btn-primary:hover {
-  background: linear-gradient(135deg, #b91c1c 0%, #0e7490 100%);
-  box-shadow: 0 4px 14px rgba(127, 29, 29, 0.35);
+  background: linear-gradient(135deg, #1e7e34 0%, #155724 100%);
+  box-shadow: 0 4px 12px rgba(40,167,69,0.4);
   transform: translateY(-1px);
 }
 
 .action-btn-secondary {
-  background: linear-gradient(135deg, #64748b 0%, #475569 100%);
+  background: linear-gradient(135deg, #6c757d 0%, #5a6268 100%);
   color: white;
   border: none;
-  padding: 10px 22px;
-  border-radius: 10px;
+  padding: 10px 20px;
+  border-radius: 6px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.2s ease;
@@ -154,31 +152,30 @@ button:active {
 }
 
 .action-btn-secondary:hover {
-  background: linear-gradient(135deg, #475569 0%, #334155 100%);
-  box-shadow: 0 4px 12px rgba(71, 85, 105, 0.3);
+  background: linear-gradient(135deg, #5a6268 0%, #494f54 100%);
+  box-shadow: 0 4px 12px rgba(108,117,125,0.4);
   transform: translateY(-1px);
 }
 
 /* Score Badge */
 .score-badge {
   display: inline-block;
-  background: linear-gradient(135deg, #7f1d1d 0%, #0891b2 100%);
-  color: #fff;
-  padding: 3px 10px;
+  background: linear-gradient(135deg, #ffc107 0%, #ff8f00 100%);
+  color: #000;
+  padding: 2px 8px;
   border-radius: 12px;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: bold;
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
 
 /* Element Info */
 .element-info {
-  background: linear-gradient(135deg, #fff5f5 0%, #fff1f2 100%);
-  border: 1px solid #fecaca;
-  color: #3b0a1b;
-  border-left: 4px solid #b91c1c;
-  border-radius: 8px;
+  background: linear-gradient(135deg, #d4edda 0%, #c3e6cb 100%);
+  border: 1px solid #b8daff;
+  color: #155724;
+  border-left: 4px solid #28a745;
 }
 
 /* Notification Messages */
@@ -186,25 +183,25 @@ button:active {
   position: fixed;
   top: 20px;
   right: 20px;
-  padding: 12px 18px;
-  border-radius: 12px;
+  padding: 12px 16px;
+  border-radius: 6px;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: bold;
   z-index: 10001;
-  animation: slideInRight 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  animation: slideInRight 0.3s ease;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.15);
 }
 
 .notification.success {
-  background: linear-gradient(135deg, #16a34a 0%, #15803d 100%);
+  background: linear-gradient(135deg, #28a745 0%, #1e7e34 100%);
   color: white;
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  border: 1px solid rgba(255,255,255,0.2);
 }
 
 .notification.error {
-  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+  background: linear-gradient(135deg, #dc3545 0%, #c82333 100%);
   color: white;
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  border: 1px solid rgba(255,255,255,0.2);
 }
 
 /* Responsive Design */
@@ -240,8 +237,8 @@ button:active {
   width: 20px;
   height: 20px;
   margin: -10px 0 0 -10px;
-  border: 2px solid #fecaca;
-  border-top: 2px solid #b91c1c;
+  border: 2px solid #f3f3f3;
+  border-top: 2px solid #007bff;
   border-radius: 50%;
   animation: spin 1s linear infinite;
 }

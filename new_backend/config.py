@@ -140,7 +140,7 @@ def get_settings() -> AppConfig:
         refresh_ttl_days=int(_env("JWT_REFRESH_TTL_DAYS", "7", required=True)),
     )
     ai = AIProviderConfig(
-        provider=_env("AI_PROVIDER", "groq", required=True),
+        provider=_env("AI_PROVIDER", "openai", required=True),
         timeout_seconds=int(_env("AI_REQUEST_TIMEOUT_SECONDS", "60", required=True)),
         groq_api_key=_env("AI_GROQ_API_KEY", ""),
         groq_model_brd=_env("AI_GROQ_MODEL_BRD", "llama-3.3-70b-versatile", required=True),

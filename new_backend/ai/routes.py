@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from flask import Blueprint, Response, jsonify, request, send_from_directory
 from flask_socketio import emit, join_room, leave_room
+import importlib
 import io
 import json
 import os
@@ -21,7 +22,409 @@ import requests
 from werkzeug.security import check_password_hash, generate_password_hash
 
 
+from ai.service import AIServiceError, generate_test_value
 from common.auth_context import get_current_user, get_current_user_email, is_preflight_request
+
+
+VALID_BRD_UPLOAD_MODES = {"brd-generation", "direct-implementation"}
+
+
+def _normalize_generation_mode(raw_value):
+    value = str(raw_value or "").strip().lower()
+    if value in {"", "ai", "brd", "brd_generation", "brd-generation"}:
+        return "ai"
+    if value in {"direct", "direct_implementation", "direct-implementation"}:
+        return "direct"
+    return None
+
+
+def _normalize_brd_upload_mode(raw_value):
+    value = str(raw_value or "").strip().lower()
+    if value in {"", "ai", "brd", "brd_generation", "brd-generation"}:
+        return "brd-generation"
+    if value in {"direct", "direct_implementation", "direct-implementation"}:
+        return "direct-implementation"
+    return None
+
+
+def _normalize_direct_text(value):
+    return re.sub(r"\s+", " ", str(value or "")).strip()
+
+
+def _is_direct_header_row(line):
+    normalized = _normalize_direct_text(line).lower()
+    if not normalized:
+        return False
+    return "test case" in normalized and ("step" in normalized or "description" in normalized)
+
+
+def _split_direct_step_lines(value):
+    text = str(value or "").replace("\r", "\n")
+    parts = []
+    for chunk in re.split(r"\n+|(?=\s*\d+[\.\)])|[;|]+", text):
+        normalized = _normalize_direct_text(re.sub(r"^\s*\d+[\.\)]\s*", "", chunk))
+        if normalized:
+            parts.append(normalized)
+    return parts
+
+
+def _append_direct_steps(testcase, step_lines):
+    if testcase is None:
+        return
+    seen = {
+        _normalize_direct_text(step["description"]).lower()
+        for step in testcase.get("test_steps", [])
+        if step.get("description")
+    }
+    for line in step_lines:
+        normalized = _normalize_direct_text(line)
+        if not normalized or normalized.lower() in seen:
+            continue
+        testcase.setdefault("test_steps", []).append(
+            {
+                "step_no": len(testcase.get("test_steps", [])) + 1,
+                "description": normalized,
+                "expected_result": "",
+            }
+        )
+        seen.add(normalized.lower())
+
+
+def _finalize_direct_testcase(testcase):
+    if not testcase:
+        return None
+    testcase["name"] = _normalize_direct_text(testcase.get("name"))
+    testcase["description"] = _normalize_direct_text(testcase.get("description"))
+    testcase["priority"] = testcase.get("priority") or "Medium"
+    testcase["suite_type"] = testcase.get("suite_type") or "regression"
+    if not testcase["name"] or not testcase.get("test_steps"):
+        return None
+    for index, step in enumerate(testcase["test_steps"], start=1):
+        step["step_no"] = index
+        step["description"] = _normalize_direct_text(step.get("description"))
+    return testcase
+
+
+def _extract_direct_testcases_from_rows(rows):
+    testcases = []
+    current = None
+    last_name = ""
+    for row in rows:
+        name = _normalize_direct_text(row.get("name"))
+        description = _normalize_direct_text(row.get("description"))
+        steps = []
+        for key in ("steps", "expected_result"):
+            if row.get(key):
+                steps.extend(_split_direct_step_lines(row.get(key)))
+        if name:
+            if current and name.lower() == last_name.lower():
+                if len(description) > len(current.get("description", "")):
+                    current["description"] = description
+            else:
+                finalized = _finalize_direct_testcase(current)
+                if finalized:
+                    testcases.append(finalized)
+                current = {
+                    "name": name,
+                    "description": description,
+                    "priority": "Medium",
+                    "suite_type": "regression",
+                    "test_steps": [],
+                }
+                last_name = name
+        elif current and description and len(description) > len(current.get("description", "")):
+            current["description"] = description
+        _append_direct_steps(current, steps)
+
+    finalized = _finalize_direct_testcase(current)
+    if finalized:
+        testcases.append(finalized)
+    return testcases
+
+
+def _extract_direct_rows_from_text(text):
+    rows = []
+    current = None
+    for raw_line in str(text or "").splitlines():
+        line = raw_line.strip()
+        if not line or _is_direct_header_row(line):
+            continue
+        parts = [part.strip() for part in re.split(r"\t+|\s{2,}|\|", line) if part.strip()]
+        if len(parts) >= 3:
+            current = {
+                "name": parts[0],
+                "description": parts[1],
+                "steps": " ".join(parts[2:]),
+                "expected_result": "",
+            }
+            rows.append(current)
+            continue
+        testcase_match = re.match(r"^(?:tc[\w\-]*\s*[:\-]?\s*)?([^:]+?)\s*[:\-]\s*(.+)$", line, re.IGNORECASE)
+        if testcase_match and len(line) < 220:
+            current = {
+                "name": testcase_match.group(1),
+                "description": "",
+                "steps": testcase_match.group(2),
+                "expected_result": "",
+            }
+            rows.append(current)
+            continue
+        if current:
+            current["steps"] = f"{current.get('steps', '')}\n{line}".strip()
+    return rows
+
+
+def _extract_direct_testcases_from_doc(file_path):
+    import docx
+
+    doc = docx.Document(file_path)
+    text_parts = [para.text for para in doc.paragraphs if para.text and para.text.strip()]
+    return _extract_direct_testcases_from_rows(_extract_direct_rows_from_text("\n".join(text_parts)))
+
+
+def _extract_direct_testcases_from_pdf(file_path):
+    text_chunks = []
+    try:
+        pdfplumber = importlib.import_module("pdfplumber")
+        with pdfplumber.open(file_path) as pdf:
+            for page in pdf.pages:
+                text_chunks.append(page.extract_text() or "")
+    except Exception:
+        import PyPDF2
+
+        with open(file_path, "rb") as file_handle:
+            pdf_reader = PyPDF2.PdfReader(file_handle)
+            for page in pdf_reader.pages:
+                text_chunks.append(page.extract_text() or "")
+    return _extract_direct_testcases_from_rows(_extract_direct_rows_from_text("\n".join(text_chunks)))
+
+
+def _extract_direct_testcases_from_excel(file_path):
+    rows = []
+    openpyxl_error = None
+    pandas_error = None
+
+    try:
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(filename=file_path, read_only=True, data_only=True)
+        for sheet in workbook.worksheets:
+            header_map = None
+            for values in sheet.iter_rows(values_only=True):
+                normalized_values = [_normalize_direct_text(value) for value in values]
+                non_empty_values = [value for value in normalized_values if value]
+                if not non_empty_values:
+                    continue
+
+                lowered_values = [value.lower() for value in normalized_values]
+                if header_map is None:
+                    candidate_map = {}
+                    for index, lowered in enumerate(lowered_values):
+                        if not lowered:
+                            continue
+                        if "test case" in lowered and "name" in lowered:
+                            candidate_map["name"] = index
+                        elif ("description" in lowered or "desc" in lowered) and "step" not in lowered:
+                            candidate_map["description"] = index
+                        elif "step" in lowered:
+                            candidate_map["steps"] = index
+                        elif "expected" in lowered:
+                            candidate_map["expected_result"] = index
+                    if "name" in candidate_map and "steps" in candidate_map:
+                        header_map = candidate_map
+                        continue
+
+                if header_map:
+                    row = {
+                        "name": normalized_values[header_map["name"]] if header_map.get("name") is not None and header_map["name"] < len(normalized_values) else "",
+                        "description": normalized_values[header_map["description"]] if header_map.get("description") is not None and header_map["description"] < len(normalized_values) else "",
+                        "steps": normalized_values[header_map["steps"]] if header_map.get("steps") is not None and header_map["steps"] < len(normalized_values) else "",
+                        "expected_result": normalized_values[header_map["expected_result"]] if header_map.get("expected_result") is not None and header_map["expected_result"] < len(normalized_values) else "",
+                    }
+                else:
+                    row = {
+                        "name": normalized_values[0] if len(normalized_values) > 0 else "",
+                        "description": normalized_values[1] if len(normalized_values) > 1 else "",
+                        "steps": normalized_values[2] if len(normalized_values) > 2 else "",
+                        "expected_result": " | ".join(value for value in normalized_values[3:] if value),
+                    }
+
+                if any(row.values()):
+                    rows.append(row)
+    except Exception as exc:
+        openpyxl_error = exc
+
+    if not rows:
+        try:
+            import pandas as pd
+
+            workbook = pd.read_excel(file_path, sheet_name=None, header=None)
+            for _, df in workbook.items():
+                for row_values in df.fillna("").itertuples(index=False):
+                    normalized_values = [_normalize_direct_text(value) for value in row_values]
+                    if not any(normalized_values):
+                        continue
+                    rows.append({
+                        "name": normalized_values[0] if len(normalized_values) > 0 else "",
+                        "description": normalized_values[1] if len(normalized_values) > 1 else "",
+                        "steps": normalized_values[2] if len(normalized_values) > 2 else "",
+                        "expected_result": " | ".join(value for value in normalized_values[3:] if value),
+                    })
+        except Exception as exc:
+            pandas_error = exc
+
+    testcases = _extract_direct_testcases_from_rows(rows)
+    if testcases:
+        return testcases
+
+    if openpyxl_error:
+        raise openpyxl_error
+    if pandas_error:
+        raise pandas_error
+    return []
+
+
+def _merge_direct_testcases(testcases):
+    merged = {}
+    ordered = []
+    for testcase in testcases:
+        finalized = _finalize_direct_testcase(testcase)
+        if not finalized:
+            continue
+        key = finalized["name"].strip().lower()
+        if key not in merged:
+            merged[key] = {
+                "name": finalized["name"],
+                "description": finalized.get("description", ""),
+                "priority": finalized.get("priority", "Medium"),
+                "suite_type": finalized.get("suite_type", "regression"),
+                "test_steps": [],
+            }
+            ordered.append(merged[key])
+        elif len(finalized.get("description", "")) > len(merged[key].get("description", "")):
+            merged[key]["description"] = finalized["description"]
+        _append_direct_steps(merged[key], [step.get("description") for step in finalized.get("test_steps", [])])
+
+    return [_finalize_direct_testcase(item) for item in ordered if _finalize_direct_testcase(item)]
+
+
+def _extract_json_payload(raw_text):
+    cleaned = str(raw_text or "").strip()
+    if cleaned.startswith("```json"):
+        cleaned = cleaned[7:]
+    if cleaned.endswith("```"):
+        cleaned = cleaned[:-3]
+    cleaned = cleaned.strip()
+    if not cleaned:
+        raise ValueError("AI response was empty after cleanup")
+
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        json_start = cleaned.find("{")
+        json_end = cleaned.rfind("}") + 1
+        if json_start == -1 or json_end <= json_start:
+            raise ValueError(f"Invalid JSON response from OpenAI: {cleaned[:200]}...")
+        return json.loads(cleaned[json_start:json_end])
+
+
+def _extract_requirement_text_from_excel(file_path, original_name):
+    sections = [f"Requirement spreadsheet: {original_name}"]
+    parsed_any = False
+    pandas_error = None
+
+    try:
+        import pandas as pd
+
+        workbook = pd.read_excel(file_path, sheet_name=None, header=None)
+        for sheet_name, df in workbook.items():
+            if df.empty:
+                continue
+            sections.append(f"Sheet: {sheet_name}")
+            for row in df.fillna("").itertuples(index=False):
+                values = [_normalize_direct_text(cell) for cell in row if _normalize_direct_text(cell)]
+                if values:
+                    sections.append(" | ".join(values))
+                    parsed_any = True
+    except Exception as exc:
+        pandas_error = exc
+
+    if not parsed_any:
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(filename=file_path, read_only=True, data_only=True)
+        for sheet in workbook.worksheets:
+            sections.append(f"Sheet: {sheet.title}")
+            for row in sheet.iter_rows(values_only=True):
+                values = [_normalize_direct_text(cell) for cell in row if _normalize_direct_text(cell)]
+                if values:
+                    sections.append(" | ".join(values))
+                    parsed_any = True
+
+    if not parsed_any and pandas_error:
+        raise pandas_error
+
+    return "\n".join(sections).strip()
+
+
+def _build_generation_summary(testcases, model_used):
+    testcase_count = len(testcases)
+    total_steps = sum(len(tc.get("test_steps", [])) for tc in testcases)
+    average_steps = round(total_steps / testcase_count, 1) if testcase_count else 0
+    suite_types = sorted({str(tc.get("suite_type") or "").strip() for tc in testcases if str(tc.get("suite_type") or "").strip()})
+    priorities = sorted({str(tc.get("priority") or "").strip() for tc in testcases if str(tc.get("priority") or "").strip()})
+    combined_text = " ".join(
+        _normalize_direct_text(
+            " ".join(
+                [
+                    tc.get("name", ""),
+                    tc.get("description", ""),
+                    " ".join(step.get("description", "") for step in tc.get("test_steps", [])),
+                    " ".join(step.get("expected_result", "") for step in tc.get("test_steps", [])),
+                ]
+            )
+        ).lower()
+        for tc in testcases
+    )
+
+    coverage_signals = {
+        "negative": any(token in combined_text for token in ["negative", "invalid", "error", "failure", "exception"]),
+        "boundary": any(token in combined_text for token in ["boundary", "limit", "minimum", "maximum", "range"]),
+        "validation": any(token in combined_text for token in ["validate", "validation", "required", "mandatory", "format"]),
+        "workflow": any(token in combined_text for token in ["workflow", "journey", "process", "submit", "approve", "navigation"]),
+        "security": any(token in combined_text for token in ["security", "authentication", "authorization", "access", "role", "permission"]),
+        "integration": any(token in combined_text for token in ["integration", "api", "service", "external", "sync", "interface"]),
+    }
+
+    score = 0
+    score += min(25, testcase_count * 4)
+    score += min(20, total_steps)
+    score += min(15, int(average_steps * 3))
+    score += min(10, len(suite_types) * 3)
+    score += min(5, len(priorities) * 2)
+    score += sum(4 if present else 0 for present in coverage_signals.values())
+    coverage_score = min(100, score)
+
+    if coverage_score >= 85:
+        coverage_rating = "Excellent"
+    elif coverage_score >= 70:
+        coverage_rating = "Strong"
+    elif coverage_score >= 55:
+        coverage_rating = "Moderate"
+    else:
+        coverage_rating = "Basic"
+
+    return {
+        "coverage_score": coverage_score,
+        "coverage_rating": coverage_rating,
+        "testcase_count": testcase_count,
+        "teststep_count": total_steps,
+        "average_steps_per_testcase": average_steps,
+        "suite_types_used": suite_types,
+        "priorities_used": priorities,
+        "coverage_signals": coverage_signals,
+        "model_used": model_used,
+    }
 
 
 def create_ai_blueprint(**deps):
@@ -45,6 +448,7 @@ def create_ai_blueprint(**deps):
     
         try:
             actor = get_current_user()
+            create_brd_table_if_not_exists()
             # Get user email from JWT
             user_email = get_current_user_email()
             if not user_email:
@@ -57,7 +461,10 @@ def create_ai_blueprint(**deps):
             brd_files = data.get('brd_files', [])
             project_id = data.get('project_id')
             module_id = data.get('module_id')
-    
+            generation_mode = _normalize_generation_mode(data.get('generation_mode'))
+            requested_upload_mode = _normalize_brd_upload_mode(data.get('upload_mode'))
+            selected_model = str(data.get('selected_model') or '').strip() or None
+
             if not brd_files:
                 return jsonify({'error': 'No BRD files selected'}), 400
     
@@ -90,25 +497,49 @@ def create_ai_blueprint(**deps):
             # Read BRD files content
             brd_content = ""
             excel_files = []  # Initialize here to collect Excel file data
+            direct_testcases = []
+            direct_import_errors = []
+            resolved_upload_modes = set()
             for brd_file in brd_files:
                 file_id = brd_file.get('id')
                 if not file_id:
                     continue
+
+                file_upload_mode = _normalize_brd_upload_mode(
+                    brd_file.get('upload_mode') or brd_file.get('type') or requested_upload_mode
+                )
+                if file_upload_mode:
+                    resolved_upload_modes.add(file_upload_mode)
     
-                cursor.execute("""
-                    SELECT file_path, original_name, file_type
+                query = """
+                    SELECT file_path, original_name, file_type, upload_mode, [type]
                     FROM BRD
                     WHERE id = ? AND uploaded_by = ?
-                """, (file_id, user_email))
+                """
+                params = [file_id, user_email]
+                if file_upload_mode:
+                    query += " AND (upload_mode = ? OR [type] = ?)"
+                    params.extend([file_upload_mode, file_upload_mode])
+                cursor.execute(query, tuple(params))
     
                 file_row = cursor.fetchone()
                 if file_row:
-                    file_path, original_name, file_type = file_row
+                    file_path, original_name, file_type, stored_upload_mode, stored_type = file_row
+                    normalized_stored_mode = _normalize_brd_upload_mode(stored_upload_mode or stored_type)
+                    if normalized_stored_mode:
+                        resolved_upload_modes.add(normalized_stored_mode)
+                    active_generation_mode = generation_mode or (
+                        'direct' if normalized_stored_mode == 'direct-implementation' else 'ai'
+                    )
     
                     if os.path.exists(file_path):
                         try:
                             # Read file content based on type
-                            if file_type == 'pdf':
+                            if active_generation_mode == 'direct' and file_type == 'pdf':
+                                direct_testcases.extend(_extract_direct_testcases_from_pdf(file_path))
+                            elif active_generation_mode == 'direct' and file_type == 'document':
+                                direct_testcases.extend(_extract_direct_testcases_from_doc(file_path))
+                            elif file_type == 'pdf':
                                 import PyPDF2
                                 with open(file_path, 'rb') as f:
                                     pdf_reader = PyPDF2.PdfReader(f)
@@ -119,348 +550,26 @@ def create_ai_blueprint(**deps):
                                 doc = docx.Document(file_path)
                                 for para in doc.paragraphs:
                                     brd_content += para.text + "\n"
+                            elif active_generation_mode == 'ai' and file_type == 'excel':
+                                print(f"[BRD][EXCEL] Converting Excel BRD into requirement text: {original_name}")
+                                brd_content += _extract_requirement_text_from_excel(file_path, original_name) + "\n"
                             elif file_type == 'excel':
                                 print(f"[EXCEL] Processing Excel file: {original_name}")
-                                # Parse Excel file directly to extract test cases
                                 try:
-                                    import pandas as pd
-                                    print(f"[EXCEL] Reading Excel file with pandas...")
-                                    excel_data = pd.read_excel(file_path, sheet_name=None)  # Read all sheets
-                                    print(f"[EXCEL] Successfully read {len(excel_data)} sheets from Excel file")
+                                    excel_testcases = _extract_direct_testcases_from_excel(file_path)
                                 except Exception as excel_error:
                                     print(f"[EXCEL] Error reading Excel file: {str(excel_error)}")
+                                    error_text = str(excel_error)
+                                    if "six.moves" in error_text:
+                                        error_text = f"{error_text}. The backend Excel parser dependency `six` is missing."
+                                    direct_import_errors.append(f"{original_name}: {error_text}")
                                     continue
-    
-                                # Store Excel data for direct processing instead of text conversion
-                                excel_testcases = []
-                                for sheet_name, df in excel_data.items():
-                                    print(f"[EXCEL] Processing sheet: {sheet_name}")
-                                    print(f"[EXCEL] Columns found: {list(df.columns)}")
-    
-                                    # Skip empty sheets
-                                    if df.empty:
-                                        print(f"[EXCEL] Skipping empty sheet: {sheet_name}")
-                                        continue
-    
-                                    # Convert DataFrame to list of dicts for processing, skip header row
-                                    # Since the first row contains headers like "Test Case Name", skip it
-                                    sheet_data = df.to_dict('records')
-                                    print(f"[EXCEL] Initial sheet_data length: {len(sheet_data)}")
-                                    if sheet_data:
-                                        print(f"[EXCEL] First row keys: {list(sheet_data[0].keys())}")
-                                        print(f"[EXCEL] First row values: {sheet_data[0]}")
-    
-                                    # Temporarily disable header detection to debug
-                                    print(f"[EXCEL] Temporarily disabling header detection for debugging")
-                                    print(f"[EXCEL] Processing all {len(sheet_data)} rows including potential headers")
-                                    # if sheet_data and len(sheet_data) > 0:
-                                    #     # Check if first row looks like headers
-                                    #     first_row = sheet_data[0]
-                                    #     header_keywords = ['test case name', 'description', 'test steps']
-                                    #     is_header = any(
-                                    #         any(keyword in str(first_row.get(col, '')).lower() for keyword in header_keywords)
-                                    #         for col in [tc_column, tc_desc_column, step_desc_column]
-                                    #         if col in first_row
-                                    #     )
-    
-                                    #     print(f"[EXCEL] Header detection - tc_column: {tc_column}, tc_desc_column: {tc_desc_column}, step_desc_column: {step_desc_column}")
-                                    #     print(f"[EXCEL] Header keywords check: {header_keywords}")
-                                    #     print(f"[EXCEL] Is header detected: {is_header}")
-    
-                                    #     if is_header:
-                                    #         print(f"[EXCEL] Skipping header row")
-                                    #         sheet_data = sheet_data[1:]
-                                    #     else:
-                                    #         print(f"[EXCEL] No header detected, processing all {len(sheet_data)} rows")
-                                    # else:
-                                    #     print(f"[EXCEL] No data rows found in sheet")
-    
-                                    # Identify columns more flexibly - handle both named and numeric columns
-                                    tc_column = None
-                                    tc_desc_column = None
-                                    step_desc_column = None
-                                    expected_result_column = None
-    
-                                    print(f"[EXCEL] Available columns: {list(df.columns)}")
-    
-                                    def _is_non_empty_cell(value):
-                                        return value is not None and not pd.isna(value) and str(value).strip() != ''
-    
-                                    # First, try to find columns by name (for properly formatted Excel files)
-                                    for col in df.columns:
-                                        col_lower = str(col).lower().strip()
-                                        # Keep this strict; matching bare 'tc' causes false positives
-                                        if any(keyword in col_lower for keyword in ['testcase', 'test_case', 'test case', 'tc name', 'testcasename', 'test case name', 'test name', 'casename']):
-                                            tc_column = col
-                                            print(f"[EXCEL] Found test case column: '{col}' (col_lower: '{col_lower}')")
-                                            break
-    
-                                    # Find test case description column
-                                    for col in df.columns:
-                                        col_lower = str(col).lower().strip()
-                                        # Look for description column that doesn't contain step/action keywords
-                                        if ('description' in col_lower or 'desc' in col_lower) and \
-                                           not ('step' in col_lower or 'action' in col_lower):
-                                            tc_desc_column = col
-                                            print(f"[EXCEL] Found test case description column: '{col}'")
-                                            break
-    
-                                    # Find test step description column
-                                    for col in df.columns:
-                                        col_lower = str(col).lower().strip()
-                                        # Look for step/action columns, or description columns that might contain steps
-                                        if (('step' in col_lower or 'action' in col_lower) and \
-                                           ('description' in col_lower or 'desc' in col_lower or 'detail' in col_lower)) or \
-                                           (col_lower == 'description' and tc_desc_column and col != tc_desc_column) or \
-                                           ('test step' in col_lower) or \
-                                           ('step' in col_lower and 'test' in col_lower):
-                                            step_desc_column = col
-                                            print(f"[EXCEL] Found test step description column: '{col}'")
-                                            break
-    
-                                    # Find expected result column
-                                    for col in df.columns:
-                                        col_lower = str(col).lower().strip()
-                                        if 'expected' in col_lower and ('result' in col_lower or 'outcome' in col_lower):
-                                            expected_result_column = col
-                                            print(f"[EXCEL] Found expected result column: '{col}'")
-                                            break
-    
-                                    # Fallback: if columns not detected, assume positions based on user's format
-                                    # User's format: Test Case Name | Description | Test Steps Description
-                                    # This handles both named columns and numeric columns (0, 1, 2)
-                                    if not tc_column and len(df.columns) >= 1:
-                                        tc_column = df.columns[0]
-                                        print(f"[EXCEL] Fallback: Assuming first column '{tc_column}' is test case column")
-    
-                                    if not tc_desc_column and len(df.columns) >= 2:
-                                        tc_desc_column = df.columns[1]
-                                        print(f"[EXCEL] Fallback: Assuming second column '{tc_desc_column}' is test case description column")
-    
-                                    if not step_desc_column and len(df.columns) >= 3:
-                                        step_desc_column = df.columns[2]
-                                        print(f"[EXCEL] Fallback: Assuming third column '{step_desc_column}' is test step description column")
-    
-                                    print(f"[EXCEL] Final column mapping: TC='{tc_column}', Desc='{tc_desc_column}', Steps='{step_desc_column}'")
-    
-                                    if not tc_column:
-                                        print(f"[EXCEL] ERROR: No test case column found in sheet {sheet_name}. Available columns: {list(df.columns)}")
-                                        continue
-    
-                                    if not step_desc_column:
-                                        print(f"[EXCEL] ERROR: No test step description column found in sheet {sheet_name}. Available columns: {list(df.columns)}")
-                                        continue
-    
-                                    # Group by test case - handle multi-row format where test case name only appears in first row
-                                    testcase_groups = {}
-                                    current_tc_name = None
-                                    current_tc_rows = []
-    
-                                    print(f"[EXCEL] Processing {len(sheet_data)} rows for test case grouping")
-    
-                                    for row_idx, row in enumerate(sheet_data):
-                                        print(f"[EXCEL] Processing row {row_idx}: {row}")
-    
-                                        # Temporarily disable empty row detection for debugging
-                                        print(f"  [EXCEL] Temporarily disabling empty row detection")
-                                        # # Skip completely empty rows (rows where all key columns are empty/NaN)
-                                        # is_empty_row = True
-                                        # for col in [tc_column, tc_desc_column, step_desc_column]:
-                                        #     print(f"  [EXCEL] Checking column {col}: in row = {col in row}")
-                                        #     if col and col in row:
-                                        #         cell_value = row.get(col)
-                                        #         print(f"    [EXCEL] Cell value: '{cell_value}' (type: {type(cell_value)})")
-                                        #         # Be more lenient with empty cell detection
-                                        #         cell_str = str(cell_value).strip() if cell_value is not None else ''
-                                        #         is_valid_value = cell_str != '' and cell_str.lower() not in ['nan', 'none']
-                                        #         print(f"    [EXCEL] Is valid value: {is_valid_value}")
-                                        #         if is_valid_value:
-                                        #             is_empty_row = False
-                                        #             break
-    
-                                        # print(f"  [EXCEL] Row {row_idx} is_empty_row: {is_empty_row}")
-                                        # if is_empty_row:
-                                        #     print(f"[EXCEL] Skipping empty row {row_idx}")
-                                        #     continue
-    
-                                        # Get the raw value from the test case column
-                                        raw_tc_value = row.get(tc_column)
-                                        print(f"[EXCEL] Row {row_idx} - TC column value: '{raw_tc_value}' (type: {type(raw_tc_value)})")
-    
-                                        # Check if it's a valid test case name (not NaN and not empty)
-                                        is_valid_tc_name = (raw_tc_value is not None and
-                                                           not (pd.isna(raw_tc_value)) and
-                                                           str(raw_tc_value).strip() != '')
-    
-                                        print(f"[EXCEL] Row {row_idx} - is_valid_tc_name: {is_valid_tc_name}")
-    
-                                        if is_valid_tc_name:
-                                            tc_name = str(raw_tc_value).strip()
-                                            print(f"[EXCEL] Row {row_idx} - Found test case name: '{tc_name}'")
-    
-                                            # Save previous group if it exists
-                                            if current_tc_name and current_tc_rows:
-                                                if current_tc_name not in testcase_groups:
-                                                    testcase_groups[current_tc_name] = []
-                                                testcase_groups[current_tc_name].extend(current_tc_rows)
-                                                print(f"[EXCEL] Saved previous group '{current_tc_name}' with {len(current_tc_rows)} rows")
-    
-                                            # Start new group
-                                            current_tc_name = tc_name
-                                            current_tc_rows = [row]
-                                            print(f"[EXCEL] Started new test case group: '{tc_name}'")
-                                        else:
-                                            # Continue adding to current group if we have a current test case
-                                            if current_tc_name:
-                                                current_tc_rows.append(row)
-                                                print(f"[EXCEL] Added row {row_idx} to existing test case group: '{current_tc_name}' (now {len(current_tc_rows)} rows)")
-                                            else:
-                                                print(f"[EXCEL] WARNING: Row {row_idx} has no test case name but no current group exists - skipping")
-    
-                                    # Don't forget the last group
-                                    if current_tc_name and current_tc_rows:
-                                        if current_tc_name not in testcase_groups:
-                                            testcase_groups[current_tc_name] = []
-                                        testcase_groups[current_tc_name].extend(current_tc_rows)
-                                        print(f"[EXCEL] Saved final group '{current_tc_name}' with {len(current_tc_rows)} rows")
-    
-                                    print(f"[EXCEL] Final grouping result: {len(testcase_groups)} test cases")
-                                    for tc_name, rows in testcase_groups.items():
-                                        print(f"  - '{tc_name}': {len(rows)} rows")
-    
-                                    print(f"[EXCEL] Found {len(testcase_groups)} unique test cases in sheet {sheet_name}")
-    
-                                    # Process each test case in the same order they appear in Excel
-                                    for tc_name, rows in testcase_groups.items():
-                                        print(f"[EXCEL] Processing test case '{tc_name}' with {len(rows)} rows")
-                                        for i, row in enumerate(rows):
-                                            tc_val = str(row.get(tc_column, '')).strip() if tc_column else ''
-                                            desc_val = str(row.get(tc_desc_column, '')).strip() if tc_desc_column else ''
-                                            step_val = str(row.get(step_desc_column, '')).strip() if step_desc_column else ''
-                                            print(f"  [EXCEL] Grouped row {i}: tc='{tc_val}', desc='{desc_val}', step='{step_val}'")
-    
-                                        # Debug: Check for duplicate steps within this test case
-                                        all_steps_in_group = []
-                                        for row in rows:
-                                            step_val = row.get(step_desc_column)
-                                            if _is_non_empty_cell(step_val):
-                                                all_steps_in_group.append(str(step_val).strip())
-    
-                                        print(f"[EXCEL] Unique steps in '{tc_name}': {len(set(all_steps_in_group))} out of {len(all_steps_in_group)} total")
-                                        if len(set(all_steps_in_group)) != len(all_steps_in_group):
-                                            print(f"[EXCEL] WARNING: Duplicate steps detected in '{tc_name}'!")
-                                            from collections import Counter
-                                            step_counts = Counter(all_steps_in_group)
-                                            duplicates = [step for step, count in step_counts.items() if count > 1]
-                                            print(f"[EXCEL] Duplicate steps: {duplicates}")
-    
-                                        # Skip empty test case names
-                                        if not tc_name or str(tc_name).lower() in ['nan', 'none', '']:
-                                            continue
-    
-                                        testcase_data = {
-                                            'name': tc_name,
-                                            'description': '',
-                                            'priority': 'Medium',  # Default priority
-                                            'suite_type': 'regression',  # Default suite type
-                                            'test_steps': []
-                                        }
-    
-                                        # Extract test case description from the first row
-                                        if tc_desc_column:
-                                            desc_value = rows[0].get(tc_desc_column)
-                                            if desc_value is not None and not pd.isna(desc_value) and str(desc_value).strip():
-                                                testcase_data['description'] = str(desc_value).strip()
-                                                print(f"[EXCEL] Test case description: '{testcase_data['description']}'")
-                                            else:
-                                                print(f"[EXCEL] No valid description found, using default")
-    
-                                        # Extract test steps from all rows
-                                        step_no = 1
-                                        max_steps_per_testcase = 50  # Safety limit to prevent runaway processing
-    
-                                        for i, row in enumerate(rows):
-                                            if step_no > max_steps_per_testcase:
-                                                print(f"[EXCEL] WARNING: Reached maximum steps limit ({max_steps_per_testcase}) for test case '{tc_name}', stopping processing")
-                                                break
-    
-                                            # Primary source: mapped step column; fallback: description/other non-empty columns.
-                                            raw_step_value = row.get(step_desc_column)
-                                            step_source = f"step column '{step_desc_column}'"
-                                            if not _is_non_empty_cell(raw_step_value):
-                                                if tc_desc_column and _is_non_empty_cell(row.get(tc_desc_column)):
-                                                    raw_step_value = row.get(tc_desc_column)
-                                                    step_source = f"description column '{tc_desc_column}'"
-                                                else:
-                                                    for col in df.columns:
-                                                        if col == tc_column:
-                                                            continue
-                                                        candidate = row.get(col)
-                                                        if _is_non_empty_cell(candidate):
-                                                            raw_step_value = candidate
-                                                            step_source = f"fallback column '{col}'"
-                                                            break
-    
-                                            is_valid_step = _is_non_empty_cell(raw_step_value)
-                                            step_desc = str(raw_step_value).strip() if is_valid_step else ''
-                                            print(f"[EXCEL] Row {i}: raw_step='{raw_step_value}', source={step_source}, is_valid={is_valid_step}, step_desc='{step_desc}'")
-    
-                                            # Check if step_desc is valid
-                                            if step_desc and step_desc.lower() not in ['nan', 'none', '']:
-    
-                                                expected_result = ''
-                                                if expected_result_column:
-                                                    exp_value = row.get(expected_result_column, '')
-                                                    if _is_non_empty_cell(exp_value):
-                                                        expected_result = str(exp_value).strip()
-    
-                                                testcase_data['test_steps'].append({
-                                                    'step_no': step_no,
-                                                    'description': step_desc,
-                                                    'expected_result': expected_result
-                                                })
-                                                print(f"[EXCEL] Added step {step_no}: '{step_desc}'")
-                                                step_no += 1
-                                            else:
-                                                print(f"[EXCEL] Skipped step {step_no}: step_desc='{step_desc}', is_empty={not step_desc}, is_nan_like={step_desc.lower() in ['nan', 'none', '']}")
-    
-                                        # Only add test case if it has steps
-                                        if testcase_data['test_steps']:
-                                            # Remove duplicate steps (same description)
-                                            seen_descriptions = set()
-                                            deduplicated_steps = []
-    
-                                            for step in testcase_data['test_steps']:
-                                                step_desc = step['description'].strip()
-                                                if step_desc not in seen_descriptions:
-                                                    seen_descriptions.add(step_desc)
-                                                    deduplicated_steps.append(step)
-                                                else:
-                                                    print(f"[EXCEL] Removed duplicate step: '{step_desc}'")
-    
-                                            # Update step numbers after deduplication
-                                            for i, step in enumerate(deduplicated_steps, 1):
-                                                step['step_no'] = i
-    
-                                            testcase_data['test_steps'] = deduplicated_steps
-    
-                                            # Debug: Check for duplicates in final test steps
-                                            step_descriptions = [step['description'] for step in testcase_data['test_steps']]
-                                            unique_steps = len(set(step_descriptions))
-                                            total_steps = len(step_descriptions)
-                                            print(f"[EXCEL] Final test case '{tc_name}' has {total_steps} steps ({unique_steps} unique) after deduplication")
-    
-                                            excel_testcases.append(testcase_data)
-                                            print(f"[EXCEL] Successfully added test case '{tc_name}' with {len(testcase_data['test_steps'])} steps")
-                                        else:
-                                            print(f"[EXCEL] Skipped test case '{tc_name}' - no valid steps found")
-    
-                                # Store Excel data for later processing
+
                                 excel_files.append({
                                     'file_name': original_name,
                                     'testcases': excel_testcases
                                 })
-    
+
                                 print(f"[EXCEL] Successfully processed {len(excel_testcases)} test cases from {original_name}")
                                 brd_content += f"\n--- Excel file {original_name} processed with {len(excel_testcases)} test cases ---\n\n"
                             else:
@@ -472,13 +581,33 @@ def create_ai_blueprint(**deps):
     
                         except Exception as e:
                             print(f"[WARNING] Could not read file {original_name}: {str(e)}")
+                            if active_generation_mode == 'direct':
+                                direct_import_errors.append(f"{original_name}: {str(e)}")
                             continue
     
             conn.close()
     
+            if len(resolved_upload_modes) > 1:
+                return jsonify({'error': 'Please select files from only one flow at a time'}), 400
+
+            inferred_upload_mode = next(iter(resolved_upload_modes), None)
+            if generation_mode is None:
+                generation_mode = 'direct' if inferred_upload_mode == 'direct-implementation' else 'ai'
+
             # Check if we have Excel files with direct test case data
             print(f"[DEBUG] Excel files found: {len(excel_files)}")
-            if excel_files:
+            if generation_mode == 'direct':
+                all_testcases = list(direct_testcases)
+                for excel_file in excel_files:
+                    all_testcases.extend(excel_file['testcases'])
+                testcases = _merge_direct_testcases(all_testcases)
+                if not testcases:
+                    if direct_import_errors:
+                        return jsonify({
+                            'error': f"No valid structured test cases found. First parser issue: {direct_import_errors[0]}"
+                        }), 400
+                    return jsonify({'error': 'No valid structured test cases found in the selected files'}), 400
+            elif excel_files:
                 print(f"[EXCEL] Found {len(excel_files)} Excel files with direct test case data")
                 # Use Excel data directly instead of AI generation
                 all_testcases = []
@@ -487,7 +616,7 @@ def create_ai_blueprint(**deps):
     
                 if all_testcases:
                     print(f"[EXCEL] Using {len(all_testcases)} test cases directly from Excel files")
-                    testcases = all_testcases
+                    testcases = _merge_direct_testcases(all_testcases)
                 else:
                     return jsonify({'error': 'No valid test cases found in Excel files. Please ensure your Excel has columns for Test Case names and Test Step descriptions.'}), 400
             else:
@@ -495,110 +624,72 @@ def create_ai_blueprint(**deps):
                 if not brd_content.strip():
                     return jsonify({'error': 'No readable content found in BRD files'}), 400
     
-                ai_runtime = get_brd_runtime_config()
+                ai_runtime = get_brd_runtime_config(selected_model)
     
                 prompt = f"""
-                Based on the following Business Requirements Document (BRD) content, generate comprehensive test cases for software testing.
-    
-                BRD Content:
-                {brd_content[:10000]}  # Limit content to avoid token limits
-    
-                Please generate test cases in the following JSON format:
+                Generate QA test cases from the following BRD content and return JSON only.
+
+                BRD CONTENT:
+                {brd_content[:16000]}
+
+                OUTPUT JSON SHAPE:
                 {{
-                    "testcases": [
+                  "testcases": [
+                    {{
+                      "name": "Short but specific testcase title",
+                      "description": "Compact but detailed explanation of what is validated",
+                      "priority": "High|Medium|Low",
+                      "suite_type": "smoke|sanity|regression|general|automation|development",
+                      "test_steps": [
                         {{
-                            "name": "Test case name (clear and descriptive)",
-                            "description": "Detailed description of what this test case validates",
-                            "priority": "High/Medium/Low",
-                            "suite_type": "smoke/sanity/regression/general/automation/development",
-                            "test_steps": [
-                                {{
-                                    "step_no": 1,
-                                    "description": "Step description",
-                                    "expected_result": "Expected outcome"
-                                }}
-                            ]
+                          "step_no": 1,
+                          "description": "Concrete user or system action",
+                          "expected_result": "Observable validation result"
                         }}
-                    ]
+                      ]
+                    }}
+                  ]
                 }}
-    
-                Requirements:
-                1. Generate 5-15 test cases depending on the complexity of the BRD
-                2. Each test case should have a clear, descriptive name
-                3. Include detailed descriptions
-                4. Set appropriate priority levels (High for critical functionality, Medium for important features, Low for nice-to-have)
-                5. Assign appropriate suite_type based on test nature:
-                   - 'smoke': Critical path tests, basic functionality validation
-                   - 'sanity': Quick validation of essential features
-                   - 'regression': Comprehensive testing, integration tests
-                   - 'general': Standard functional tests
-                   - 'automation': Tests specifically for automation framework
-                   - 'development': Tests for development phase validation
-                6. Each test case should have 3-8 detailed test steps
-                7. Focus on functional testing, edge cases, and error scenarios
-                8. Ensure test cases are atomic and independent where possible
-    
-                Return only valid JSON, no additional text.
+
+                RULES:
+                1. Return valid JSON only.
+                2. Generate 6 to 14 testcases depending on requirement depth.
+                3. Each testcase must include 3 to 8 meaningful steps.
+                4. Cover workflow, validation, negative, and boundary scenarios when supported by the BRD.
+                5. Keep descriptions concise but detailed enough for implementation.
+                6. Do not invent fields outside the required JSON shape.
                 """
     
                 try:
                     ai_response = create_chat_completion(
-                        "You are an expert QA engineer who creates comprehensive test cases from business requirements.",
+                        "You are an expert QA engineer. Produce compact, implementation-ready JSON testcases from BRD content. The response must be valid JSON.",
                         prompt,
                         max_tokens=4000,
-                        temperature=0.3,
+                        selected_model=selected_model,
                     )
     
                     # Check if response is None or empty
                     if not ai_response:
-                        print("[ERROR] Groq API returned empty response")
-                        raise Exception("Groq API returned an empty response")
+                        print("[ERROR] OpenAI returned empty response")
+                        raise Exception("OpenAI returned an empty response")
     
                     ai_response = ai_response.strip()
     
                     # Handle potential empty response after stripping
                     if not ai_response:
-                        print("[ERROR] Groq API returned only whitespace")
-                        raise Exception("Groq API returned only whitespace")
+                        print("[ERROR] OpenAI returned only whitespace")
+                        raise Exception("OpenAI returned only whitespace")
     
                     print(f"[DEBUG] Raw AI response length: {len(ai_response)}")
                     print(f"[DEBUG] AI response starts with: {ai_response[:200]}...")
     
-                    # Clean up the response to ensure it's valid JSON
-                    if ai_response.startswith('```json'):
-                        ai_response = ai_response[7:]
-                    if ai_response.endswith('```'):
-                        ai_response = ai_response[:-3]
-                    ai_response = ai_response.strip()
-    
-                    # Final check for empty response after cleanup
-                    if not ai_response:
-                        print("[ERROR] Groq API response became empty after cleanup")
-                        raise Exception("Groq API response became empty after cleanup")
-    
-                    # Try to parse JSON, with better error handling
                     try:
-                        generated_data = json.loads(ai_response)
-                        print("[SUCCESS] Successfully parsed JSON response from Groq API")
+                        generated_data = _extract_json_payload(ai_response)
+                        print("[SUCCESS] Successfully parsed JSON response from OpenAI")
                     except json.JSONDecodeError as json_error:
                         print(f"[ERROR] JSON parsing failed: {str(json_error)}")
                         print(f"[DEBUG] Cleaned AI response: {ai_response[:500]}...")
-    
-                        # Try to extract JSON from response if it contains extra text
-                        json_start = ai_response.find('{')
-                        json_end = ai_response.rfind('}') + 1
-                        if json_start != -1 and json_end > json_start:
-                            try:
-                                json_content = ai_response[json_start:json_end]
-                                generated_data = json.loads(json_content)
-                                print("[INFO] Successfully extracted JSON from response")
-                            except json.JSONDecodeError as extract_error:
-                                print(f"[ERROR] Failed to extract JSON: {str(extract_error)}")
-                                print(f"[DEBUG] Extracted content: {json_content[:200]}...")
-                                raise Exception(f"Failed to parse JSON response after extraction: {ai_response[:200]}...")
-                        else:
-                            print("[ERROR] No JSON structure found in response")
-                            raise Exception(f"Invalid JSON response from Groq API - no JSON structure found: {ai_response[:200]}...")
+                        raise Exception(f"Invalid JSON response from OpenAI: {ai_response[:200]}...")
     
                     testcases = generated_data.get('testcases', [])
     
@@ -622,6 +713,7 @@ def create_ai_blueprint(**deps):
             cursor = conn.cursor()
     
             generated_testcases = []
+            model_used = ai_runtime.model if generation_mode == 'ai' else None
     
             for tc_data in testcases:
                     # Generate testcase_id
@@ -694,18 +786,23 @@ def create_ai_blueprint(**deps):
                         'testcase_id': testcase_id,
                         'name': tc_data['name'],
                         'description': tc_data['description'],
-                        'priority': tc_data['priority'],
+                        'priority': priority,
                         'steps_count': len(tc_data.get('test_steps', []))
                     })
     
             conn.commit()
             conn.close()
     
+            generation_summary = _build_generation_summary(testcases, model_used)
+
             return jsonify({
                     'success': True,
                     'message': f'Successfully generated {len(generated_testcases)} test cases from BRD documents',
                     'generated_testcases': generated_testcases,
-                    'brd_files_processed': len(brd_files)
+                    'brd_files_processed': len(brd_files),
+                    'generation_mode': generation_mode,
+                    'model_used': model_used,
+                    'generation_summary': generation_summary
                 }), 200
     
         except Exception as e:
@@ -714,5 +811,27 @@ def create_ai_blueprint(**deps):
             traceback.print_exc()
             return jsonify({'error': str(e)}), 500
     
+
+    @bp.route('/api/ai/generate-test-value', methods=['POST'])
+    def generate_test_value_route():
+        try:
+            data = request.get_json() or {}
+            value, model = generate_test_value(
+                element_name=str(data.get('element_name') or '').strip(),
+                test_step_description=str(data.get('test_step_description') or '').strip(),
+                action_type=str(data.get('action_type') or '').strip(),
+                page=str(data.get('page') or '').strip(),
+                selected_model=str(data.get('selected_model') or '').strip() or None,
+            )
+            return jsonify({
+                'value': value,
+                'source': 'ai',
+                'model': model,
+            })
+        except AIServiceError as e:
+            return jsonify({'error': str(e)}), 400
+        except Exception as e:
+            print(f"[ERROR] AI test value generation failed: {str(e)}")
+            return jsonify({'error': str(e)}), 500
 
     return bp

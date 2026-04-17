@@ -64,6 +64,7 @@ export type RequirementsAnalysisDashboardPage =
   | 'authorize-functions'
   | 'assigning-tests'
   | 'brd-upload'
+  | 'brd-upload-format'
   | 'brd-upload-document'
   | 'brd-upload-pdf'
   | 'brd-upload-excel'
@@ -71,12 +72,15 @@ export type RequirementsAnalysisDashboardPage =
   | 'execution-list'
   | 'execution-log-analysis';
 
+type BrdUploadMode = 'brd-generation' | 'direct-implementation';
+
 const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps> = ({
   initialPage = 'blocks',
   onFunctionSelect,
 }) => {
   const [currentPage, setCurrentPage] = useState<RequirementsAnalysisDashboardPage>(initialPage);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [selectedUploadMode, setSelectedUploadMode] = useState<BrdUploadMode>('brd-generation');
   const [uploadStatus, setUploadStatus] = useState<{[key: string]: 'idle' | 'uploading' | 'success' | 'error'}>({
     document: 'idle',
     pdf: 'idle',
@@ -121,10 +125,10 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
     }
   }, []);
 
-  // Load uploaded files when component mounts
+  // Load uploaded files for the selected flow
   useEffect(() => {
-    loadUploadedFiles();
-  }, []);
+    loadUploadedFiles(selectedUploadMode);
+  }, [selectedUploadMode]);
 
   // Load test executions when needed
   useEffect(() => {
@@ -378,6 +382,9 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
   };
 
   // Handle save/upload
+  const getUploadModeLabel = (mode: BrdUploadMode) =>
+    mode === 'brd-generation' ? 'BRD Test Generation [AI]' : 'Direct Test Implementation';
+
   const handleSave = async (fileType: string) => {
     const data = brdData[fileType];
     if (!data.file || !data.name.trim()) {
@@ -395,6 +402,8 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
       formData.append('file_type', fileType);
       formData.append('name', data.name);
       formData.append('description', data.description);
+      formData.append('upload_mode', selectedUploadMode);
+      formData.append('type', selectedUploadMode);
 
       const response = await fetch(`${API_BASE_URL}/api/brd/upload`, {
         method: 'POST',
@@ -414,11 +423,11 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
         }));
 
         // Reset file input
-        const fileInput = document.getElementById(`file-input-${fileType}`) as HTMLInputElement;
+        const fileInput = document.getElementById(`file-input-${selectedUploadMode}-${fileType}`) as HTMLInputElement;
         if (fileInput) fileInput.value = '';
 
         // Refresh the uploaded files list
-        await loadUploadedFiles();
+        await loadUploadedFiles(selectedUploadMode);
 
       } else {
         throw new Error(result.error || 'Upload failed');
@@ -430,9 +439,9 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
   };
 
   // Load uploaded files once and fan them out by type client-side
-  const loadUploadedFiles = async () => {
+  const loadUploadedFiles = async (uploadMode: BrdUploadMode) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/api/brd/files`, {
+      const response = await fetch(`${API_BASE_URL}/api/brd/files?upload_mode=${encodeURIComponent(uploadMode)}`, {
         method: 'GET',
       });
 
@@ -451,9 +460,9 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
   };
 
   // Handle file download
-  const handleDownload = async (fileId: number, fileName: string) => {
+  const handleDownload = async (fileId: number, fileName: string, uploadMode: BrdUploadMode = selectedUploadMode) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/api/brd/download/${fileId}`, {
+      const response = await fetch(`${API_BASE_URL}/api/brd/download/${fileId}?upload_mode=${encodeURIComponent(uploadMode)}`, {
         method: 'GET',
       });
 
@@ -476,19 +485,19 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
   };
 
   // Handle file delete
-  const handleDelete = async (fileId: number) => {
+  const handleDelete = async (fileId: number, uploadMode: BrdUploadMode = selectedUploadMode) => {
     if (!confirm('Are you sure you want to delete this file? This action cannot be undone.')) {
       return;
     }
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/brd/delete/${fileId}`, {
+      const response = await fetch(`${API_BASE_URL}/api/brd/delete/${fileId}?upload_mode=${encodeURIComponent(uploadMode)}`, {
         method: 'DELETE',
       });
 
       if (response.ok) {
         // Refresh the uploaded files list
-        await loadUploadedFiles();
+        await loadUploadedFiles(uploadMode);
       } else {
         console.error('Delete failed');
         alert('Failed to delete the file. Please try again.');
@@ -602,7 +611,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
             <div>
               <div className="p-4 border-b border-gray-200">
                 <Button variant="ghost" onClick={() => setCurrentPage('blocks')} className="mb-2">
-                  ← Back to Options
+                  Back to Options
                 </Button>
               </div>
               <div className="p-6">
@@ -620,17 +629,63 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
             <div>
               <div className="p-4 border-b border-gray-200">
                 <Button variant="ghost" onClick={() => setCurrentPage('blocks')} className="mb-2">
-                  ← Back to Options
+                  Back to Options
                 </Button>
               </div>
               <div className="p-6">
-                <h2 className="text-2xl font-bold text-gray-900 mb-6">BRD Upload</h2>
-                <p className="text-gray-600 mb-8">Select the file format to upload</p>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                <h2 className="text-2xl font-bold text-gray-900 mb-6">Upload Document</h2>
+                <p className="text-gray-600 mb-8">Choose which flow you want to continue with</p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   <Card
                     className="cursor-pointer hover:shadow-lg transition-shadow"
-                    onClick={() => setCurrentPage('brd-upload-document')}
+                    onClick={() => {
+                      setSelectedUploadMode('brd-generation');
+                      setCurrentPage('brd-upload-format');
+                    }}
                   >
+                    <CardContent className="p-6">
+                      <div className="flex items-center space-x-4">
+                        <FileText className="w-8 h-8 text-indigo-600" />
+                        <div>
+                          <h3 className="text-lg font-semibold">BRD Test Generation [AI]</h3>
+                          <p className="text-gray-600">Use AI to analyze the uploaded file and generate testcases</p>
+                        </div>
+                      </div>
+                    </CardContent>
+                  </Card>
+                  <Card
+                    className="cursor-pointer hover:shadow-lg transition-shadow"
+                    onClick={() => {
+                      setSelectedUploadMode('direct-implementation');
+                      setCurrentPage('brd-upload-format');
+                    }}
+                  >
+                    <CardContent className="p-6">
+                      <div className="flex items-center space-x-4">
+                        <FileText className="w-8 h-8 text-emerald-600" />
+                        <div>
+                          <h3 className="text-lg font-semibold">Direct Test Implementation</h3>
+                          <p className="text-gray-600">Import testcase content directly from the uploaded file</p>
+                        </div>
+                      </div>
+                    </CardContent>
+                  </Card>
+                </div>
+              </div>
+            </div>
+          )}
+          {currentPage === 'brd-upload-format' && (
+            <div>
+              <div className="p-4 border-b border-gray-200">
+                <Button variant="ghost" onClick={() => setCurrentPage('brd-upload')} className="mb-2">
+                  Back to Upload Options
+                </Button>
+              </div>
+              <div className="p-6">
+                <h2 className="text-2xl font-bold text-gray-900 mb-2">{getUploadModeLabel(selectedUploadMode)}</h2>
+                <p className="text-gray-600 mb-8">Select the file format to upload</p>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  <Card className="cursor-pointer hover:shadow-lg transition-shadow" onClick={() => setCurrentPage('brd-upload-document')}>
                     <CardContent className="p-6">
                       <div className="flex items-center space-x-4">
                         <FileText className="w-8 h-8 text-blue-600" />
@@ -641,10 +696,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                       </div>
                     </CardContent>
                   </Card>
-                  <Card
-                    className="cursor-pointer hover:shadow-lg transition-shadow"
-                    onClick={() => setCurrentPage('brd-upload-pdf')}
-                  >
+                  <Card className="cursor-pointer hover:shadow-lg transition-shadow" onClick={() => setCurrentPage('brd-upload-pdf')}>
                     <CardContent className="p-6">
                       <div className="flex items-center space-x-4">
                         <FileText className="w-8 h-8 text-red-600" />
@@ -655,10 +707,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                       </div>
                     </CardContent>
                   </Card>
-                  <Card
-                    className="cursor-pointer hover:shadow-lg transition-shadow"
-                    onClick={() => setCurrentPage('brd-upload-excel')}
-                  >
+                  <Card className="cursor-pointer hover:shadow-lg transition-shadow" onClick={() => setCurrentPage('brd-upload-excel')}>
                     <CardContent className="p-6">
                       <div className="flex items-center space-x-4">
                         <FileText className="w-8 h-8 text-green-600" />
@@ -676,12 +725,13 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
           {currentPage === 'brd-upload-document' && (
             <div>
               <div className="p-4 border-b border-gray-200">
-                <Button variant="ghost" onClick={() => setCurrentPage('brd-upload')} className="mb-2">
-                  ← Back to BRD Upload
+                <Button variant="ghost" onClick={() => setCurrentPage('brd-upload-format')} className="mb-2">
+                  Back to Format Selection
                 </Button>
               </div>
               <div className="p-6">
-                <h2 className="text-2xl font-bold text-gray-900 mb-6">Upload Document Files</h2>
+                <h2 className="text-2xl font-bold text-gray-900 mb-2">Upload Document Files</h2>
+                <p className="text-gray-600 mb-6">{getUploadModeLabel(selectedUploadMode)}</p>
                 <div className="overflow-x-auto">
                   <table className="min-w-full divide-y divide-gray-200">
                     <thead className="bg-gray-50">
@@ -714,7 +764,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                           <div className="flex flex-col space-y-2">
                             <input
-                              id="file-input-document"
+                              id={`file-input-${selectedUploadMode}-document`}
                               type="file"
                               accept=".doc,.docx"
                               onChange={(e) => handleFileSelect(e, 'document')}
@@ -764,7 +814,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                           </div>
                           <div className="flex items-center space-x-2">
                             <Button
-                              onClick={() => handleDownload(file.id, file.original_name)}
+                              onClick={() => handleDownload(file.id, file.original_name, file.upload_mode || selectedUploadMode)}
                               variant="outline"
                               size="sm"
                               className="flex items-center space-x-2"
@@ -773,7 +823,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                               <span>Download</span>
                             </Button>
                             <Button
-                              onClick={() => handleDelete(file.id)}
+                              onClick={() => handleDelete(file.id, file.upload_mode || selectedUploadMode)}
                               variant="outline"
                               size="sm"
                               className="flex items-center space-x-2 text-red-600 hover:text-red-700 hover:bg-red-50"
@@ -793,12 +843,13 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
           {currentPage === 'brd-upload-pdf' && (
             <div>
               <div className="p-4 border-b border-gray-200">
-                <Button variant="ghost" onClick={() => setCurrentPage('brd-upload')} className="mb-2">
-                  ← Back to BRD Upload
+                <Button variant="ghost" onClick={() => setCurrentPage('brd-upload-format')} className="mb-2">
+                  Back to Format Selection
                 </Button>
               </div>
               <div className="p-6">
-                <h2 className="text-2xl font-bold text-gray-900 mb-6">Upload PDF Files</h2>
+                <h2 className="text-2xl font-bold text-gray-900 mb-2">Upload PDF Files</h2>
+                <p className="text-gray-600 mb-6">{getUploadModeLabel(selectedUploadMode)}</p>
                 <div className="overflow-x-auto">
                   <table className="min-w-full divide-y divide-gray-200">
                     <thead className="bg-gray-50">
@@ -831,7 +882,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                           <div className="flex flex-col space-y-2">
                             <input
-                              id="file-input-pdf"
+                              id={`file-input-${selectedUploadMode}-pdf`}
                               type="file"
                               accept=".pdf"
                               onChange={(e) => handleFileSelect(e, 'pdf')}
@@ -881,7 +932,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                           </div>
                           <div className="flex items-center space-x-2">
                             <Button
-                              onClick={() => handleDownload(file.id, file.original_name)}
+                              onClick={() => handleDownload(file.id, file.original_name, file.upload_mode || selectedUploadMode)}
                               variant="outline"
                               size="sm"
                               className="flex items-center space-x-2"
@@ -890,7 +941,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                               <span>Download</span>
                             </Button>
                             <Button
-                              onClick={() => handleDelete(file.id)}
+                              onClick={() => handleDelete(file.id, file.upload_mode || selectedUploadMode)}
                               variant="outline"
                               size="sm"
                               className="flex items-center space-x-2 text-red-600 hover:text-red-700 hover:bg-red-50"
@@ -910,12 +961,13 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
           {currentPage === 'brd-upload-excel' && (
             <div>
               <div className="p-4 border-b border-gray-200">
-                <Button variant="ghost" onClick={() => setCurrentPage('brd-upload')} className="mb-2">
-                  ← Back to BRD Upload
+                <Button variant="ghost" onClick={() => setCurrentPage('brd-upload-format')} className="mb-2">
+                  Back to Format Selection
                 </Button>
               </div>
               <div className="p-6">
-                <h2 className="text-2xl font-bold text-gray-900 mb-6">Upload Excel Files</h2>
+                <h2 className="text-2xl font-bold text-gray-900 mb-2">Upload Excel Files</h2>
+                <p className="text-gray-600 mb-6">{getUploadModeLabel(selectedUploadMode)}</p>
                 <div className="overflow-x-auto">
                   <table className="min-w-full divide-y divide-gray-200">
                     <thead className="bg-gray-50">
@@ -948,7 +1000,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                           <div className="flex flex-col space-y-2">
                             <input
-                              id="file-input-excel"
+                              id={`file-input-${selectedUploadMode}-excel`}
                               type="file"
                               accept=".xlsx,.xls"
                               onChange={(e) => handleFileSelect(e, 'excel')}
@@ -998,7 +1050,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                           </div>
                           <div className="flex items-center space-x-2">
                             <Button
-                              onClick={() => handleDownload(file.id, file.original_name)}
+                              onClick={() => handleDownload(file.id, file.original_name, file.upload_mode || selectedUploadMode)}
                               variant="outline"
                               size="sm"
                               className="flex items-center space-x-2"
@@ -1007,7 +1059,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                               <span>Download</span>
                             </Button>
                             <Button
-                              onClick={() => handleDelete(file.id)}
+                              onClick={() => handleDelete(file.id, file.upload_mode || selectedUploadMode)}
                               variant="outline"
                               size="sm"
                               className="flex items-center space-x-2 text-red-600 hover:text-red-700 hover:bg-red-50"
@@ -1028,7 +1080,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
             <div>
               <div className="p-4 border-b border-gray-200">
                 <Button variant="ghost" onClick={() => setCurrentPage('blocks')} className="mb-2">
-                  ← Back to Options
+                  Back to Options
                 </Button>
               </div>
               <div className="p-6">
@@ -1040,7 +1092,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
             <div>
               <div className="p-4 border-b border-gray-200">
                 <Button variant="ghost" onClick={() => setCurrentPage('blocks')} className="mb-2">
-                  â† Back to Options
+                  Back to Options
                 </Button>
               </div>
               <div className="p-6">
@@ -1052,7 +1104,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
             <div>
               <div className="p-4 border-b border-gray-200">
                 <Button variant="ghost" onClick={() => setCurrentPage('blocks')} className="mb-2">
-                  ← Back to Options
+                  Back to Options
                 </Button>
               </div>
               <div className="p-6">
@@ -1094,7 +1146,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
             <div>
               <div className="p-4 border-b border-gray-200">
                 <Button variant="ghost" onClick={() => setCurrentPage('test-analysis')} className="mb-2">
-                  ← Back to Test Analysis
+                  Back to Test Analysis
                 </Button>
               </div>
               <div className="p-6">
@@ -1167,7 +1219,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
             <div>
               <div className="p-4 border-b border-gray-200">
                 <Button variant="ghost" onClick={() => setCurrentPage('execution-list')} className="mb-2">
-                  ← Back to Execution List
+                  Back to Execution List
                 </Button>
               </div>
               <div className="p-6">

@@ -2,7 +2,7 @@ import React from 'react';
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import Index from "./pages/Index";
 import NotFound from "./pages/NotFound";
 import Login from "./components/Login";
@@ -11,6 +11,7 @@ import Dashboard from "./components/Dashboard";
 import PendingUser from "./components/PendingUser";
 import { AuthSession } from "./auth/session";
 import { useAuth } from "./auth/useAuth";
+import { AnimatePresence, motion } from 'framer-motion';
 
 const App = () => {
   const { user, isAuthenticated, isLoading, completeLogin, logout } = useAuth();
@@ -30,11 +31,20 @@ const App = () => {
   if (isLoading) {
     return (
       <div className="min-h-screen mesh-gradient flex items-center justify-center">
-        <div className="relative">
-          <div className="absolute inset-0 bg-purple-600/20 rounded-full blur-xl animate-pulse-glow" />
+        <motion.div
+          className="relative"
+          initial={{ opacity: 0, scale: 0.8 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ type: 'spring', stiffness: 200, damping: 20 }}
+        >
+          <motion.div
+            className="absolute inset-0 bg-purple-600/20 rounded-full blur-xl"
+            animate={{ opacity: [0.3, 0.7, 0.3], scale: [0.95, 1.05, 0.95] }}
+            transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
+          />
           <div className="relative animate-spin-slow rounded-full h-20 w-20 border-2 border-transparent border-t-purple-500 border-r-cyan-500"></div>
           <div className="absolute inset-3 animate-spin-slow rounded-full border-2 border-transparent border-b-pink-500 border-l-violet-500" style={{ animationDirection: 'reverse', animationDuration: '5s' }}></div>
-        </div>
+        </motion.div>
       </div>
     );
   }
@@ -44,7 +54,47 @@ const App = () => {
       <TooltipProvider>
         <Toaster />
         <Sonner />
-        <Routes>
+        <AnimatedRoutes
+          isAuthenticated={isAuthenticated}
+          user={user}
+          handleLoginSuccess={handleLoginSuccess}
+          handleSignupSuccess={handleSignupSuccess}
+          handleEnterApp={handleEnterApp}
+          logout={logout}
+        />
+      </TooltipProvider>
+    </BrowserRouter>
+  );
+};
+
+/** Inner component so useLocation() is inside BrowserRouter */
+function AnimatedRoutes({
+  isAuthenticated,
+  user,
+  handleLoginSuccess,
+  handleSignupSuccess,
+  handleEnterApp,
+  logout,
+}: {
+  isAuthenticated: boolean;
+  user: any;
+  handleLoginSuccess: (s: AuthSession) => void;
+  handleSignupSuccess: () => void;
+  handleEnterApp: () => void;
+  logout: () => Promise<void>;
+}) {
+  const location = useLocation();
+
+  return (
+    <AnimatePresence mode="wait">
+      <motion.div
+        key={location.pathname}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.2, ease: 'easeInOut' }}
+      >
+        <Routes location={location}>
           <Route
             path="/login"
             element={
@@ -114,9 +164,9 @@ const App = () => {
           />
           <Route path="*" element={<NotFound />} />
         </Routes>
-      </TooltipProvider>
-    </BrowserRouter>
+      </motion.div>
+    </AnimatePresence>
   );
-};
+}
 
 export default App;

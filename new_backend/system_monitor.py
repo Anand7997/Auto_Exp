@@ -15,7 +15,6 @@ import pytz
 from datetime import datetime, timedelta
 from pathlib import Path
 from flask import jsonify, request
-from groq import Groq
 import re
 
 def format_timestamp(dt):

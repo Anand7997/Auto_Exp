@@ -31,6 +31,12 @@ interface TestStep {
   values: string;
 }
 
+interface PageRecord {
+  id: number;
+  page_name: string;
+  browser_url?: string;
+}
+
 type DevelopmentViewType = 'overview' | 'projects' | 'project-list' | 'modules' | 'testcases' | 'steps' | 'createpage';
 
 // Standalone component to avoid state reset on parent re-renders
@@ -44,9 +50,10 @@ const CreatePageSectionBlock: React.FC<{
   const [step, setStep] = useState<1 | 2>(1);
   const [objectName, setObjectName] = useState<string>("");
   const [xpath, setXpath] = useState<string>("");
+  const [browserUrl, setBrowserUrl] = useState<string>("");
   const [objects, setObjects] = useState<{ object_name: string; xpath: string }[]>([]);
   const [saving, setSaving] = useState<boolean>(false);
-  const [pages, setPages] = useState<{ id: number; page_name: string }[]>([]);
+  const [pages, setPages] = useState<PageRecord[]>([]);
   const [loadingPages, setLoadingPages] = useState<boolean>(false);
   const [existingObjects, setExistingObjects] = useState<{ id: number; object_name: string; xpath: string }[]>([]);
   const [loadingObjects, setLoadingObjects] = useState<boolean>(false);
@@ -108,6 +115,7 @@ const CreatePageSectionBlock: React.FC<{
     if (resetKey !== undefined) {
       setStep(1);
       setPageName("");
+      setBrowserUrl("");
       setObjects([]);
       setExistingObjects([]);
       setEditingId(null);
@@ -129,6 +137,7 @@ const CreatePageSectionBlock: React.FC<{
       if (!res.ok) throw new Error(data?.error || 'Failed to create page');
       toast({ title: 'Page Created', description: `"${pageName}" is ready. Click it to add objects.` });
       setPageName("");
+      setBrowserUrl("");
       await loadPages();
     } catch (e: any) {
       console.error('Create page error:', e);
@@ -136,14 +145,15 @@ const CreatePageSectionBlock: React.FC<{
     }
   };
 
-  const renamePage = async (id: number, current: string) => {
+  const renamePage = async (id: number, current: string, currentBrowserUrl: string = '') => {
     const newName = window.prompt('Enter new page name', current)?.trim();
-    if (!newName || newName === current) return;
+    if (!newName) return;
+    if (newName === current) return;
     try {
       const res = await fetch(buildApiUrl(`/api/page-names/${id}`), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ page_name: newName })
+        body: JSON.stringify({ page_name: newName, browser_url: currentBrowserUrl })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to rename page');
@@ -177,7 +187,9 @@ const CreatePageSectionBlock: React.FC<{
   };
 
   const openObjectsFor = async (name: string) => {
+    const selectedPage = pages.find((page) => page.page_name === name);
     setPageName(name);
+    setBrowserUrl(selectedPage?.browser_url || '');
     setStep(2);
     // Initialize with 10 blank rows for grid entry
     setObjects(Array.from({ length: 5 }, () => ({ object_name: '', xpath: '' })));
@@ -239,6 +251,7 @@ const CreatePageSectionBlock: React.FC<{
 
   const resetForm = () => {
     setPageName("");
+    setBrowserUrl("");
     setStep(1);
     setObjectName("");
     setXpath("");
@@ -295,12 +308,15 @@ const CreatePageSectionBlock: React.FC<{
 
     const handleXPathReceived = (event: CustomEvent) => {
       console.log('ðŸŽ¯ Custom event received:', event);
-      const { xpath, source, timestamp } = event.detail;
-      console.log('âœ… Object Creation: Received XPath from MapExtensionController:', { xpath, source, timestamp });
+      const { xpath, source, timestamp, page_url } = event.detail;
+      console.log('âœ… Object Creation: Received XPath from MapExtensionController:', { xpath, source, timestamp, page_url });
 
       if (xpath && typeof xpath === 'string' && xpath.trim().length > 0) {
         console.log('ðŸŽ¯ XPath validation passed:', xpath);
         setLastReceivedXPath(xpath);
+        if (typeof page_url === 'string' && /^https?:\/\//i.test(page_url.trim())) {
+          setBrowserUrl(page_url.trim());
+        }
 
         // Auto-populate the new object fields
         setNewObjectData(prev => ({
@@ -360,7 +376,7 @@ const CreatePageSectionBlock: React.FC<{
     });
   };
 
-  const handleImplementXPaths = (xpaths: Array<{element_name: string, xpath: string, page_name: string}>) => {
+  const handleImplementXPaths = (xpaths: Array<{element_name: string, xpath: string, page_name: string, page_url?: string}>) => {
     console.log('ðŸ”§ Implementing XPaths to objects:', xpaths);
 
     if (!xpaths || xpaths.length === 0) {
@@ -373,15 +389,23 @@ const CreatePageSectionBlock: React.FC<{
       object_name: xpathData.element_name,
       xpath: xpathData.xpath
     }));
+    const capturedBrowserUrl = xpaths
+      .map((xpathData) => String(xpathData.page_url || '').trim())
+      .find((url) => /^https?:\/\//i.test(url));
 
     console.log('âœ… Created new objects from XPaths:', newObjects);
 
     // Add to existing objects in the grid (prepend to beginning)
     setObjects(prev => [...newObjects, ...prev]);
+    if (capturedBrowserUrl) {
+      setBrowserUrl(capturedBrowserUrl);
+    }
 
     toast({
       title: "âœ… XPaths Implemented Successfully",
-      description: `Added ${xpaths.length} XPath(s) to objects`,
+      description: capturedBrowserUrl
+        ? `Added ${xpaths.length} XPath(s) to objects and captured the page URL`
+        : `Added ${xpaths.length} XPath(s) to objects`,
     });
   };
 
@@ -419,7 +443,7 @@ const CreatePageSectionBlock: React.FC<{
       const res = await fetch(buildApiUrl('/api/pages/bulk'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ page_name: trimmedPage, objects: validObjects }),
+        body: JSON.stringify({ page_name: trimmedPage, browser_url: browserUrl.trim(), objects: validObjects }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to save');
@@ -520,7 +544,7 @@ const CreatePageSectionBlock: React.FC<{
                             variant="outline"
                             size="sm"
                             className="text-blue-600 border-blue-200"
-                            onClick={(e) => { e.stopPropagation(); renamePage(p.id, p.page_name); }}
+                            onClick={(e) => { e.stopPropagation(); renamePage(p.id, p.page_name, p.browser_url || ''); }}
                           >
                             <Edit className="w-3 h-3 mr-1" /> Rename
                           </Button>
@@ -536,7 +560,10 @@ const CreatePageSectionBlock: React.FC<{
                       </div>
                     </div>
                     <div className="p-6 pt-0">
-                      <p className="text-gray-600 text-xs mb-3">Click to manage objects and XPaths</p>
+                      <p className="text-gray-600 text-xs mb-2">Click to manage objects and XPaths</p>
+                      {p.browser_url && (
+                        <p className="text-[11px] text-blue-700 break-all mb-3">URL: {p.browser_url}</p>
+                      )}
                       <Button className="bg-blue-500 hover:bg-blue-600" size="sm">Manage Objects</Button>
                     </div>
                   </div>
@@ -595,6 +622,15 @@ const CreatePageSectionBlock: React.FC<{
               </div>
             </div>
             <div className="p-6 pt-0 space-y-4">
+              <div className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3">
+                <div className="text-sm font-semibold text-amber-900">Default Browser Object: BROWSER</div>
+                <div className="mt-1 text-xs text-amber-800">
+                  URL is fetched automatically from the Chrome extension while capturing objects and saved at page level.
+                </div>
+                <div className="mt-2 rounded border border-amber-200 bg-white px-3 py-2 text-xs font-mono text-amber-900 break-all">
+                  {browserUrl || 'Waiting for URL from extension capture...'}
+                </div>
+              </div>
               {/* Objects grid: 10 editable rows at a time */}
             <div className="overflow-auto border rounded-md bg-white">
               <table className="min-w-full text-sm">
@@ -700,7 +736,11 @@ const CreatePageSectionBlock: React.FC<{
                                 const res = await fetch(buildApiUrl('/api/pages'), {
                                   method: 'POST',
                                   headers: { 'Content-Type': 'application/json' },
-                                  body: JSON.stringify({ page_name: pageName, objects: [{ object_name: name, xpath: xp }] })
+                                  body: JSON.stringify({
+                                    page_name: pageName,
+                                    browser_url: browserUrl.trim(),
+                                    objects: [{ object_name: name, xpath: xp }]
+                                  })
                                 });
                                 const data = await res.json();
                                 if (!res.ok) throw new Error(data?.error || 'Failed to add object');
@@ -897,6 +937,9 @@ const AutomationDevelopmentDashboard: React.FC<AutomationDevelopmentDashboardPro
             page: (step as any).page || '',
             element_name: step.element_name || '',
             action_type: step.action_type || 'CLICK',
+            assertion_type: (step as any).assertion_type || '',
+            secondary_action: (step as any).secondary_action || '',
+            secondary_value: (step as any).secondary_value || '',
             xpath: step.xpath || '',
             values: (step as any).values || '',
             project_name: selectedProject.name || selectedProject.project_name,
@@ -1292,6 +1335,9 @@ const AutomationDevelopmentDashboard: React.FC<AutomationDevelopmentDashboardPro
             page: (step as any).page || '',
             element_name: step.element_name || '',
             action_type: step.action_type || 'CLICK',
+            assertion_type: (step as any).assertion_type || '',
+            secondary_action: (step as any).secondary_action || '',
+            secondary_value: (step as any).secondary_value || '',
             xpath: step.xpath || '',
             values: (step as any).values || '',
             project_name: selectedProject?.name || selectedProject?.project_name,
@@ -1627,8 +1673,12 @@ const AutomationDevelopmentDashboard: React.FC<AutomationDevelopmentDashboardPro
                           tc_id: selectedTestCase?.name || 'TC001',
                           step_no: testSteps.length + 1,
                           test_step_description: `Step ${testSteps.length + 1}: `,
+                          page: '',
                           element_name: '',
                           action_type: 'CLICK',
+                          assertion_type: '',
+                          secondary_action: '',
+                          secondary_value: '',
                           xpath: '',
                           values: ''
                         };

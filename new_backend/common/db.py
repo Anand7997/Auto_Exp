@@ -29,3 +29,14 @@ def build_connection_string() -> str:
 
 def get_db_connection(autocommit: bool = True):
     return pyodbc.connect(build_connection_string(), autocommit=autocommit)
+
+
+def check_db_connection() -> tuple[bool, str | None]:
+    """Return whether the configured database is reachable."""
+    try:
+        conn = get_db_connection()
+    except pyodbc.Error as exc:
+        return False, str(exc)
+    else:
+        conn.close()
+        return True, None

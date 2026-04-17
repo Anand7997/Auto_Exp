@@ -5,15 +5,13 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Globe, Copy, Clipboard, RefreshCw, CheckCircle, AlertCircle, Download } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
-import { getStoredUserEmail } from '@/auth/session';
-
-const EXTENSION_SESSION_STORAGE_KEY = 'qatalyst_extension_session_id';
+import { getAccessToken, getRefreshToken, getStoredUserEmail } from '@/auth/session';
 
 interface MapExtensionControllerProps {
   onXPathAdd: (xpath: string) => void;
   isExtensionConnected: boolean;
   onConnectionChange: (connected: boolean) => void;
-  onImplementXPaths?: (xpaths: Array<{element_name: string, xpath: string, page_name: string}>) => void;
+  onImplementXPaths?: (xpaths: Array<{element_name: string, xpath: string, page_name: string, page_url?: string}>) => void;
 }
 
 const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
@@ -25,43 +23,41 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
 
   const { toast } = useToast();
   
-  // State for extension communication
   const [showInstructions, setShowInstructions] = useState(false);
   const [lastDetectedXPath, setLastDetectedXPath] = useState('');
   const [connectionStatus, setConnectionStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
-  // ✅ Session ID for grouping XPaths added in the same batch
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => {
-    // Initialize with a session ID on component mount so XPaths are always associated with a session
     return `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
   });
-  const heartbeatIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const heartbeatIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
   const getCurrentUserEmail = (): string => {
     return getStoredUserEmail() || 'extension_user';
   };
 
-  // Database integration state
-  const [storedXPaths, setStoredXPaths] = useState<Array<{id: number, element_name: string, xpath: string, page_name: string, created_at: string, session_id: string}>>([]);
+  const syncAuthSessionToExtension = () => {
+    window.postMessage({
+      type: 'QATALYST_SYNC_AUTH_SESSION',
+      access_token: getAccessToken(),
+      refresh_token: getRefreshToken(),
+      user_email: getCurrentUserEmail(),
+      timestamp: Date.now()
+    }, '*');
+  };
+
+  const [storedXPaths, setStoredXPaths] = useState<Array<{id: number, element_name: string, xpath: string, page_name: string, page_url?: string, page_domain?: string, created_at: string, session_id: string, user_email?: string}>>([]);
   const [isStoringToDB, setIsStoringToDB] = useState(false);
   const [isResettingXPaths, setIsResettingXPaths] = useState(false);
   const [isRefreshingXPaths, setIsRefreshingXPaths] = useState(false);
-  
-  // ⚡ Performance optimization: Cache for recent requests
   const [lastApiResponse, setLastApiResponse] = useState<any>(null);
   const [lastRefreshTime, setLastRefreshTime] = useState<number>(0);
-  const REFRESH_CACHE_DURATION = 3000; // 3 seconds cache
+  const REFRESH_CACHE_DURATION = 3000;
 
-  const persistSessionId = (sessionId: string) => {
-    setCurrentSessionId(sessionId);
-    window.localStorage.setItem(EXTENSION_SESSION_STORAGE_KEY, sessionId);
-  };
-
-  // Database integration functions
   const storeXPathToDatabase = async (xpath: string, elementName: string = 'Captured Element', pageName: string = 'Unknown Page', showToast: boolean = true) => {
     try {
       setIsStoringToDB(true);
       console.log('💾 [DEBUG] storeXPathToDatabase called with:', { xpath, elementName, pageName, sessionId: currentSessionId });
 
-      // Store the new XPath with session ID for grouping
       const apiUrl = buildApiUrl('/api/extension-xpaths');
       console.log('💾 [DEBUG] API URL:', apiUrl);
       const requestPayload = {
@@ -77,7 +73,9 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       const response = await fetch(apiUrl, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json'
+          'Content-Type': 'application/json',
+          ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
+          'X-User-Email': getCurrentUserEmail()
         },
         body: JSON.stringify(requestPayload)
       });
@@ -110,7 +108,7 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       }
 
       return result;
-    } catch (error) {
+    } catch (error: any) {
       console.error('❌ Error storing XPath to database:', error);
       if (showToast) {
         toast({
@@ -125,22 +123,18 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
     }
   };
 
-  // ✅ ULTRA-FAST XPath loading with intelligent caching
   const loadStoredXPaths = async (forceRefresh = false) => {
     const loadingStartTime = performance.now();
     const currentTime = Date.now();
     
     try {
       console.log('⚡ ULTRA-FAST LOAD: Starting XPath refresh...');
-      
-      // 🔥 IMMEDIATE UI FEEDBACK - Set refresh state
       setIsRefreshingXPaths(true);
       
-      // ⚡ CACHE CHECK - Use cached data if recent and not forced
       if (!forceRefresh && lastApiResponse && (currentTime - lastRefreshTime) < REFRESH_CACHE_DURATION) {
         console.log('⚡ Using cached data (age:', (currentTime - lastRefreshTime) + 'ms)');
         setIsRefreshingXPaths(false);
-        
+
         toast({
           title: "⚡ Instant Refresh",
           description: `Using cached data (${storedXPaths.length} XPaths)`,
@@ -150,32 +144,38 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
         return storedXPaths;
       }
       
-      const sessionId = currentSessionId || window.localStorage.getItem(EXTENSION_SESSION_STORAGE_KEY) || '';
-      const apiUrl = sessionId
-        ? buildApiUrl(`/api/extension-xpaths?session_id=${encodeURIComponent(sessionId)}`)
-        : buildApiUrl('/api/extension-xpaths');
+      const apiUrl = buildApiUrl('/api/extension-xpaths');
       console.log('🚀 Ultra-fast API call to:', apiUrl);
 
-      // Make the API call with aggressive timeout
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000); // 5 second timeout
-      
-      const response = await fetch(apiUrl, {
-        signal: controller.signal
-      });
-      
-      clearTimeout(timeoutId);
-      
-      if (!response.ok) {
-        const errorData = await response.json();
-        console.error('❌ API returned error:', errorData);
-        throw new Error(errorData.error || 'Failed to load XPaths from database');
-      }
+      const fetchForUser = async (userEmail: string) => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
 
-      const responseData = await response.json();
+        try {
+          const response = await fetch(apiUrl, {
+            signal: controller.signal,
+            headers: {
+              ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
+              'X-User-Email': userEmail
+            }
+          });
+
+          if (!response.ok) {
+            const errorData = await response.json();
+            console.error('❌ API returned error:', errorData);
+            throw new Error(errorData.error || 'Failed to load XPaths from database');
+          }
+
+          return response.json();
+        } finally {
+          clearTimeout(timeoutId);
+        }
+      };
+
+      const currentUserEmail = getCurrentUserEmail();
+      let responseData = await fetchForUser(currentUserEmail);
       console.log('⚡ Ultra-fast response received:', responseData);
       
-      // Process data ultra-fast
       let xpaths = [];
       
       if (Array.isArray(responseData)) {
@@ -183,33 +183,32 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       } else if (responseData?.xpaths && Array.isArray(responseData.xpaths)) {
         xpaths = responseData.xpaths;
       }
+
+      if (xpaths.length === 0 && currentUserEmail !== 'extension_user') {
+        console.log('🔁 No rows for logged-in user, retrying with extension_user');
+        responseData = await fetchForUser('extension_user');
+        if (Array.isArray(responseData)) {
+          xpaths = responseData;
+        } else if (responseData?.xpaths && Array.isArray(responseData.xpaths)) {
+          xpaths = responseData.xpaths;
+        }
+      }
       
-      // Sort ultra-fast using numeric timestamp comparison
       if (xpaths.length > 0) {
-        xpaths.sort((a, b) => {
+        xpaths.sort((a: any, b: any) => {
           const timeA = new Date(a.created_at).getTime();
           const timeB = new Date(b.created_at).getTime();
           return timeA - timeB;
         });
       }
       
-      // ⚡ CACHE THE RESPONSE
       setLastApiResponse(responseData);
       setLastRefreshTime(currentTime);
-      
-      // ⚡ INSTANT UI UPDATE - Update state immediately
       setStoredXPaths(xpaths);
-      if (xpaths.length > 0) {
-        const sessionIdFromData = xpaths[0]?.session_id || sessionId;
-        if (sessionIdFromData) {
-          persistSessionId(sessionIdFromData);
-        }
-      }
-      
+
       const loadingTime = Math.round(performance.now() - loadingStartTime);
       console.log(`⚡ ULTRA-FAST LOAD COMPLETE: ${xpaths.length} XPaths loaded in ${loadingTime}ms`);
       
-      // Show instant feedback
       if (loadingTime < 100) {
         toast({
           title: "⚡ Instant Refresh!",
@@ -225,11 +224,8 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       }
       
       return xpaths;
-    } catch (error) {
+    } catch (error: any) {
       console.error('❌ Error loading XPaths:', error);
-      const loadingTime = Math.round(performance.now() - loadingStartTime);
-      
-      // Don't clear UI on error - keep existing data
       setIsRefreshingXPaths(false);
       
       toast({
@@ -245,34 +241,23 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
     }
   };
 
-  // ✅ REMOVED: loadStoredXPathsBySession (no longer needed - session_id filtering removed)
-
-  // ✅ Delete all unimplemented XPaths (not session-specific)
   const deleteAllXPathsForSession = async (showToast: boolean = true) => {
     try {
       console.log('🗑️  Deleting all unimplemented XPaths from database');
-      
-      // Set resetting flag immediately to prevent auto-refresh from re-populating
       setIsResettingXPaths(true);
-      
-      // Clear the UI immediately without waiting for API response
       setStoredXPaths([]);
       console.log('✅ Cleared storedXPaths state immediately');
       
-      // ✅ Call DELETE using the correct endpoint
-      const sessionId = currentSessionId || window.localStorage.getItem(EXTENSION_SESSION_STORAGE_KEY) || '';
-      const clearUrl = sessionId
-        ? buildApiUrl(`/api/extension-xpaths/clear?session_id=${encodeURIComponent(sessionId)}`)
-        : buildApiUrl('/api/extension-xpaths/clear');
-      const response = await fetch(clearUrl, {
+      const response = await fetch(buildApiUrl('/api/extension-xpaths/clear'), {
         method: 'DELETE',
         headers: {
-          'Content-Type': 'application/json'
+          'Content-Type': 'application/json',
+          ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
+          'X-User-Email': getCurrentUserEmail()
         }
       });
 
       if (!response.ok) {
-        // Handle HTML error responses (like 405)
         const contentType = response.headers.get('content-type');
         if (contentType?.includes('application/json')) {
           const errorData = await response.json();
@@ -285,12 +270,8 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       const result = await response.json();
       console.log('✅ All unimplemented XPaths deleted from database:', result);
       
-      // ⚡ Clear cache immediately for instant UI update
       setLastApiResponse(null);
       setLastRefreshTime(0);
-      if (sessionId) {
-        window.localStorage.removeItem(EXTENSION_SESSION_STORAGE_KEY);
-      }
       
       if (showToast) {
         toast({
@@ -299,16 +280,15 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
         });
       }
       
-      // Reset the flag after a short delay to allow any pending refreshes to complete
       setTimeout(() => {
         setIsResettingXPaths(false);
         console.log('✅ Reset flag cleared, auto-refresh can resume');
       }, 1000);
       
       return result;
-    } catch (error) {
+    } catch (error: any) {
       console.error('❌ Error deleting XPaths:', error);
-      setIsResettingXPaths(false); // Clear flag on error
+      setIsResettingXPaths(false);
       
       if (showToast) {
         toast({
@@ -321,58 +301,36 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
     }
   };
 
-  // Enhanced message handler with database integration
   const handleMessage = (event: MessageEvent) => {
-    // Allow messages from extension (sent via window.postMessage with '*' origin)
-    // Extension messages will have origin !== window.location.origin, which is fine
-
     console.log('🌐 [DEBUG] Window message received:', event.data);
     console.log('🌐 [DEBUG] Message type:', event.data?.type);
     console.log('🌐 [DEBUG] Connection status:', connectionStatus);
     console.log('🌐 [DEBUG] Current session ID:', currentSessionId);
 
     try {
-      // Validate connection before processing any messages (except connection-related)
       const isXPathMessage = event.data?.type === 'XPATH_CAPTURED_FROM_EXTENSION' ||
                             event.data?.type === 'XPATH_BATCH_CAPTURED_FROM_EXTENSION';
-      const isConnectionMessage = event.data?.type === 'EXTENSION_STATUS' ||
-                                event.data?.type === 'TEST_MESSAGE' ||
-                                event.data?.type === 'CONNECT_FRONTEND' ||
-                                event.data?.type === 'FRONTEND_READY_FOR_XPATH' ||
-                                event.data?.type === 'PING';
 
-      console.log('🌐 [DEBUG] Is XPath message:', isXPathMessage);
-      console.log('🌐 [DEBUG] Is connection message:', isConnectionMessage);
-
-      // Auto-connect when XPath messages arrive from extension
       if (isXPathMessage && connectionStatus === 'disconnected') {
         console.log('✅ [DEBUG] Extension message received - auto-connecting...');
         setConnectionStatus('connected');
         onConnectionChange(true);
       }
 
-      // Handle extension XPath messages - match what extension actually sends
       if (event.data?.type === 'XPATH_CAPTURED_FROM_EXTENSION') {
-        const { xpath, source, timestamp } = event.data;
-        console.log('✅ [DEBUG] Received XPath from extension:', xpath, 'Source:', source, 'Time:', timestamp);
-        console.log('✅ [DEBUG] About to call storeXPathToDatabase');
+        const { xpath, timestamp } = event.data;
+        console.log('✅ [DEBUG] Received XPath from extension:', xpath, 'Time:', timestamp);
 
         if (xpath && typeof xpath === 'string' && xpath.trim().length > 0) {
           setLastDetectedXPath(xpath);
 
-          // Store to database first, then load to frontend
           storeXPathToDatabase(xpath, 'Captured Element from Extension', 'Extension Page', false)
+            .then(() => loadStoredXPaths(true))
             .then(() => {
-              // After successful storage, load from database
-              return loadStoredXPaths(true);
-            })
-            .then(() => {
-              // Emit custom event for TestStepsGrid to listen to
               window.dispatchEvent(new CustomEvent('xpath-captured-from-extension', {
                 detail: { xpath: xpath, source: 'extension-single', timestamp: timestamp }
               }));
 
-              // Forward to frontend via React component communication
               console.log('🔄 Calling onXPathAdd with:', xpath);
               onXPathAdd(xpath);
               setConnectionStatus('connected');
@@ -380,7 +338,6 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
             })
             .catch((error) => {
               console.error('❌ Error in XPath storage/loading process:', error);
-              // Fallback: still emit event even if storage fails
               window.dispatchEvent(new CustomEvent('xpath-captured-from-extension', {
                 detail: { xpath: xpath, source: 'extension-single', timestamp: timestamp }
               }));
@@ -392,54 +349,29 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
         }
       } else if (event.data?.type === 'XPATH_BATCH_SAVED_TO_DATABASE') {
         console.log('🎯 [DEBUG] RECEIVED XPATH_BATCH_SAVED_TO_DATABASE MESSAGE!');
-        console.log('🎯 [DEBUG] Extension saved XPaths to database, refreshing from DB...');
-        console.log('🎯 [DEBUG] Full event data:', JSON.stringify(event.data, null, 2));
-
-        if (event.data.session_id) {
-          persistSessionId(event.data.session_id);
-        }
-
-        // Load XPaths from database since extension saved them directly
-        loadStoredXPaths(true).then(() => {
-          console.log('✅ Successfully loaded XPaths from database after extension save');
-        }).catch((error) => {
+        loadStoredXPaths(true).catch((error) => {
           console.error('❌ Error loading XPaths from database:', error);
         });
 
       } else if (event.data?.type === 'XPATH_BATCH_CAPTURED_FROM_EXTENSION') {
         console.log('🎯 [DEBUG] RECEIVED XPATH_BATCH_CAPTURED_FROM_EXTENSION MESSAGE!');
-        console.log('🎯 [DEBUG] Full event data:', JSON.stringify(event.data, null, 2));
-        console.log('🎯 [DEBUG] Current session ID:', currentSessionId);
-        // Handle batch XPaths from extension - STORE TO DB FIRST, THEN LOAD TO FRONTEND
-        const { xpaths, source, timestamp } = event.data;
-        console.log('✅ Received batch XPaths from extension:', xpaths.length, 'XPaths');
-        console.log('✅ Batch XPaths details:', xpaths);
+        const { xpaths } = event.data;
 
         if (xpaths && Array.isArray(xpaths) && xpaths.length > 0) {
-          console.log('🚀 Starting to store batch XPaths to database...');
-          // First, store all XPaths to database
-          const storePromises = xpaths.map(async (xpathData, index) => {
-            console.log(`🔍 Processing XPath ${index + 1}:`, xpathData);
-            // Handle both old format (string) and new format (object)
+          const storePromises = xpaths.map(async (xpathData: any, index: number) => {
             let xpath, elementName, pageName;
             if (typeof xpathData === 'string') {
-              // Old format: xpath is string, elementNames in separate array
               xpath = xpathData;
               elementName = event.data.elementNames && event.data.elementNames[index] ? event.data.elementNames[index] : `Captured Element ${index + 1}`;
               pageName = 'Extension Page';
-              console.log(`📝 Old format - XPath: ${xpath}, Element: ${elementName}`);
             } else {
-              // New format: xpathData is object with xpath, elementName, pageName
               xpath = xpathData.xpath;
               elementName = xpathData.elementName || `Captured Element ${index + 1}`;
               pageName = xpathData.pageName || 'Extension Page';
-              console.log(`📝 New format - XPath: ${xpath}, Element: ${elementName}, Page: ${pageName}`);
             }
 
             try {
-              console.log(`💾 Calling storeXPathToDatabase for XPath ${index + 1} with session: ${currentSessionId}`);
               await storeXPathToDatabase(xpath, elementName, pageName);
-              console.log(`✅ Stored XPath ${index + 1} to database:`, elementName);
               return { success: true, xpath, elementName, index };
             } catch (error) {
               console.error(`❌ Error storing XPath ${index + 1}:`, error);
@@ -447,18 +379,13 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
             }
           });
 
-          // Wait for all storage operations to complete
           Promise.all(storePromises).then((results) => {
             const successful = results.filter(r => r.success);
             const failed = results.filter(r => !r.success);
 
             if (successful.length > 0) {
-              // After successful storage, load from database to frontend
-              console.log('🔄 Loading stored XPaths to frontend...');
               loadStoredXPaths(true).then(() => {
-                // Now emit events and update UI
-                successful.forEach(({ xpath, elementName, index }) => {
-                  // Emit custom event for TestStepsGrid to listen to
+                successful.forEach(({ xpath, index }) => {
                   window.dispatchEvent(new CustomEvent('xpath-captured-from-extension', {
                     detail: { xpath: xpath, source: 'extension-batch', index: index + 1, total: xpaths.length }
                   }));
@@ -504,14 +431,9 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
     }
   };
 
-  // Setup connection monitoring - SINGLE LISTENER ONLY
   useEffect(() => {
-    // Add message listener only once
+    syncAuthSessionToExtension();
     window.addEventListener('message', handleMessage);
-    const savedSessionId = window.localStorage.getItem(EXTENSION_SESSION_STORAGE_KEY);
-    if (savedSessionId) {
-      setCurrentSessionId(savedSessionId);
-    }
     console.log('✅ MapExtensionController: Message listener added');
     
     return () => {
@@ -521,9 +443,8 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       }
       console.log('🗑️ MapExtensionController: Message listener removed');
     };
-  }, []); // Remove connectionStatus dependency to prevent multiple listeners
+  }, []);
 
-  // ✅ Clear cache when new XPaths are added for instant UI updates
   useEffect(() => {
     if (storedXPaths.length > 0) {
       console.log('🗑️ Clearing cache due to new XPath data');
@@ -532,11 +453,9 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
     }
   }, [storedXPaths.length]);
 
-  // Clear extension data on component mount only
   useEffect(() => {
     console.log('🧹 Clearing extension-related localStorage data on mount');
     
-    // Clear ALL extension-related localStorage data to prevent dummy data
     try {
       const keysToClear = [
         'extension_captured_xpaths',
@@ -561,52 +480,26 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
     }
   }, []);
 
-  // ❌ REMOVED: Auto-load on component mount (Step 2 requirement)
-  // XPaths should NOT be loaded when the application starts
-  // They should only be shown when explicitly captured from the extension
-  // useEffect(() => {
-  //   loadStoredXPaths();
-  // }, []);
-
-  // ❌ REMOVED: Auto-refresh XPaths periodically (Step 2 requirement)
-  // XPaths should only be refreshed when the user clicks "Refresh from DB" button
-  // or when new XPaths are captured from the extension
-  // useEffect(() => {
-  //   if ((connectionStatus === 'connected' || isExtensionConnected) && !isResettingXPaths) {
-  //     const pollInterval = setInterval(() => {
-  //       console.log('🔄 MapExtensionController: Polling for new XPaths from database...');
-  //       loadStoredXPaths();
-  //     }, 3000); // Refresh every 3 seconds
-  //
-  //     return () => clearInterval(pollInterval);
-  //   }
-  // }, [connectionStatus, isExtensionConnected, isResettingXPaths]);
-
   const connectToExtension = () => {
     console.log('🔗 User initiated extension connection...');
     
-    // Prevent multiple clicks - check if already connected
     if (connectionStatus === 'connected' || connectionStatus === 'connecting') {
       console.log('⚠️ Connection already in progress or completed');
       return;
     }
     
-    // Generate a new unique session ID for this connection batch
     const newSessionId = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-    persistSessionId(newSessionId);
+    setCurrentSessionId(newSessionId);
     console.log('🎫 Generated new session ID:', newSessionId);
-    
-    // Set connection status to connecting immediately to prevent multiple clicks
     setConnectionStatus('connecting');
     
-    // Send connection message to extension
+    syncAuthSessionToExtension();
     window.postMessage({
       type: 'FRONTEND_READY_FOR_XPATH',
       session_id: newSessionId,
       timestamp: Date.now()
     }, '*');
     
-    // Also send direct connection message
     window.postMessage({
       type: 'CONNECT_FRONTEND',
       session_id: newSessionId,
@@ -618,15 +511,12 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       description: "Extension connection initiated. Ready to receive XPaths.",
     });
     
-    // Show instructions
     setShowInstructions(true);
     
-    // Clear any existing heartbeat and start new one
     if (heartbeatIntervalRef.current) {
       clearInterval(heartbeatIntervalRef.current);
     }
     
-    // Start heartbeat for connection maintenance
     heartbeatIntervalRef.current = setInterval(() => {
       window.postMessage({
         type: 'PING',
@@ -634,7 +524,6 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
       }, '*');
     }, 5000);
     
-    // Set to connected immediately - no timeout delays
     setConnectionStatus('connected');
     onConnectionChange(true);
     
@@ -659,28 +548,6 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
     });
   };
 
-  const testCommunication = async () => {
-    console.log('Testing extension communication...');
-    setConnectionStatus('connecting');
-    
-    // ✅ Send test message (no session_id needed)
-    window.postMessage({
-      type: 'TEST_MESSAGE',
-      message: 'Frontend communication test',
-      timestamp: Date.now()
-    }, '*');
-    
-    setTimeout(() => {
-      setConnectionStatus('connected');
-    }, 1000);
-    
-    toast({
-      title: "🧪 Test Communication Successful",
-      description: "Extension is ready. Use 'Add to TestSteps' from extension to send XPaths.",
-    });
-  };
-
-
   const getStatusIcon = () => {
     switch (connectionStatus) {
       case 'connected':
@@ -703,7 +570,6 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
     }
   };
 
-  // Implement button handler - auto-populate test steps with stored XPaths
   const handleImplementXPaths = async () => {
     if (!storedXPaths || storedXPaths.length === 0) {
       toast({
@@ -716,27 +582,24 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
 
     console.log('🔧 Implementing XPaths to test steps:', storedXPaths);
     
-    // Convert to the format expected by onImplementXPaths
     const xpathsToImplement = storedXPaths.map(xp => ({
       element_name: xp.element_name,
       xpath: xp.xpath,
-      page_name: xp.page_name
+      page_name: xp.page_name,
+      page_url: xp.page_url
     }));
 
     if (onImplementXPaths) {
       try {
-        // First implement the XPaths to test steps
         onImplementXPaths(xpathsToImplement);
-        
-        // Then automatically delete them from database (Step 3 requirement)
         console.log('🗑️ Auto-deleting XPaths after successful implementation...');
-        await deleteAllXPathsForSession(false); // Don't show toast since we'll show a combined message
+        await deleteAllXPathsForSession(false);
         
         toast({
           title: "✅ XPaths Implemented & Deleted",
           description: `Implemented ${xpathsToImplement.length} XPath(s) to test steps. Database has been cleared.`,
         });
-      } catch (error) {
+      } catch (error: any) {
         console.error('❌ Error during implementation process:', error);
         toast({
           title: "⚠️ Partial Success",
@@ -794,7 +657,6 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
           </div>
         ) : (
           <div className="space-y-4">
-            {/* Connection Status */}
             <div className="p-4 bg-white border border-gray-200 rounded-lg">
               <div className="flex items-center justify-between">
                 <h4 className="text-sm font-semibold text-gray-700 flex items-center">
@@ -804,10 +666,8 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
               </div>
             </div>
 
-            {/* Main XPath Display Section */}
             {storedXPaths.length > 0 ? (
               <div className="space-y-4">
-                {/* Stored XPaths Display */}
                 <div className="p-6 bg-gradient-to-r from-green-50 to-emerald-50 border-2 border-green-300 rounded-lg">
                   <h4 className="text-lg font-bold text-green-800 mb-4 flex items-center">
                     <CheckCircle className="w-6 h-6 mr-2 text-green-600" />
@@ -849,11 +709,13 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
                         <div className="text-xs text-gray-500">
                           📅 {new Date(xpathData.created_at).toLocaleString()}
                         </div>
+                        <div className="text-xs text-gray-500 mt-1">
+                          Domain: {xpathData.page_domain || 'Unknown Domain'}
+                        </div>
                       </div>
                     ))}
                   </div>
 
-                  {/* Implement Button */}
                   <div className="mt-6 pt-4 border-t-2 border-green-300 space-y-3">
                     <Button
                       onClick={handleImplementXPaths}
@@ -869,7 +731,6 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
                   </div>
                 </div>
 
-                {/* Quick Actions */}
                 <div className="flex gap-2">
                   <Button
                     onClick={() => loadStoredXPaths(true)}
@@ -910,7 +771,6 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
               </div>
             )}
 
-            {/* Instructions - Always show when connected */}
             {showInstructions && (
               <div className="p-4 bg-yellow-50 border border-yellow-200 rounded-lg">
                 <h5 className="font-semibold text-yellow-800 mb-2">📖 How to use:</h5>
@@ -928,7 +788,6 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
           </div>
         )}
         
-        {/* Quick Actions */}
         <div className="mt-4 pt-4 border-t border-gray-200">
           <div className="flex flex-wrap gap-2">
             <Button
@@ -961,7 +820,6 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
                   <RefreshCw className={`w-4 h-4 mr-2 ${isRefreshingXPaths ? 'animate-spin' : ''}`} />
                   {isRefreshingXPaths ? 'Fast Refresh...' : 'Fast Refresh'}
                 </Button>
-
               </>
             )}
           </div>

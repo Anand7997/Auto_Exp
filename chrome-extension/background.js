@@ -1,12 +1,157 @@
-importScripts('config.js');
-
 console.log('QA-talyst Extension: Background script loading at', new Date().toISOString());
 
 let panelState = {
   selectedXPaths: [],
-  captureMode: false,
-  lastSavedSessionId: null
+  captureMode: false
 };
+
+const EXTENSION_AUTH_STORAGE_KEY = 'qaTalystExtensionAuth';
+
+async function getStoredExtensionAuth() {
+  try {
+    const result = await chrome.storage.local.get([EXTENSION_AUTH_STORAGE_KEY]);
+    return result[EXTENSION_AUTH_STORAGE_KEY] || null;
+  } catch (error) {
+    console.warn('Failed to read stored extension auth:', error);
+    return null;
+  }
+}
+
+async function setStoredExtensionAuth(authState) {
+  try {
+    await chrome.storage.local.set({
+      [EXTENSION_AUTH_STORAGE_KEY]: authState
+    });
+  } catch (error) {
+    console.warn('Failed to persist extension auth:', error);
+  }
+}
+
+async function discoverAuthSessionFromTabs() {
+  try {
+    const tabs = await chrome.tabs.query({});
+    for (const tab of tabs) {
+      if (!tab?.id || !tab.url || !isInjectableUrl(tab.url)) {
+        continue;
+      }
+
+      try {
+        const results = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: () => {
+            try {
+              const rawSession = window.localStorage.getItem('qfast_session');
+              const rawUser = window.localStorage.getItem('qfast_user');
+              const parsedSession = rawSession ? JSON.parse(rawSession) : null;
+              const parsedUser = rawUser ? JSON.parse(rawUser) : null;
+
+              return {
+                accessToken: parsedSession?.access_token || null,
+                refreshToken: parsedSession?.refresh_token || null,
+                userEmail: parsedSession?.user?.email || parsedUser?.email || null
+              };
+            } catch (error) {
+              return null;
+            }
+          }
+        });
+
+        const session = results && results[0] ? results[0].result : null;
+        if (session?.accessToken) {
+          await setStoredExtensionAuth({
+            accessToken: session.accessToken,
+            refreshToken: session.refreshToken || null,
+            userEmail: session.userEmail || 'extension_user'
+          });
+          return session;
+        }
+      } catch (error) {
+        console.warn('Failed to inspect tab for auth session:', tab.url, error?.message || error);
+      }
+    }
+  } catch (error) {
+    console.warn('Failed to discover auth session from tabs:', error);
+  }
+
+  return null;
+}
+
+async function refreshAccessToken(refreshToken) {
+  const response = await fetch('http://localhost:5000/api/auth/refresh', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ refresh_token: refreshToken })
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Refresh failed: ${response.status} ${errorText}`);
+  }
+
+  return response.json();
+}
+
+async function buildAuthorizedRequestOptions(method, body, fallbackUserEmail) {
+  let authState = await getStoredExtensionAuth();
+  if (!authState?.accessToken) {
+    authState = await discoverAuthSessionFromTabs();
+  }
+  const headers = {
+    'Content-Type': 'application/json'
+  };
+
+  if (authState?.accessToken) {
+    headers.Authorization = `Bearer ${authState.accessToken}`;
+  }
+
+  if (authState?.userEmail || fallbackUserEmail) {
+    headers['X-User-Email'] = (authState?.userEmail || fallbackUserEmail || 'extension_user').toString();
+  }
+
+  return {
+    authState,
+    options: {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined
+    }
+  };
+}
+
+async function fetchWithAuthRetry(url, method, body, fallbackUserEmail) {
+  let { authState, options } = await buildAuthorizedRequestOptions(method, body, fallbackUserEmail);
+  let response = await fetch(url, options);
+
+  if (response.status !== 401) {
+    return response;
+  }
+
+  if (!authState?.refreshToken) {
+    authState = await discoverAuthSessionFromTabs();
+    if (!authState?.refreshToken && !authState?.accessToken) {
+      return response;
+    }
+    ({ options } = await buildAuthorizedRequestOptions(method, body, fallbackUserEmail));
+    response = await fetch(url, options);
+    if (response.status !== 401 || !authState?.refreshToken) {
+      return response;
+    }
+  }
+
+  const refreshedSession = await refreshAccessToken(authState.refreshToken);
+  authState = {
+    accessToken: refreshedSession.access_token || null,
+    refreshToken: refreshedSession.refresh_token || authState.refreshToken,
+    userEmail: refreshedSession.user?.email || authState.userEmail || fallbackUserEmail || 'extension_user'
+  };
+  await setStoredExtensionAuth(authState);
+
+  ({ options } = await buildAuthorizedRequestOptions(method, body, fallbackUserEmail));
+  response = await fetch(url, options);
+  return response;
+}
 
 chrome.runtime.onInstalled.addListener((details) => {
    console.log('QA-talyst Extension: Installed', details);
@@ -29,21 +174,6 @@ chrome.runtime.onInstalled.addListener((details) => {
 chrome.runtime.onStartup.addListener(() => {
    console.log('QA-talyst Extension: Started');
  });
-
-chrome.storage.local.get(['panelState']).then((result) => {
-  if (result.panelState && typeof result.panelState === 'object') {
-    panelState = { ...panelState, ...result.panelState };
-    console.log('Panel state restored from storage:', panelState);
-  }
-}).catch((error) => {
-  console.warn('Failed to restore panel state from storage:', error);
-});
-
-function persistPanelState() {
-  return chrome.storage.local.set({ panelState }).catch((error) => {
-    console.warn('Failed to persist panel state:', error);
-  });
-}
 
 // Handle keyboard commands
 chrome.commands.onCommand.addListener((command) => {
@@ -158,135 +288,6 @@ async function ensureContentScriptReady(tab) {
   }
 }
 
-async function getActiveTab() {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  return tabs && tabs[0] ? tabs[0] : null;
-}
-
-async function getActiveTabContext() {
-  const activeTab = await getActiveTab();
-  let domain = 'Unknown Domain';
-  try {
-    domain = activeTab?.url ? new URL(activeTab.url).hostname : 'Unknown Domain';
-  } catch (error) {
-    console.warn('Failed to resolve active tab domain:', error);
-  }
-
-  const fallback = {
-    tab: activeTab,
-    accessToken: null,
-    userEmail: 'extension_user',
-    page_url: activeTab?.url || 'Unknown URL',
-    page_name: activeTab?.title || 'Unknown Page',
-    page_domain: domain
-  };
-
-  if (!activeTab || !activeTab.id || !isInjectableUrl(activeTab.url)) {
-    return fallback;
-  }
-
-  try {
-    const result = await chrome.scripting.executeScript({
-      target: { tabId: activeTab.id },
-      func: () => {
-        const payload = {
-          accessToken: null,
-          userEmail: null,
-          page_url: window.location.href,
-          page_name: document.title || window.location.pathname || 'Unknown Page',
-          page_domain: window.location.hostname || 'Unknown Domain'
-        };
-
-        try {
-          const sessionRaw = window.localStorage.getItem('qfast_session');
-          if (sessionRaw) {
-            const session = JSON.parse(sessionRaw);
-            payload.accessToken = session?.access_token || null;
-            payload.userEmail = session?.user?.email || null;
-            return payload;
-          }
-        } catch (error) {
-          console.warn('Failed to parse qfast_session:', error);
-        }
-
-        try {
-          const legacyRaw = window.localStorage.getItem('qfast_user');
-          if (legacyRaw) {
-            const legacy = JSON.parse(legacyRaw);
-            payload.userEmail = legacy?.email || null;
-          }
-        } catch (error) {
-          console.warn('Failed to parse qfast_user:', error);
-        }
-
-        return payload;
-      }
-    });
-
-    const payload = result && result[0] ? result[0].result : null;
-    return {
-      tab: activeTab,
-      accessToken: payload?.accessToken || null,
-      userEmail: (payload?.userEmail || fallback.userEmail).toString().trim() || 'extension_user',
-      page_url: payload?.page_url || fallback.page_url,
-      page_name: payload?.page_name || fallback.page_name,
-      page_domain: payload?.page_domain || fallback.page_domain
-    };
-  } catch (error) {
-    console.warn('Failed to read active tab context:', error);
-    return fallback;
-  }
-}
-
-async function buildApiRequestOptions(method, body = null) {
-  const context = await getActiveTabContext();
-  const headers = {
-    'Content-Type': 'application/json'
-  };
-
-  if (context.accessToken) {
-    headers.Authorization = `Bearer ${context.accessToken}`;
-  }
-
-  return {
-    context,
-    options: {
-      method,
-      headers,
-      ...(body ? { body: JSON.stringify(body) } : {})
-    }
-  };
-}
-
-async function fetchStoredXpaths(sessionId = null) {
-  const effectiveSessionId = sessionId || panelState.lastSavedSessionId || null;
-  const { context, options } = await buildApiRequestOptions('GET');
-  const apiUrl = await getApiUrl(
-    effectiveSessionId
-      ? `/api/extension-xpaths?session_id=${encodeURIComponent(effectiveSessionId)}`
-      : '/api/extension-xpaths'
-  );
-
-  const response = await fetch(apiUrl, options);
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`HTTP ${response.status}: ${errorText}`);
-  }
-
-  const result = await response.json();
-  const xpaths = Array.isArray(result?.xpaths) ? result.xpaths : [];
-  panelState.selectedXPaths = xpaths;
-  panelState.lastSavedSessionId = effectiveSessionId;
-  await persistPanelState();
-
-  return {
-    success: true,
-    xpaths,
-    session_id: effectiveSessionId,
-    user_email: result?.user_email || context.userEmail
-  };
-}
-
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   console.log('Background received:', request.action);
 
@@ -295,7 +296,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.type === 'saveState') {
       panelState = { ...panelState, ...request.data };
       console.log('Panel state saved:', panelState);
-      void persistPanelState();
       if (sendResponse) sendResponse({ success: true, panelState: panelState });
       return;
     }
@@ -304,6 +304,19 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       console.log('Panel state retrieved:', panelState);
       if (sendResponse) sendResponse(panelState);
       return;
+    }
+
+    if (request.action === 'SYNC_AUTH_SESSION') {
+      void setStoredExtensionAuth({
+        accessToken: request.access_token || null,
+        refreshToken: request.refresh_token || null,
+        userEmail: (request.user_email || 'extension_user').toString()
+      }).then(() => {
+        if (sendResponse) {
+          sendResponse({ success: true });
+        }
+      });
+      return true;
     }
 
     // PING_CONTENT_SCRIPT
@@ -329,7 +342,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     // START_CAPTURE
     if (request.action === 'START_CAPTURE') {
       panelState.captureMode = true;
-      void persistPanelState();
       chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
         if (tabs[0] && tabs[0].id) {
           console.log('Sending START_CAPTURE to tab:', tabs[0].url);
@@ -364,7 +376,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     // STOP_CAPTURE
     if (request.action === 'STOP_CAPTURE') {
       panelState.captureMode = false;
-      void persistPanelState();
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         if (tabs[0] && tabs[0].id) {
           console.log('Sending STOP_CAPTURE to tab:', tabs[0].url);
@@ -389,6 +400,18 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === 'ELEMENT_CAPTURED') {
       console.log('Element captured, forwarding to side panel');
 
+      if (request.xpathData && request.xpathData.xpath) {
+        const captureId = request.xpathData.id || `${request.xpathData.elementName || request.xpathData.element_name || 'Captured Element'}|${request.xpathData.xpath}`;
+        const exists = panelState.selectedXPaths.some((item) => {
+          const itemId = item.id || `${item.elementName || item.element_name || 'Captured Element'}|${item.xpath || ''}`;
+          return itemId === captureId;
+        });
+
+        if (!exists) {
+          panelState.selectedXPaths = [request.xpathData, ...panelState.selectedXPaths];
+        }
+      }
+
       // Send to side panel via runtime message
       chrome.runtime.sendMessage({
         action: 'ELEMENT_CAPTURED',
@@ -411,7 +434,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     // CAPTURE_MODE_CHANGED
     if (request.action === 'CAPTURE_MODE_CHANGED') {
       panelState.captureMode = request.active || false;
-      void persistPanelState();
       if (sendResponse) sendResponse({ success: true });
       return;
     }
@@ -419,75 +441,75 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     // SAVE_XPATHS_TO_BACKEND
     if (request.action === 'SAVE_XPATHS_TO_BACKEND') {
       console.log('Saving XPaths to backend API:', request.xpaths);
-      const requestedSessionId = request.session_id || panelState.lastSavedSessionId || `sidepanel_session_${Date.now()}`;
+      const userEmail = (request.user_email || request.userEmail || 'extension_user').toString().trim() || 'extension_user';
 
-      (async () => {
-        try {
-          const { context, options } = await buildApiRequestOptions('POST', null);
-          const userEmail = (request.user_email || request.userEmail || context.userEmail || 'extension_user').toString().trim() || 'extension_user';
-          const enrichedXpaths = (request.xpaths || []).map(xpath => ({
-            ...xpath,
-            element_name: xpath.element_name || xpath.elementName || xpath.object_name || 'Captured Element',
-            elementName: xpath.elementName || xpath.element_name || xpath.object_name || 'Captured Element',
-            object_name: xpath.object_name || xpath.element_name || xpath.elementName || 'Captured Element',
-            page_name: xpath.page_name || context.page_name || 'Unknown Page',
-            page_url: xpath.page_url || context.page_url || 'Unknown URL',
-            page_domain: xpath.page_domain || context.page_domain || 'Unknown Domain'
-          }));
+      const enrichedXpaths = (request.xpaths || [])
+        .map((xpath) => ({
+          element_name: xpath.element_name || xpath.elementName || xpath.object_name || 'Captured Element',
+          xpath: xpath.xpath || '',
+          page_name: xpath.page_name || 'Unknown Page',
+          page_url: xpath.page_url || 'Unknown URL',
+          page_domain: xpath.page_domain || 'Unknown Domain'
+        }))
+        .filter((xpath) => xpath.element_name && xpath.xpath);
 
-          const requestData = {
-            xpaths: enrichedXpaths,
-            session_id: requestedSessionId,
-            user_email: userEmail
-          };
-          const apiUrl = await getApiUrl('/api/extension-xpaths');
-          const response = await fetch(apiUrl, {
-            ...options,
-            body: JSON.stringify(requestData)
-          });
+      const apiUrl = 'http://localhost:5000/api/extension-xpaths';
+      const requestData = {
+        xpaths: enrichedXpaths,
+        session_id: request.session_id,
+        user_email: userEmail
+      };
 
-          console.log('API Response status:', response.status);
-          if (response.ok) {
-            const result = await response.json();
+      fetchWithAuthRetry(apiUrl, 'POST', requestData, userEmail)
+      .then(response => {
+        console.log('API Response status:', response.status);
+        if (response.ok) {
+          return response.json().then(result => {
             console.log('XPaths saved successfully:', result);
-            panelState.selectedXPaths = Array.isArray(result?.stored_xpaths) && result.stored_xpaths.length
-              ? result.stored_xpaths
-              : enrichedXpaths;
-            panelState.lastSavedSessionId = result?.session_id || requestedSessionId;
-            await persistPanelState();
+
+            chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
+              const activeTab = tabs && tabs[0];
+              if (activeTab && activeTab.id) {
+                const ready = await ensureContentScriptReady(activeTab);
+                if (ready.success) {
+                  chrome.tabs.sendMessage(activeTab.id, {
+                    action: 'XPATH_BATCH_SAVED_TO_DATABASE',
+                    session_id: result.session_id || request.session_id,
+                    count: result.stored_count || enrichedXpaths.length,
+                    stored_xpaths: result.stored_xpaths || [],
+                    user_email: result.user_email || userEmail,
+                    timestamp: new Date().toISOString()
+                  }).catch((relayError) => {
+                    console.warn('Failed to relay saved XPaths to page:', relayError);
+                  });
+                } else {
+                  console.warn('Skipping page relay because content script is unavailable:', ready.error);
+                }
+              }
+            });
+
             if (sendResponse) {
               sendResponse({
                 success: true,
-                session_id: panelState.lastSavedSessionId,
-                stored_xpaths: panelState.selectedXPaths
+                session_id: result.session_id || request.session_id,
+                stored_count: result.stored_count || enrichedXpaths.length,
+                stored_xpaths: result.stored_xpaths || []
               });
             }
-            return;
-          }
-
-          const errorText = await response.text();
-          console.error('Failed to save XPaths:', response.status, errorText);
-          if (sendResponse) sendResponse({ success: false, error: `HTTP ${response.status}: ${errorText}` });
-        } catch (error) {
-          console.error('Error saving XPaths:', error);
-          if (sendResponse) sendResponse({ success: false, error: error.message });
+          });
+        } else {
+          return response.text().then(errorText => {
+            console.error('Failed to save XPaths:', response.status, errorText);
+            if (sendResponse) sendResponse({ success: false, error: `HTTP ${response.status}: ${errorText}` });
+          });
         }
-      })();
+      })
+      .catch(error => {
+        console.error('Error saving XPaths:', error);
+        if (sendResponse) sendResponse({ success: false, error: error.message });
+      });
 
       return true; // Keep message channel open for async response
-    }
-
-    if (request.action === 'LOAD_XPATHS_FROM_BACKEND') {
-      (async () => {
-        try {
-          const result = await fetchStoredXpaths(request.session_id || null);
-          if (sendResponse) sendResponse(result);
-        } catch (error) {
-          console.error('Failed to load XPaths from backend:', error);
-          if (sendResponse) sendResponse({ success: false, error: error.message });
-        }
-      })();
-      return true;
     }
 
     // BULK_VALIDATE_SELECTORS
