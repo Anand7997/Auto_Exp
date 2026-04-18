@@ -105,10 +105,20 @@
   body {
     @apply bg-background text-foreground;
     font-family: "Inter", "Public Sans", "Segoe UI", "Helvetica Neue", sans-serif;
-    font-feature-settings: "rlig" 1, "calt" 1;
+    font-feature-settings: "rlig" 1, "calt" 1, "cv11" 1;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    letter-spacing: -0.011em;
   }
+
+  h1, h2, h3, h4, h5, h6 {
+    letter-spacing: -0.025em;
+    font-weight: 600;
+  }
+
+  h1 { @apply text-2xl sm:text-3xl; }
+  h2 { @apply text-xl sm:text-2xl; }
+  h3 { @apply text-lg sm:text-xl; }
 
   /* Custom scrollbar */
   ::-webkit-scrollbar {
@@ -383,6 +393,158 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  /* ── Premium SaaS surface utilities ───────────────────────────── */
+  .surface-interactive {
+    @apply rounded-xl border border-border/60 bg-card shadow-sm;
+    transition: box-shadow 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+  }
+  .surface-interactive:hover {
+    @apply shadow-md border-border;
+    transform: translateY(-1px);
+  }
+  .surface-interactive:active {
+    transform: translateY(0) scale(0.995);
+  }
+
+  .surface-section {
+    @apply rounded-2xl border border-border/40 bg-card/80 backdrop-blur-sm;
+  }
+
+  /* ── Premium badge styles ─────────────────────────────────────── */
+  .badge-success {
+    @apply inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium;
+    background-color: hsl(150 60% 94%);
+    color: hsl(150 70% 30%);
+    border: 1px solid hsl(150 50% 80%);
+  }
+  .dark .badge-success {
+    background-color: hsl(150 40% 12%);
+    color: hsl(150 70% 60%);
+    border-color: hsl(150 35% 22%);
+  }
+
+  .badge-warning {
+    @apply inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium;
+    background-color: hsl(45 90% 92%);
+    color: hsl(32 80% 30%);
+    border: 1px solid hsl(45 70% 75%);
+  }
+  .dark .badge-warning {
+    background-color: hsl(45 40% 12%);
+    color: hsl(45 80% 60%);
+    border-color: hsl(45 35% 22%);
+  }
+
+  .badge-danger {
+    @apply inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium;
+    background-color: hsl(0 80% 95%);
+    color: hsl(0 70% 40%);
+    border: 1px solid hsl(0 50% 82%);
+  }
+  .dark .badge-danger {
+    background-color: hsl(0 40% 12%);
+    color: hsl(0 70% 60%);
+    border-color: hsl(0 35% 25%);
+  }
+
+  .badge-info {
+    @apply inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium;
+    background-color: hsl(217 80% 95%);
+    color: hsl(217 70% 40%);
+    border: 1px solid hsl(217 50% 82%);
+  }
+  .dark .badge-info {
+    background-color: hsl(217 50% 12%);
+    color: hsl(217 80% 65%);
+    border-color: hsl(217 40% 25%);
+  }
+
+  .badge-purple {
+    @apply inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium;
+    background-color: hsl(262 60% 95%);
+    color: hsl(262 60% 40%);
+    border: 1px solid hsl(262 40% 82%);
+  }
+  .dark .badge-purple {
+    background-color: hsl(262 40% 12%);
+    color: hsl(262 70% 65%);
+    border-color: hsl(262 35% 25%);
+  }
+
+  /* ── Standardized button-action for inline action buttons ──────── */
+  .btn-action {
+    @apply inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg;
+    @apply border transition-all duration-150;
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2;
+    @apply disabled:opacity-50 disabled:pointer-events-none;
+    @apply active:scale-[0.97];
+  }
+  .btn-action-primary {
+    @apply btn-action bg-primary text-primary-foreground border-primary/80;
+    @apply hover:bg-primary/90 hover:shadow-sm;
+  }
+  .btn-action-success {
+    @apply btn-action bg-emerald-600 text-white border-emerald-600/80;
+    @apply hover:bg-emerald-500 hover:shadow-sm;
+  }
+  .btn-action-danger {
+    @apply btn-action bg-red-600 text-white border-red-600/80;
+    @apply hover:bg-red-500 hover:shadow-sm;
+  }
+  .btn-action-ghost {
+    @apply btn-action border-border/60 bg-transparent text-muted-foreground;
+    @apply hover:bg-secondary hover:text-foreground hover:border-border;
+  }
+
+  /* ── Premium table styles ─────────────────────────────────────── */
+  .table-premium {
+    @apply w-full text-sm;
+  }
+  .table-premium thead {
+    @apply border-b border-border/60;
+  }
+  .table-premium thead th {
+    @apply px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground;
+  }
+  .table-premium tbody tr {
+    @apply border-b border-border/30 transition-colors duration-150;
+  }
+  .table-premium tbody tr:hover {
+    @apply bg-muted/30;
+  }
+  .table-premium tbody tr:last-child {
+    @apply border-b-0;
+  }
+  .table-premium tbody td {
+    @apply px-4 py-3.5;
+  }
+
+  /* ── Page header pattern ──────────────────────────────────────── */
+  .page-header {
+    @apply mb-8;
+  }
+  .page-header h1,
+  .page-header h2 {
+    @apply text-foreground font-bold tracking-tight;
+  }
+  .page-header p {
+    @apply text-muted-foreground text-sm mt-1;
+  }
+
+  /* ── Empty state pattern ──────────────────────────────────────── */
+  .empty-state {
+    @apply flex flex-col items-center justify-center py-16 text-center;
+  }
+  .empty-state svg {
+    @apply w-12 h-12 text-muted-foreground/40 mb-4;
+  }
+  .empty-state h3 {
+    @apply text-sm font-semibold text-foreground mb-1;
+  }
+  .empty-state p {
+    @apply text-sm text-muted-foreground;
+  }
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -520,8 +682,14 @@
 }
 
 /* ── Dialog / overlay backgrounds ───────────────────────────────── */
-.dark .bg-gray-600.bg-opacity-50 {
+.dark .bg-gray-600.bg-opacity-50,
+.dark .bg-gray-600\/50 {
   background-color: hsl(0 0% 0% / 0.6);
+}
+
+/* ── Dark mode bg-gray-900 (terminal panels) ────────────────────── */
+.dark .bg-gray-900 {
+  background-color: hsl(225 30% 5%);
 }
 
 /* ── ExcelUploadSidebar and similar fixed panels ────────────────── */

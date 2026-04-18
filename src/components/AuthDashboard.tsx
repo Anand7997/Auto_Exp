@@ -1,19 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { AlertTriangle, Settings, ShieldCheck, UserCheck } from 'lucide-react';
+import { AlertTriangle, Settings, ShieldCheck, UserCheck, ChevronRight, ArrowLeft, Shield } from 'lucide-react';
 import { useAuth } from '@/auth/useAuth';
 import { getStoredUser } from '@/auth/session';
 import AuthorizeUsers from './AuthorizeUsers';
 import AuthorizeFunctions from './AuthorizeFunctions';
 import OwnershipAssignmentPanel from './OwnershipAssignmentPanel';
+import { motion } from '@/components/ui/motion';
 
 interface CurrentUser {
   id: number;
   username: string;
   email: string;
   role?: string;
-  last_login: string;
+  last_login?: string | null;
 }
 
 export type AuthDashboardPage =
@@ -54,97 +55,101 @@ const AuthDashboard: React.FC<AuthDashboardProps> = ({
 
   if (!canAccessAuth) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="text-center">
-          <AlertTriangle className="w-12 h-12 text-red-500 mx-auto mb-4" />
-          <h2 className="text-2xl font-bold text-gray-900 mb-2">Access Denied</h2>
-          <p className="text-gray-600">You are not allowed to access AUTH.</p>
-        </div>
+      <div className="min-h-[60vh] flex items-center justify-center">
+        <motion.div
+          className="text-center max-w-sm"
+          initial={{ opacity: 0, scale: 0.95 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ type: 'spring', stiffness: 200, damping: 20 }}
+        >
+          <div className="w-14 h-14 rounded-2xl bg-red-500/10 flex items-center justify-center mx-auto mb-4">
+            <AlertTriangle className="w-7 h-7 text-red-500" />
+          </div>
+          <h2 className="text-xl font-bold text-foreground mb-2">Access Denied</h2>
+          <p className="text-muted-foreground text-sm">You are not allowed to access AUTH.</p>
+        </motion.div>
       </div>
     );
   }
 
-  return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="mb-8">
-          <h2 className="text-2xl font-bold text-gray-900 mb-2">AUTH Dashboard</h2>
-          <p className="text-gray-600 mb-8">
-            Manage user access, function permissions, and legacy ownership assignments
-          </p>
-        </div>
+  const authCards = [
+    { key: 'authorize-users' as AuthDashboardPage, icon: UserCheck, bg: 'bg-blue-600', label: 'Authorize Users', desc: 'Approve users and manage their roles', show: canManageUsers },
+    { key: 'authorize-functions' as AuthDashboardPage, icon: Settings, bg: 'bg-indigo-600', label: 'Authorize Functions', desc: 'Control access to platform functions', show: canManagePermissions },
+    { key: 'assigning-tests' as AuthDashboardPage, icon: ShieldCheck, bg: 'bg-emerald-600', label: 'Assigning Tests', desc: 'Assign legacy projects, modules, and test cases', show: canManagePermissions },
+  ];
 
-        <div className="bg-white shadow rounded-lg">
-          {currentPage === 'blocks' && (
-            <div className="p-8">
-              <h2 className="text-2xl font-bold text-gray-900 mb-6">AUTH</h2>
-              <p className="text-gray-600 mb-8">Choose an authorization or ownership task</p>
-              <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
-                {canManageUsers && (
-                  <Card
-                    className="cursor-pointer hover:shadow-lg transition-shadow"
-                    onClick={() => setCurrentPage('authorize-users')}
-                  >
-                    <CardContent className="p-6">
-                      <div className="flex items-center space-x-4">
-                        <UserCheck className="w-8 h-8 text-blue-600" />
-                        <div>
-                          <h3 className="text-lg font-semibold">Authorize Users</h3>
-                          <p className="text-gray-600">Approve users and manage their roles</p>
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                )}
-                {canManagePermissions && (
-                  <Card
-                    className="cursor-pointer hover:shadow-lg transition-shadow"
-                    onClick={() => setCurrentPage('authorize-functions')}
-                  >
-                    <CardContent className="p-6">
-                      <div className="flex items-center space-x-4">
-                        <Settings className="w-8 h-8 text-indigo-600" />
-                        <div>
-                          <h3 className="text-lg font-semibold">Authorize Functions</h3>
-                          <p className="text-gray-600">Control access to platform functions</p>
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                )}
-                {canManagePermissions && (
-                  <Card
-                    className="cursor-pointer hover:shadow-lg transition-shadow"
-                    onClick={() => setCurrentPage('assigning-tests')}
-                  >
-                    <CardContent className="p-6">
-                      <div className="flex items-center space-x-4">
-                        <ShieldCheck className="w-8 h-8 text-emerald-600" />
-                        <div>
-                          <h3 className="text-lg font-semibold">Assigning Tests</h3>
-                          <p className="text-gray-600">Assign legacy projects, modules, and test cases</p>
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                )}
-              </div>
+  return (
+    <div className="min-h-screen">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {/* Header */}
+        <motion.div
+          className="page-header"
+          initial={{ opacity: 0, y: -12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ type: 'spring', stiffness: 120, damping: 14 }}
+        >
+          <div className="flex items-center gap-3 mb-1">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-purple-600 flex items-center justify-center shadow-md">
+              <Shield className="w-5 h-5 text-white" />
             </div>
+            <div>
+              <h2 className="text-2xl font-bold text-foreground">AUTH Dashboard</h2>
+              <p className="text-muted-foreground text-sm">Manage user access, function permissions, and ownership controls</p>
+            </div>
+          </div>
+        </motion.div>
+
+        <div className="surface-section overflow-hidden">
+          {currentPage === 'blocks' && (
+            <motion.div
+              className="p-6 sm:p-8"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ type: 'spring', stiffness: 120, damping: 16 }}
+            >
+              <p className="text-muted-foreground text-sm mb-6">Choose an authorization or ownership task</p>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                {authCards.filter(c => c.show).map((card) => {
+                  const Icon = card.icon;
+                  return (
+                    <Card
+                      key={card.key}
+                      className="group surface-interactive cursor-pointer"
+                      onClick={() => setCurrentPage(card.key)}
+                    >
+                      <CardContent className="p-5">
+                        <div className="flex items-start gap-4">
+                          <div className={`w-10 h-10 rounded-xl ${card.bg} flex items-center justify-center shadow-sm flex-shrink-0 group-hover:scale-105 transition-transform`}>
+                            <Icon className="w-5 h-5 text-white" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <h3 className="text-sm font-semibold text-foreground mb-1">{card.label}</h3>
+                            <p className="text-xs text-muted-foreground leading-relaxed">{card.desc}</p>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-muted-foreground/30 group-hover:text-muted-foreground/60 group-hover:translate-x-0.5 transition-all flex-shrink-0 mt-1" />
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            </motion.div>
           )}
 
           {currentPage === 'authorize-users' && canManageUsers && (
             <div>
-              <div className="p-4 border-b border-gray-200">
-                <Button variant="ghost" onClick={() => setCurrentPage('blocks')} className="mb-2">
+              <div className="px-5 py-3 border-b border-border/40 flex items-center">
+                <Button variant="ghost" size="sm" onClick={() => setCurrentPage('blocks')} className="rounded-lg text-sm gap-1.5">
+                  <ArrowLeft className="w-4 h-4" />
                   Back to AUTH
                 </Button>
               </div>
-              <div className="p-6">
+              <div className="p-5 sm:p-6">
                 {currentUser ? (
                   <AuthorizeUsers currentUser={currentUser} />
                 ) : (
-                  <div className="text-center py-8">
-                    <p className="text-gray-500">Loading user information...</p>
+                  <div className="empty-state">
+                    <p className="text-muted-foreground">Loading user information...</p>
                   </div>
                 )}
               </div>
@@ -153,12 +158,13 @@ const AuthDashboard: React.FC<AuthDashboardProps> = ({
 
           {currentPage === 'authorize-functions' && canManagePermissions && (
             <div>
-              <div className="p-4 border-b border-gray-200">
-                <Button variant="ghost" onClick={() => setCurrentPage('blocks')} className="mb-2">
+              <div className="px-5 py-3 border-b border-border/40 flex items-center">
+                <Button variant="ghost" size="sm" onClick={() => setCurrentPage('blocks')} className="rounded-lg text-sm gap-1.5">
+                  <ArrowLeft className="w-4 h-4" />
                   Back to AUTH
                 </Button>
               </div>
-              <div className="p-6">
+              <div className="p-5 sm:p-6">
                 <AuthorizeFunctions onFunctionSelect={onFunctionSelect} />
               </div>
             </div>
@@ -166,12 +172,13 @@ const AuthDashboard: React.FC<AuthDashboardProps> = ({
 
           {currentPage === 'assigning-tests' && canManagePermissions && (
             <div>
-              <div className="p-4 border-b border-gray-200">
-                <Button variant="ghost" onClick={() => setCurrentPage('blocks')} className="mb-2">
+              <div className="px-5 py-3 border-b border-border/40 flex items-center">
+                <Button variant="ghost" size="sm" onClick={() => setCurrentPage('blocks')} className="rounded-lg text-sm gap-1.5">
+                  <ArrowLeft className="w-4 h-4" />
                   Back to AUTH
                 </Button>
               </div>
-              <div className="p-6">
+              <div className="p-5 sm:p-6">
                 <OwnershipAssignmentPanel />
               </div>
             </div>

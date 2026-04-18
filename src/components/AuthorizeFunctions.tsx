@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { buildApiUrl } from '../config/api';
+import { ChevronRight, Info, Users, AlertCircle } from 'lucide-react';
 
 interface Function {
   id: string;
@@ -83,80 +84,68 @@ const AuthorizeFunctions: React.FC<AuthorizeFunctionsProps> = ({ onFunctionSelec
   if (loading) {
     return (
       <div className="flex justify-center items-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
+        <div className="relative">
+          <div className="animate-spin rounded-full h-10 w-10 border-2 border-transparent border-t-primary border-r-primary/40"></div>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-3xl font-bold text-gray-900">Function Authorization</h1>
-          <p className="text-gray-600 mt-1">Click on function blocks to manage user assignments</p>
-        </div>
+      <div className="page-header">
+        <h1 className="text-2xl font-bold text-foreground">Function Authorization</h1>
+        <p className="text-muted-foreground text-sm">Click on function blocks to manage user assignments</p>
       </div>
 
       {error && (
-        <div className="bg-red-50 border border-red-200 rounded-md p-4">
-          <div className="flex">
-            <div className="flex-shrink-0">
-              <svg className="h-5 w-5 text-red-400" viewBox="0 0 20 20" fill="currentColor">
-                <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-              </svg>
-            </div>
-            <div className="ml-3">
-              <p className="text-sm text-red-800">{error}</p>
-            </div>
-          </div>
+        <div className="rounded-xl border border-red-500/20 bg-red-500/5 p-4 flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-red-500 flex-shrink-0 mt-0.5" />
+          <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
         </div>
       )}
 
       {/* Functions Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {functions.map((func) => (
           <Card
             key={func.id}
-            className="cursor-pointer transition-all duration-200 hover:shadow-lg"
+            className="group surface-interactive cursor-pointer"
             onClick={() => handleFunctionClick(func)}
           >
-            <CardHeader>
-              <CardTitle className="flex items-center space-x-3">
-                <div className={`flex-shrink-0 h-10 w-10 rounded-lg ${func.color} flex items-center justify-center`}>
+            <CardContent className="p-5">
+              <div className="flex items-start gap-4">
+                <div className={`flex-shrink-0 h-10 w-10 rounded-xl ${func.color} flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform`}>
                   <span className="text-white font-bold text-sm">{func.icon.charAt(0)}</span>
                 </div>
-                <div>
-                  <h3 className="text-lg font-medium text-gray-900">{func.name}</h3>
-                  <p className="text-sm text-gray-500">{func.description}</p>
+                <div className="flex-1 min-w-0">
+                  <h3 className="text-sm font-semibold text-foreground mb-0.5">{func.name}</h3>
+                  <p className="text-xs text-muted-foreground leading-relaxed">{func.description}</p>
                 </div>
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="flex items-center justify-center">
-                <Badge variant="outline" className="bg-blue-50 text-blue-700 text-lg px-4 py-2">
-                  {getFunctionAssignments(func.id).length} Users Assigned
-                </Badge>
+                <ChevronRight className="w-4 h-4 text-muted-foreground/30 group-hover:text-muted-foreground/60 group-hover:translate-x-0.5 transition-all flex-shrink-0 mt-1" />
+              </div>
+              <div className="mt-4 pt-3 border-t border-border/30">
+                <div className="flex items-center gap-2">
+                  <Users className="w-3.5 h-3.5 text-muted-foreground/50" />
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {getFunctionAssignments(func.id).length} Users Assigned
+                  </span>
+                </div>
               </div>
             </CardContent>
           </Card>
         ))}
       </div>
 
-      <div className="bg-blue-50 border border-blue-200 rounded-md p-4">
-        <div className="flex">
-          <div className="flex-shrink-0">
-            <svg className="h-5 w-5 text-blue-400" viewBox="0 0 20 20" fill="currentColor">
-              <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clipRule="evenodd" />
-            </svg>
-          </div>
-          <div className="ml-3">
-            <h3 className="text-sm font-medium text-blue-800">How to use</h3>
-            <div className="mt-2 text-sm text-blue-700">
-              <p>Click on any function block to navigate to the user management page.</p>
-              <p className="mt-1">There you can assign and remove users from the selected function.</p>
-            </div>
-          </div>
+      <div className="rounded-xl border border-blue-500/15 bg-blue-500/5 p-4 flex items-start gap-3">
+        <Info className="w-5 h-5 text-blue-500 flex-shrink-0 mt-0.5" />
+        <div>
+          <h3 className="text-sm font-medium text-foreground">How to use</h3>
+          <p className="text-sm text-muted-foreground mt-1">
+            Click on any function block to navigate to the user management page.
+            There you can assign and remove users from the selected function.
+          </p>
         </div>
       </div>
     </div>

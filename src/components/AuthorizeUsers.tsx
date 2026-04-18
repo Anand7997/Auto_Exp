@@ -7,7 +7,7 @@ import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Plus, Edit, Trash2, UserCheck, UserX, Save } from 'lucide-react';
+import { Plus, Edit, Trash2, UserCheck, UserX, Save, Users, AlertCircle } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 
 interface User {
@@ -25,7 +25,7 @@ interface CurrentUser {
   username: string;
   email: string;
   role?: string;
-  last_login: string;
+  last_login?: string | null;
 }
 
 interface AuthorizeUsersProps {
@@ -268,93 +268,90 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
   if (loading) {
     return (
       <div className="flex justify-center items-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
+        <div className="relative">
+          <div className="animate-spin rounded-full h-10 w-10 border-2 border-transparent border-t-primary border-r-primary/40"></div>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-gray-900">User Authorization</h1>
-        <p className="mt-2 text-gray-600">Manage user approvals and role assignments</p>
+    <div className="max-w-7xl mx-auto">
+      <div className="page-header">
+        <h1 className="text-2xl font-bold text-foreground">User Authorization</h1>
+        <p className="text-muted-foreground text-sm">Manage user approvals and role assignments</p>
       </div>
 
       {error && (
-        <div className="mb-6 bg-red-50 border border-red-200 rounded-md p-4">
-          <div className="flex">
-            <div className="flex-shrink-0">
-              <svg className="h-5 w-5 text-red-400" viewBox="0 0 20 20" fill="currentColor">
-                <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-              </svg>
-            </div>
-            <div className="ml-3">
-              <p className="text-sm text-red-800">{error}</p>
-            </div>
-          </div>
+        <div className="mb-6 rounded-xl border border-red-500/20 bg-red-500/5 p-4 flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-red-500 flex-shrink-0 mt-0.5" />
+          <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
         </div>
       )}
 
-      <div className="bg-white shadow overflow-hidden sm:rounded-md">
-         <div className="px-4 py-5 sm:px-6 border-b border-gray-200">
-           <div className="flex justify-between items-center">
-             <div>
-               <h3 className="text-lg leading-6 font-medium text-gray-900">All Users</h3>
-               <p className="mt-1 text-sm text-gray-500">Review and manage user access</p>
-             </div>
-             <Button onClick={() => setShowCreateModal(true)} className="bg-blue-600 hover:bg-blue-700">
-               <Plus className="w-4 h-4 mr-2" />
-               Add User
-             </Button>
-           </div>
-         </div>
+      <div className="surface-section overflow-hidden">
+        <div className="px-5 py-4 border-b border-border/40">
+          <div className="flex justify-between items-center">
+            <div>
+              <h3 className="text-base font-semibold text-foreground">All Users</h3>
+              <p className="text-sm text-muted-foreground mt-0.5">Review and manage user access</p>
+            </div>
+            <Button onClick={() => setShowCreateModal(true)} className="btn-action-primary">
+              <Plus className="w-4 h-4" />
+              Add User
+            </Button>
+          </div>
+        </div>
 
-        <ul className="divide-y divide-gray-200">
+        <ul className="divide-y divide-border/30">
           {users.map((user) => (
-            <li key={user.id} className="px-4 py-4 sm:px-6">
-              <div className="flex items-center justify-between">
+            <li key={user.id} className="px-5 py-4 hover:bg-muted/20 transition-colors">
+              <div className="flex items-center justify-between gap-4">
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center">
                     <div className="flex-shrink-0">
-                      <div className="h-10 w-10 rounded-full bg-gray-300 flex items-center justify-center">
-                        <span className="text-sm font-medium text-gray-700">
+                      <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-primary/20 to-primary/5 border border-primary/10 flex items-center justify-center">
+                        <span className="text-sm font-semibold text-primary">
                           {user.username.charAt(0).toUpperCase()}
                         </span>
                       </div>
                     </div>
-                    <div className="ml-4">
-                      <div className="text-sm font-medium text-gray-900">{user.username}</div>
-                      <div className="text-sm text-gray-500">{user.email}</div>
+                    <div className="ml-3">
+                      <div className="text-sm font-semibold text-foreground">{user.username}</div>
+                      <div className="text-xs text-muted-foreground">{user.email}</div>
                     </div>
                   </div>
                 </div>
 
-                <div className="flex items-center space-x-4">
-                  <div className="flex flex-col items-end space-y-1">
-                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${getStatusBadge(user.status)}`}>
+                <div className="flex items-center gap-3">
+                  <div className="flex flex-col items-end gap-1">
+                    <span className={`${
+                      user.status === 'Approved' ? 'badge-success' :
+                      user.status === 'Pending' ? 'badge-warning' : 'badge-danger'
+                    }`}>
                       {user.status}
                     </span>
                     {user.role && (
-                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${getRoleBadge(user.role)}`}>
+                      <span className={user.role === 'Admin' ? 'badge-purple' : 'badge-info'}>
                         {user.role}
                       </span>
                     )}
                   </div>
 
-                  <div className="flex space-x-2">
+                  <div className="flex gap-1.5">
                     {user.status === 'Pending' && (
                       <>
                         <button
                           onClick={() => openRoleModal(user)}
                           disabled={processingUser === user.id}
-                          className="inline-flex items-center px-3 py-1 border border-transparent text-sm leading-4 font-medium rounded-md text-white bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 disabled:opacity-50"
+                          className="btn-action-success"
                         >
                           {processingUser === user.id ? 'Processing...' : 'Approve'}
                         </button>
                         <button
                           onClick={() => handleRejectUser(user.id)}
                           disabled={processingUser === user.id}
-                          className="inline-flex items-center px-3 py-1 border border-transparent text-sm leading-4 font-medium rounded-md text-white bg-red-600 hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 disabled:opacity-50"
+                          className="btn-action-danger"
                         >
                           {processingUser === user.id ? 'Processing...' : 'Reject'}
                         </button>
@@ -363,25 +360,25 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
                     <button
                       onClick={() => handleEditUser(user)}
                       disabled={processingUser === user.id}
-                      className="inline-flex items-center px-3 py-1 border border-transparent text-sm leading-4 font-medium rounded-md text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50"
+                      className="btn-action-ghost"
                     >
-                      <Edit className="w-4 h-4 mr-1" />
+                      <Edit className="w-3.5 h-3.5" />
                       Edit
                     </button>
                     <button
                       onClick={() => handleDeleteUser(user.id)}
                       disabled={processingUser === user.id}
-                      className="inline-flex items-center px-3 py-1 border border-transparent text-sm leading-4 font-medium rounded-md text-white bg-red-600 hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 disabled:opacity-50"
+                      className="btn-action-ghost text-red-500 hover:text-red-600 hover:bg-red-500/10 hover:border-red-500/20"
                     >
-                      <Trash2 className="w-4 h-4 mr-1" />
+                      <Trash2 className="w-3.5 h-3.5" />
                       Delete
                     </button>
                   </div>
                 </div>
               </div>
 
-              <div className="mt-2 text-sm text-gray-500">
-                <div className="flex space-x-4">
+              <div className="mt-2 text-xs text-muted-foreground">
+                <div className="flex gap-4 tabular-nums">
                   <span>Created: {user.created_at ? new Date(user.created_at).toLocaleDateString() : 'N/A'}</span>
                   {user.last_login && (
                     <span>Last Login: {new Date(user.last_login).toLocaleDateString()}</span>
@@ -393,66 +390,59 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
         </ul>
 
         {users.length === 0 && (
-          <div className="text-center py-12">
-            <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197m13.5-9a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z" />
-            </svg>
-            <h3 className="mt-2 text-sm font-medium text-gray-900">No users found</h3>
-            <p className="mt-1 text-sm text-gray-500">No users have registered yet.</p>
+          <div className="empty-state">
+            <Users className="w-12 h-12" />
+            <h3>No users found</h3>
+            <p>No users have registered yet.</p>
           </div>
         )}
       </div>
 
       {/* Role Selection Modal */}
       {showRoleModal && selectedUserForApproval && (
-        <div className="fixed inset-0 bg-gray-600 bg-opacity-50 overflow-y-auto h-full w-full z-50">
-          <div className="relative top-20 mx-auto p-5 border w-96 shadow-lg rounded-md bg-white">
-            <div className="mt-3">
-              <h3 className="text-lg font-medium text-gray-900 mb-4">
-                Approve User: {selectedUserForApproval.username}
-              </h3>
-              <div className="mb-4">
-                <label className="block text-sm font-medium text-gray-700 mb-2">
-                  Select Role
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm overflow-y-auto h-full w-full z-50 flex items-start justify-center pt-20">
+          <div className="relative w-full max-w-sm mx-4 surface-section shadow-2xl p-6">
+            <h3 className="text-base font-semibold text-foreground mb-4">
+              Approve User: {selectedUserForApproval.username}
+            </h3>
+            <div className="mb-5">
+              <label className="block text-sm font-medium text-foreground/80 mb-2">
+                Select Role
+              </label>
+              <div className="space-y-2">
+                <label className="flex items-center gap-2.5 p-3 rounded-xl border border-border/60 cursor-pointer hover:bg-secondary/30 transition-colors">
+                  <input
+                    type="radio"
+                    value="User"
+                    checked={selectedRole === 'User'}
+                    onChange={(e) => setSelectedRole(e.target.value as 'User' | 'Admin')}
+                    className="accent-primary"
+                  />
+                  <span className="text-sm text-foreground">User - Standard access to dashboard</span>
                 </label>
-                <div className="space-y-2">
-                  <label className="flex items-center">
-                    <input
-                      type="radio"
-                      value="User"
-                      checked={selectedRole === 'User'}
-                      onChange={(e) => setSelectedRole(e.target.value as 'User' | 'Admin')}
-                      className="mr-2"
-                    />
-                    <span className="text-sm">User - Standard access to dashboard</span>
-                  </label>
-                  <label className="flex items-center">
-                    <input
-                      type="radio"
-                      value="Admin"
-                      checked={selectedRole === 'Admin'}
-                      onChange={(e) => setSelectedRole(e.target.value as 'User' | 'Admin')}
-                      className="mr-2"
-                    />
-                    <span className="text-sm">Admin - Full administrative access</span>
-                  </label>
-                </div>
+                <label className="flex items-center gap-2.5 p-3 rounded-xl border border-border/60 cursor-pointer hover:bg-secondary/30 transition-colors">
+                  <input
+                    type="radio"
+                    value="Admin"
+                    checked={selectedRole === 'Admin'}
+                    onChange={(e) => setSelectedRole(e.target.value as 'User' | 'Admin')}
+                    className="accent-primary"
+                  />
+                  <span className="text-sm text-foreground">Admin - Full administrative access</span>
+                </label>
               </div>
-              <div className="flex justify-end space-x-3">
-                <button
-                  onClick={closeRoleModal}
-                  className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 border border-gray-300 rounded-md hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-gray-500"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleApproveUser}
-                  disabled={processingUser === selectedUserForApproval.id}
-                  className="px-4 py-2 text-sm font-medium text-white bg-green-600 border border-transparent rounded-md hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 disabled:opacity-50"
-                >
-                  {processingUser === selectedUserForApproval.id ? 'Approving...' : 'Approve'}
-                </button>
-              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={closeRoleModal} className="rounded-lg">
+                Cancel
+              </Button>
+              <button
+                onClick={handleApproveUser}
+                disabled={processingUser === selectedUserForApproval.id}
+                className="btn-action-success"
+              >
+                {processingUser === selectedUserForApproval.id ? 'Approving...' : 'Approve'}
+              </button>
             </div>
           </div>
         </div>
@@ -466,7 +456,7 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
           </DialogHeader>
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Username</label>
+              <label className="block text-sm font-medium text-foreground/80 mb-1">Username</label>
               <Input
                 value={newUser.username}
                 onChange={(e) => setNewUser({...newUser, username: e.target.value})}
@@ -474,7 +464,7 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
+              <label className="block text-sm font-medium text-foreground/80 mb-1">Email</label>
               <Input
                 type="email"
                 value={newUser.email}
@@ -483,7 +473,7 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Role</label>
+              <label className="block text-sm font-medium text-foreground/80 mb-1">Role</label>
               <Select value={newUser.role} onValueChange={(value: 'User' | 'Admin') => setNewUser({...newUser, role: value})}>
                 <SelectTrigger>
                   <SelectValue />
@@ -495,7 +485,7 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
               </Select>
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Status</label>
+              <label className="block text-sm font-medium text-foreground/80 mb-1">Status</label>
               <Select value={newUser.status} onValueChange={(value: 'Pending' | 'Approved' | 'Rejected') => setNewUser({...newUser, status: value})}>
                 <SelectTrigger>
                   <SelectValue />
@@ -507,12 +497,12 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
                 </SelectContent>
               </Select>
             </div>
-            <div className="flex justify-end space-x-3 pt-4">
-              <Button variant="outline" onClick={() => setShowCreateModal(false)}>
+            <div className="flex justify-end gap-2 pt-4">
+              <Button variant="outline" onClick={() => setShowCreateModal(false)} className="rounded-lg">
                 Cancel
               </Button>
-              <Button onClick={handleCreateUser} disabled={processingUser === -1} className="bg-green-600 hover:bg-green-700">
-                <Save className="w-4 h-4 mr-2" />
+              <Button onClick={handleCreateUser} disabled={processingUser === -1} className="btn-action-success rounded-lg">
+                <Save className="w-4 h-4" />
                 {processingUser === -1 ? 'Creating...' : 'Create User'}
               </Button>
             </div>
@@ -528,7 +518,7 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
           </DialogHeader>
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Username</label>
+              <label className="block text-sm font-medium text-foreground/80 mb-1">Username</label>
               <Input
                 value={editUser.username}
                 onChange={(e) => setEditUser({...editUser, username: e.target.value})}
@@ -536,7 +526,7 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
+              <label className="block text-sm font-medium text-foreground/80 mb-1">Email</label>
               <Input
                 type="email"
                 value={editUser.email}
@@ -545,7 +535,7 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Role</label>
+              <label className="block text-sm font-medium text-foreground/80 mb-1">Role</label>
               <Select value={editUser.role} onValueChange={(value: 'User' | 'Admin') => setEditUser({...editUser, role: value})}>
                 <SelectTrigger>
                   <SelectValue />
@@ -557,7 +547,7 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
               </Select>
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Status</label>
+              <label className="block text-sm font-medium text-foreground/80 mb-1">Status</label>
               <Select value={editUser.status} onValueChange={(value: 'Pending' | 'Approved' | 'Rejected') => setEditUser({...editUser, status: value})}>
                 <SelectTrigger>
                   <SelectValue />
@@ -569,12 +559,12 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
                 </SelectContent>
               </Select>
             </div>
-            <div className="flex justify-end space-x-3 pt-4">
-              <Button variant="outline" onClick={() => setShowEditModal(false)}>
+            <div className="flex justify-end gap-2 pt-4">
+              <Button variant="outline" onClick={() => setShowEditModal(false)} className="rounded-lg">
                 Cancel
               </Button>
-              <Button onClick={handleUpdateUser} disabled={processingUser === editingUser?.id} className="bg-blue-600 hover:bg-blue-700">
-                <Save className="w-4 h-4 mr-2" />
+              <Button onClick={handleUpdateUser} disabled={processingUser === editingUser?.id} className="btn-action-primary rounded-lg">
+                <Save className="w-4 h-4" />
                 {processingUser === editingUser?.id ? 'Updating...' : 'Update User'}
               </Button>
             </div>
