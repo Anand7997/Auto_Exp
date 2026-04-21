@@ -1021,7 +1021,8 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
     target: string | number,
     context: Pick<TestStep, 'element_name' | 'test_step_description' | 'action_type' | 'page'>,
     isNewStep: boolean = false,
-  ) => {
+    writeValueToStep: boolean = true,
+  ): Promise<string | null> => {
     try {
       setGeneratingValueTarget(target);
       const res = await fetch(buildApiUrl('/api/ai/generate-test-value'), {
@@ -1042,28 +1043,33 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
       const generatedValue = String(data?.value || '').trim();
       if (!generatedValue) {
         const fallbackValue = generateSmartAutoValue(context.element_name);
-        if (isNewStep) {
-          updateNewStepData('values', fallbackValue);
-        } else if (typeof target === 'number') {
-          updateStep(target, 'values', fallbackValue);
+        if (writeValueToStep) {
+          if (isNewStep) {
+            updateNewStepData('values', fallbackValue);
+          } else if (typeof target === 'number') {
+            updateStep(target, 'values', fallbackValue);
+          }
         }
         toast({
           title: 'AI Fallback Used',
           description: 'Used a generated fallback value because AI returned empty output.',
         });
-        return;
+        return fallbackValue;
       }
 
-      if (isNewStep) {
-        updateNewStepData('values', generatedValue);
-      } else if (typeof target === 'number') {
-        updateStep(target, 'values', generatedValue);
+      if (writeValueToStep) {
+        if (isNewStep) {
+          updateNewStepData('values', generatedValue);
+        } else if (typeof target === 'number') {
+          updateStep(target, 'values', generatedValue);
+        }
       }
 
       toast({
         title: 'AI Value Generated',
         description: `Filled value using ${data?.model || 'the configured AI model'}.`,
       });
+      return generatedValue;
     } catch (error) {
       console.error('AI value generation failed:', error);
       toast({
@@ -1071,6 +1077,7 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
         description: error instanceof Error ? error.message : 'Unable to generate a value',
         variant: 'destructive',
       });
+      return null;
     } finally {
       setGeneratingValueTarget(null);
     }
@@ -1078,12 +1085,12 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
 
   const applyNewStepSecondaryAction = async (nextAction: string) => {
     if (nextAction === 'AUTO_GENERATE_VALUE') {
-      await generateValueForStep('new', newStepData, true);
       setNewStepData(prev => ({
         ...prev,
         secondary_action: 'AUTO_GENERATE_VALUE',
         secondary_value: '',
       }));
+      await generateValueForStep('new', newStepData, true);
       return;
     }
 
@@ -1101,10 +1108,11 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
 
   const applyRowSecondaryAction = async (step: TestStep, nextAction: string) => {
     if (nextAction === 'AUTO_GENERATE_VALUE') {
-      await generateValueForStep(step.id, step);
+      const generatedValue = await generateValueForStep(step.id, step, false, false);
       updateStepMultiple(step.id, {
         secondary_action: 'AUTO_GENERATE_VALUE',
         secondary_value: '',
+        ...(generatedValue ? { values: generatedValue } : {}),
       });
       return;
     }
