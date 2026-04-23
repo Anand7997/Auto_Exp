@@ -208,11 +208,17 @@ const CreatePageSectionBlock: React.FC<{
         const res = await fetch(buildApiUrl(`/api/pages/${editingId}`), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ object_name: objectName.trim(), xpath: xpath.trim() })
+          body: JSON.stringify({ object_name: objectName.trim(), xpath: xpath.trim(), include_ai_impact: true })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data?.error || 'Failed to update object');
         toast({ title: 'Object Updated', description: `${objectName.trim()}` });
+        if (data?.ai_impact_suggestion) {
+          toast({
+            title: 'AI Impact Ready',
+            description: `${data.ai_impact_suggestion.recommendations?.length || 0} maintenance recommendation(s) generated`,
+          });
+        }
         // refresh existing objects
         await loadExistingObjects(pageName);
         onObjectUpdated?.(data);
@@ -443,12 +449,18 @@ const CreatePageSectionBlock: React.FC<{
       const res = await fetch(buildApiUrl('/api/pages/bulk'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ page_name: trimmedPage, browser_url: browserUrl.trim(), objects: validObjects }),
+        body: JSON.stringify({ page_name: trimmedPage, browser_url: browserUrl.trim(), objects: validObjects, include_ai_impact: true }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to save');
 
       toast({ title: 'Saved', description: `Saved ${validObjects.length} objects for page "${trimmedPage}"` });
+      if (data?.ai_impact_suggestion) {
+        toast({
+          title: 'AI Impact Ready',
+          description: `${data.ai_impact_suggestion.recommendations?.length || 0} maintenance recommendation(s) generated`,
+        });
+      }
 
       // Refresh existing objects and reset the inline grid to fresh 5 rows
       await loadExistingObjects(trimmedPage);
@@ -810,11 +822,17 @@ const CreatePageSectionBlock: React.FC<{
                                     const res = await fetch(buildApiUrl(`/api/pages/${o.id}`), {
                                       method: 'PUT',
                                       headers: { 'Content-Type': 'application/json' },
-                                      body: JSON.stringify({ object_name: editingValues.object_name.trim(), xpath: editingValues.xpath.trim() })
+                                      body: JSON.stringify({ object_name: editingValues.object_name.trim(), xpath: editingValues.xpath.trim(), include_ai_impact: true })
                                     });
                                     const data = await res.json();
                                     if (!res.ok) throw new Error(data?.error || 'Failed to update object');
                                     toast({ title: 'Object Updated', description: editingValues.object_name });
+                                    if (data?.ai_impact_suggestion) {
+                                      toast({
+                                        title: 'AI Impact Ready',
+                                        description: `${data.ai_impact_suggestion.recommendations?.length || 0} maintenance recommendation(s) generated`,
+                                      });
+                                    }
                                     await loadExistingObjects(pageName);
                                     setEditingId(null);
                                     setEditingValues(null);
@@ -1027,12 +1045,18 @@ const AutomationDevelopmentDashboard: React.FC<AutomationDevelopmentDashboardPro
         const res = await fetch(buildApiUrl('/api/pages/bulk'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ page_name: pageName.trim(), objects }),
+          body: JSON.stringify({ page_name: pageName.trim(), objects, include_ai_impact: true }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data?.error || 'Failed to save');
 
         toast({ title: 'Saved', description: `Saved ${objects.length} objects for page "${pageName}"` });
+        if (data?.ai_impact_suggestion) {
+          toast({
+            title: 'AI Impact Ready',
+            description: `${data.ai_impact_suggestion.recommendations?.length || 0} maintenance recommendation(s) generated`,
+          });
+        }
         resetForm();
       } catch (err: any) {
         console.error('Save pages error:', err);

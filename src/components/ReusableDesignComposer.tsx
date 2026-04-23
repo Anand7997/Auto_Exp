@@ -7,12 +7,19 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useToast } from '@/hooks/use-toast';
-import { ArrowDown, ArrowUp, Layers3, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, CheckCircle2, ChevronDown, Clock, Database, Eye, FileSpreadsheet, GitMerge, Layers3, Plus, RefreshCw, Save, Sparkles, Trash2, Upload, Zap } from 'lucide-react';
 import {
+  AssetVersionRecord,
   CompiledDesignStep,
+  DatasetPreviewResult,
   DesignDatasetSummary,
+  ExcelFileSummary,
+  ExcelSheetSummary,
+  ImpactSyncResult,
   ReusableBusinessModuleSummary,
+  StaleLocator,
   TestcaseCompositionItem,
+  VersionDiffResult,
   reusableDesignService,
 } from '@/services/reusableDesignService';
 
@@ -115,6 +122,78 @@ const countDatasetPreviewRows = (preview: unknown): number => {
 
 const toPrettyJson = (value: unknown): string => JSON.stringify(value ?? [], null, 2);
 
+const normalizeDatasetKey = (value: string, fallback: string): string => {
+  const normalized = value
+    .trim()
+    .replace(/\.\d+$/, '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .toLowerCase();
+
+  return normalized || fallback;
+};
+
+const formatFileSize = (bytes?: number): string => {
+  const size = Number(bytes || 0);
+  if (!size) {
+    return '0 KB';
+  }
+  const units = ['Bytes', 'KB', 'MB', 'GB'];
+  const index = Math.min(Math.floor(Math.log(size) / Math.log(1024)), units.length - 1);
+  return `${(size / Math.pow(1024, index)).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+};
+
+const excelParseToDatasetRows = (
+  headers: string[],
+  values: Array<Record<string, string>>,
+  totalRows: number,
+  fieldKeys: string[] = [],
+): Record<string, string>[] => {
+  const rowKeys = new Set<string>();
+  values.forEach((column) => {
+    Object.keys(column || {}).forEach((key) => rowKeys.add(key));
+  });
+
+  const orderedRowKeys = Array.from(rowKeys).sort((left, right) => {
+    const leftNumber = Number(left.replace(/\D/g, '')) || 0;
+    const rightNumber = Number(right.replace(/\D/g, '')) || 0;
+    return leftNumber - rightNumber;
+  });
+
+  const datasetRows: Record<string, string>[] = [];
+
+  const sourceFieldKeys = fieldKeys.length > 0
+    ? fieldKeys
+    : orderedRowKeys.map((stepKey, index) => stepKey || `step_${index + 1}`);
+  const usedKeys = new Set<string>();
+  const normalizedFieldKeys = sourceFieldKeys.map((fieldKey, index) => {
+    const baseKey = normalizeDatasetKey(fieldKey, `step_${index + 1}`);
+    let key = baseKey;
+    let suffix = 2;
+    while (usedKeys.has(key)) {
+      key = `${baseKey}_${suffix}`;
+      suffix += 1;
+    }
+    usedKeys.add(key);
+    return key;
+  });
+
+  values.forEach((column) => {
+    const row: Record<string, string> = {};
+    normalizedFieldKeys.forEach((fieldKey, fieldIndex) => {
+      const stepKey = orderedRowKeys[fieldIndex] || `step_${fieldIndex + 1}`;
+      row[fieldKey] = column?.[stepKey] ?? '';
+    });
+
+    if (Object.values(row).some((value) => String(value).trim() !== '')) {
+      datasetRows.push(row);
+    }
+  });
+
+  return datasetRows;
+};
+
 const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
   open,
   onOpenChange,
@@ -131,6 +210,26 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
   const [compiledSteps, setCompiledSteps] = useState<CompiledDesignStep[]>([]);
   const [compositionId, setCompositionId] = useState<number | null>(null);
 
+  // --- Phase 2: Governance state ---
+  const [governancePanel, setGovernancePanel] = useState<'impact' | 'stale' | 'history' | null>(null);
+  const [impactAsset, setImpactAsset] = useState<{ type: string; id: number } | null>(null);
+  const [impactTestcases, setImpactTestcases] = useState<Array<{ id: number; name: string; testcase_id: string; project_name: string; module_name: string }>>([]);
+  const [loadingImpact, setLoadingImpact] = useState(false);
+  const [syncingImpact, setSyncingImpact] = useState(false);
+  const [lastSyncResult, setLastSyncResult] = useState<ImpactSyncResult | null>(null);
+  const [staleLocators, setStaleLocators] = useState<StaleLocator[]>([]);
+  const [loadingStale, setLoadingStale] = useState(false);
+  const [versionHistoryAsset, setVersionHistoryAsset] = useState<{ type: string; id: number; name: string } | null>(null);
+  const [versionHistory, setVersionHistory] = useState<AssetVersionRecord[]>([]);
+  const [loadingVersions, setLoadingVersions] = useState(false);
+  const [versionDiff, setVersionDiff] = useState<VersionDiffResult | null>(null);
+  const [diffFromVersion, setDiffFromVersion] = useState<number | null>(null);
+  const [diffToVersion, setDiffToVersion] = useState<number | null>(null);
+  const [restoringVersion, setRestoringVersion] = useState(false);
+  const [datasetPreview, setDatasetPreview] = useState<DatasetPreviewResult | null>(null);
+  const [previewingDatasetId, setPreviewingDatasetId] = useState<number | null>(null);
+  const [transitioningModuleId, setTransitioningModuleId] = useState<number | null>(null);
+
   const [promoteName, setPromoteName] = useState('');
   const [promoteDescription, setPromoteDescription] = useState('');
   const [parameterizeValues, setParameterizeValues] = useState(true);
@@ -139,6 +238,7 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
   const [datasetName, setDatasetName] = useState('');
   const [datasetDescription, setDatasetDescription] = useState('');
   const [datasetJson, setDatasetJson] = useState('[\n  {\n    "example_value": "replace me"\n  }\n]');
+  const [datasetSource, setDatasetSource] = useState<'json' | 'excel'>('json');
   const [datasetTemplateModuleId, setDatasetTemplateModuleId] = useState<number>(0);
   const [assetPanel, setAssetPanel] = useState<'modules' | 'datasets' | null>(null);
   const [editingModuleId, setEditingModuleId] = useState<number | null>(null);
@@ -149,6 +249,17 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
   const [editingDatasetName, setEditingDatasetName] = useState('');
   const [editingDatasetDescription, setEditingDatasetDescription] = useState('');
   const [editingDatasetJson, setEditingDatasetJson] = useState('[\n  {\n    "example_value": "replace me"\n  }\n]');
+  const [excelFiles, setExcelFiles] = useState<ExcelFileSummary[]>([]);
+  const [excelSheets, setExcelSheets] = useState<ExcelSheetSummary[]>([]);
+  const [selectedExcelFileId, setSelectedExcelFileId] = useState<number | null>(null);
+  const [selectedExcelSheetName, setSelectedExcelSheetName] = useState('');
+  const [excelPreviewRows, setExcelPreviewRows] = useState<Record<string, string>[]>([]);
+  const [excelPreviewHeaders, setExcelPreviewHeaders] = useState<string[]>([]);
+  const [loadingExcelFiles, setLoadingExcelFiles] = useState(false);
+  const [loadingExcelSheets, setLoadingExcelSheets] = useState(false);
+  const [uploadingExcel, setUploadingExcel] = useState(false);
+  const [parsingExcel, setParsingExcel] = useState(false);
+  const [excelInputKey, setExcelInputKey] = useState(0);
 
   const projectId = selectedProject?.id;
 
@@ -163,6 +274,11 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
   );
 
   const datasetFieldKeys = useMemo(() => getModuleDatasetKeys(selectedDatasetTemplateModule), [selectedDatasetTemplateModule]);
+
+  const selectedExcelFile = useMemo(
+    () => excelFiles.find((file) => file.id === selectedExcelFileId) ?? null,
+    [excelFiles, selectedExcelFileId],
+  );
 
   const resetModuleEditor = () => {
     setEditingModuleId(null);
@@ -237,6 +353,65 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
       loadDesignData();
     }
   }, [open, selectedTestCase?.id, projectId]);
+
+  const loadExcelFiles = async () => {
+    setLoadingExcelFiles(true);
+    try {
+      const files = await reusableDesignService.listExcelFiles();
+      setExcelFiles(files);
+      if (!selectedExcelFileId && files.length > 0) {
+        setSelectedExcelFileId(files[0].id);
+      }
+    } catch (error) {
+      toast({
+        title: 'Excel Library',
+        description: error instanceof Error ? error.message : 'Failed to load Excel files',
+        variant: 'destructive',
+      });
+    } finally {
+      setLoadingExcelFiles(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open && datasetSource === 'excel') {
+      void loadExcelFiles();
+    }
+  }, [open, datasetSource]);
+
+  useEffect(() => {
+    if (!selectedExcelFileId || datasetSource !== 'excel') {
+      setExcelSheets([]);
+      setSelectedExcelSheetName('');
+      return;
+    }
+
+    const loadSheets = async () => {
+      setLoadingExcelSheets(true);
+      setExcelPreviewRows([]);
+      setExcelPreviewHeaders([]);
+      try {
+        const sheets = await reusableDesignService.listExcelSheets(selectedExcelFileId);
+        setExcelSheets(sheets);
+        setSelectedExcelSheetName((current) => {
+          if (current && sheets.some((sheet) => sheet.name === current)) {
+            return current;
+          }
+          return sheets[0]?.name || '';
+        });
+      } catch (error) {
+        toast({
+          title: 'Excel Sheets',
+          description: error instanceof Error ? error.message : 'Failed to load Excel sheets',
+          variant: 'destructive',
+        });
+      } finally {
+        setLoadingExcelSheets(false);
+      }
+    };
+
+    void loadSheets();
+  }, [selectedExcelFileId, datasetSource]);
 
   useEffect(() => {
     if (editingModuleId && !businessModules.some((module) => module.id === editingModuleId)) {
@@ -468,6 +643,111 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
     }
   };
 
+  const handleExcelUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) {
+      return;
+    }
+
+    const extension = file.name.split('.').pop()?.toLowerCase();
+    if (!['xlsx', 'xls'].includes(extension || '')) {
+      toast({
+        title: 'Excel Upload',
+        description: 'Upload an .xlsx or .xls file',
+        variant: 'destructive',
+      });
+      setExcelInputKey((current) => current + 1);
+      return;
+    }
+
+    setUploadingExcel(true);
+    try {
+      const uploaded = await reusableDesignService.uploadExcelFile(file);
+      await loadExcelFiles();
+      setSelectedExcelFileId(uploaded.id);
+      setDatasetSource('excel');
+      setDatasetName((current) => current || `${file.name.replace(/\.[^.]+$/, '')} Dataset`);
+      setDatasetDescription((current) => current || `Imported from ${file.name}`);
+      toast({
+        title: 'Excel Uploaded',
+        description: `${file.name} is ready for sheet selection`,
+      });
+    } catch (error) {
+      toast({
+        title: 'Excel Upload',
+        description: error instanceof Error ? error.message : 'Failed to upload Excel file',
+        variant: 'destructive',
+      });
+    } finally {
+      setUploadingExcel(false);
+      setExcelInputKey((current) => current + 1);
+    }
+  };
+
+  const handlePreviewExcelSheet = async () => {
+    if (!selectedExcelFileId || !selectedExcelSheetName) {
+      toast({
+        title: 'Excel Sheet',
+        description: 'Select a workbook and sheet first',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    setParsingExcel(true);
+    try {
+      const parsed = await reusableDesignService.parseExcelFile(selectedExcelFileId, selectedExcelSheetName);
+      const rows = excelParseToDatasetRows(
+        parsed.headers || [],
+        parsed.values || [],
+        parsed.total_rows || 0,
+        datasetFieldKeys,
+      );
+      const headers = Object.keys(rows[0] || {});
+
+      if (!rows.length || !headers.length) {
+        throw new Error('No usable rows found in the selected sheet');
+      }
+
+      setExcelPreviewRows(rows);
+      setExcelPreviewHeaders(headers);
+      setDatasetJson(JSON.stringify(rows, null, 2));
+      setDatasetName((current) => current || `${parsed.sheet_name || selectedExcelSheetName} Dataset`);
+      setDatasetDescription((current) => {
+        if (current) {
+          return current;
+        }
+        return `Imported from ${parsed.file_name || selectedExcelFile?.original_name || 'Excel'} / ${parsed.sheet_name || selectedExcelSheetName}`;
+      });
+      toast({
+        title: 'Sheet Converted',
+        description: `${rows.length} dataset${rows.length !== 1 ? 's' : ''} are now staged in JSON`,
+      });
+    } catch (error) {
+      toast({
+        title: 'Excel Preview',
+        description: error instanceof Error ? error.message : 'Failed to parse selected sheet',
+        variant: 'destructive',
+      });
+    } finally {
+      setParsingExcel(false);
+    }
+  };
+
+  const handleImportExcelPreview = () => {
+    if (!excelPreviewRows.length) {
+      void handlePreviewExcelSheet();
+      return;
+    }
+
+    setDatasetJson(JSON.stringify(excelPreviewRows, null, 2));
+    setDatasetSource('json');
+    toast({
+      title: 'Dataset Ready',
+      description: 'Excel rows are now in the reusable dataset editor',
+    });
+  };
+
   const handleCreateDataset = async () => {
     if (!datasetName.trim()) {
       toast({
@@ -532,6 +812,14 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
     if (!nextModule) {
       return;
     }
+    if (nextModule.status === 'deprecated') {
+      toast({
+        title: 'Module Deprecated',
+        description: `"${nextModule.module_name}" is deprecated and cannot be added to new compositions.`,
+        variant: 'destructive',
+      });
+      return;
+    }
 
     setItems((current) => [
       ...current,
@@ -546,6 +834,22 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
       title: 'Module Added',
       description: `"${nextModule.module_name}" was added to the composition`,
     });
+  };
+
+  const handlePreviewDataset = async (dataset: DesignDatasetSummary) => {
+    setPreviewingDatasetId(dataset.id);
+    try {
+      const preview = await reusableDesignService.previewDatasetExecution(dataset.id, 0);
+      setDatasetPreview(preview);
+    } catch (error) {
+      toast({
+        title: 'Dataset Preview',
+        description: error instanceof Error ? error.message : 'Failed to preview dataset',
+        variant: 'destructive',
+      });
+    } finally {
+      setPreviewingDatasetId(null);
+    }
   };
 
   const handleEditModule = (module: ReusableBusinessModuleSummary) => {
@@ -733,6 +1037,155 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
     }
   };
 
+  // --- Phase 2: Governance handlers ---
+
+  const handleTransitionModuleStatus = async (moduleId: number, newStatus: string) => {
+    setTransitioningModuleId(moduleId);
+    try {
+      await reusableDesignService.transitionModuleStatus(moduleId, newStatus);
+      await loadDesignData();
+      toast({ title: 'Module Status Updated', description: `Module transitioned to "${newStatus}"` });
+    } catch (error) {
+      toast({
+        title: 'Status Transition',
+        description: error instanceof Error ? error.message : 'Failed to transition module status',
+        variant: 'destructive',
+      });
+    } finally {
+      setTransitioningModuleId(null);
+    }
+  };
+
+  const handleLoadImpact = async (assetType: string, assetId: number) => {
+    setImpactAsset({ type: assetType, id: assetId });
+    setLoadingImpact(true);
+    setImpactTestcases([]);
+    setLastSyncResult(null);
+    try {
+      const result = await reusableDesignService.getImpact({
+        asset_type: assetType as 'business_module' | 'dataset' | 'governed_object',
+        asset_id: assetId,
+      });
+      setImpactTestcases(result.impacted_testcases || []);
+    } catch (error) {
+      toast({
+        title: 'Impact Analysis',
+        description: error instanceof Error ? error.message : 'Failed to load impact data',
+        variant: 'destructive',
+      });
+    } finally {
+      setLoadingImpact(false);
+    }
+  };
+
+  const handleSyncImpact = async (assetType: string, assetId: number, testcaseIds?: number[]) => {
+    setSyncingImpact(true);
+    try {
+      const result = await reusableDesignService.applyImpactSync(assetType, assetId, testcaseIds);
+      setLastSyncResult(result);
+      await loadDesignData();
+      toast({
+        title: 'Impact Sync Complete',
+        description: `${result.synced_count} test(s) recompiled from reusable modules`,
+      });
+    } catch (error) {
+      toast({
+        title: 'Impact Sync',
+        description: error instanceof Error ? error.message : 'Failed to sync impacted tests',
+        variant: 'destructive',
+      });
+    } finally {
+      setSyncingImpact(false);
+    }
+  };
+
+  const handleLoadStaleLocators = async () => {
+    setLoadingStale(true);
+    setStaleLocators([]);
+    try {
+      const stale = await reusableDesignService.getStaleLocators();
+      setStaleLocators(stale);
+      if (!stale.length) {
+        toast({ title: 'Stale Locators', description: 'No stale locators found.' });
+      }
+    } catch (error) {
+      toast({
+        title: 'Stale Locators',
+        description: error instanceof Error ? error.message : 'Failed to scan locators',
+        variant: 'destructive',
+      });
+    } finally {
+      setLoadingStale(false);
+    }
+  };
+
+  const handleLoadVersionHistory = async (assetType: string, assetId: number, assetName: string) => {
+    setVersionHistoryAsset({ type: assetType, id: assetId, name: assetName });
+    setLoadingVersions(true);
+    setVersionHistory([]);
+    setVersionDiff(null);
+    setDiffFromVersion(null);
+    setDiffToVersion(null);
+    try {
+      const versions = await reusableDesignService.getVersionHistory(assetType, assetId);
+      setVersionHistory(versions);
+    } catch (error) {
+      toast({
+        title: 'Version History',
+        description: error instanceof Error ? error.message : 'Failed to load version history',
+        variant: 'destructive',
+      });
+    } finally {
+      setLoadingVersions(false);
+    }
+  };
+
+  const handleGetVersionDiff = async (fromVersion: number, toVersion: number) => {
+    if (!versionHistoryAsset) return;
+    try {
+      const diff = await reusableDesignService.getVersionDiff(
+        versionHistoryAsset.type,
+        versionHistoryAsset.id,
+        fromVersion,
+        toVersion,
+      );
+      setVersionDiff(diff);
+    } catch (error) {
+      toast({
+        title: 'Version Diff',
+        description: error instanceof Error ? error.message : 'Failed to compute version diff',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const handleRestoreVersion = async (targetVersion: number) => {
+    if (!versionHistoryAsset) return;
+    const confirmed = window.confirm(
+      `Restore "${versionHistoryAsset.name}" to version ${targetVersion}? The current state will be saved as a new version.`,
+    );
+    if (!confirmed) return;
+    setRestoringVersion(true);
+    try {
+      await reusableDesignService.restoreVersion(
+        versionHistoryAsset.type,
+        versionHistoryAsset.id,
+        targetVersion,
+      );
+      await loadDesignData();
+      await handleLoadVersionHistory(versionHistoryAsset.type, versionHistoryAsset.id, versionHistoryAsset.name);
+      toast({ title: 'Version Restored', description: `Restored to version ${targetVersion}` });
+    } catch (error) {
+      toast({
+        title: 'Version Restore',
+        description: error instanceof Error ? error.message : 'Failed to restore version',
+        variant: 'destructive',
+      });
+    } finally {
+      setRestoringVersion(false);
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-5xl max-h-[92vh] overflow-y-auto bg-white">
@@ -859,6 +1312,31 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
                             </Button>
                           </div>
                         </div>
+                        <details className="mt-2">
+                          <summary className="cursor-pointer select-none text-xs text-gray-500 hover:text-gray-700">
+                            Environment overrides
+                            {item.binding_json?.overrides && Object.keys(item.binding_json.overrides).length > 0
+                              ? ` (${Object.keys(item.binding_json.overrides).length} active)`
+                              : ' (optional)'}
+                          </summary>
+                          <Textarea
+                            className="mt-2 min-h-[80px] font-mono text-xs"
+                            placeholder={'{"url": "https://staging.example.com"}'}
+                            defaultValue={JSON.stringify(item.binding_json?.overrides || {}, null, 2)}
+                            onBlur={(event) => {
+                              try {
+                                const overrides = JSON.parse(event.target.value);
+                                if (typeof overrides === 'object' && !Array.isArray(overrides)) {
+                                  updateItem(index, {
+                                    binding_json: { ...(item.binding_json || {}), overrides },
+                                  });
+                                }
+                              } catch {
+                                // ignore JSON parse errors while typing
+                              }
+                            }}
+                          />
+                        </details>
                       </div>
                     ))
                   )}
@@ -946,6 +1424,7 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
                               <TableHeader>
                                 <TableRow>
                                   <TableHead>Module</TableHead>
+                                  <TableHead>Status</TableHead>
                                   <TableHead>Source</TableHead>
                                   <TableHead>Version</TableHead>
                                   <TableHead>Steps</TableHead>
@@ -963,18 +1442,94 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
                                         <p className="text-xs text-gray-500">{module.description || 'No description provided'}</p>
                                       </div>
                                     </TableCell>
+                                    <TableCell>
+                                      <Badge
+                                        variant="secondary"
+                                        className={
+                                          module.status === 'active'
+                                            ? 'bg-green-100 text-green-800'
+                                            : module.status === 'deprecated'
+                                              ? 'bg-red-100 text-red-700'
+                                              : 'bg-gray-100 text-gray-700'
+                                        }
+                                      >
+                                        {module.status || 'draft'}
+                                      </Badge>
+                                    </TableCell>
                                     <TableCell>{module.source_testcase_name || 'Unknown source'}</TableCell>
                                     <TableCell>v{module.current_version}</TableCell>
                                     <TableCell>{module.step_count}</TableCell>
                                     <TableCell>{module.impacted_testcase_count} tests</TableCell>
                                     <TableCell>{module.default_dataset_name || 'None'}</TableCell>
                                     <TableCell className="text-right">
-                                      <div className="flex justify-end gap-2">
-                                        <Button size="sm" variant="outline" onClick={() => handleAddManagedModuleToComposition(module.id)}>
+                                      <div className="flex justify-end gap-1 flex-wrap">
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          disabled={module.status === 'deprecated'}
+                                          title={module.status === 'deprecated' ? 'Deprecated modules cannot be added to new compositions' : 'Use this module'}
+                                          onClick={() => handleAddManagedModuleToComposition(module.id)}
+                                        >
                                           Use
                                         </Button>
                                         <Button size="sm" variant="outline" onClick={() => handleEditModule(module)}>
                                           Edit
+                                        </Button>
+                                        {module.status === 'draft' || module.status === 'rejected' || module.status === 'deprecated' ? (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="border-blue-200 text-blue-700 hover:bg-blue-50"
+                                            disabled={transitioningModuleId === module.id}
+                                            onClick={() => void handleTransitionModuleStatus(module.id, 'review_requested')}
+                                          >
+                                            Review
+                                          </Button>
+                                        ) : null}
+                                        {module.status !== 'active' ? (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="border-green-200 text-green-700 hover:bg-green-50"
+                                            disabled={transitioningModuleId === module.id}
+                                            onClick={() => void handleTransitionModuleStatus(module.id, 'active')}
+                                          >
+                                            Activate
+                                          </Button>
+                                        ) : null}
+                                        {module.status === 'review_requested' ? (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="border-red-200 text-red-700 hover:bg-red-50"
+                                            disabled={transitioningModuleId === module.id}
+                                            onClick={() => void handleTransitionModuleStatus(module.id, 'rejected')}
+                                          >
+                                            Reject
+                                          </Button>
+                                        ) : null}
+                                        {module.status !== 'deprecated' ? (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="border-amber-200 text-amber-700 hover:bg-amber-50"
+                                            disabled={transitioningModuleId === module.id}
+                                            onClick={() => void handleTransitionModuleStatus(module.id, 'deprecated')}
+                                          >
+                                            Deprecate
+                                          </Button>
+                                        ) : null}
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="border-blue-200 text-blue-600 hover:bg-blue-50"
+                                          title="Version history"
+                                          onClick={() => {
+                                            setGovernancePanel('history');
+                                            void handleLoadVersionHistory('business_module', module.id, module.module_name);
+                                          }}
+                                        >
+                                          <Clock className="h-3 w-3" />
                                         </Button>
                                         <Button
                                           size="sm"
@@ -1074,6 +1629,14 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
                                     </TableCell>
                                     <TableCell className="text-right">
                                       <div className="flex justify-end gap-2">
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          disabled={previewingDatasetId === dataset.id}
+                                          onClick={() => void handlePreviewDataset(dataset)}
+                                        >
+                                          Preview
+                                        </Button>
                                         <Button size="sm" variant="outline" onClick={() => handleEditDataset(dataset)}>
                                           Edit
                                         </Button>
@@ -1093,6 +1656,23 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
                             </Table>
                           )}
                         </div>
+
+                        {datasetPreview ? (
+                          <div className="rounded-lg border border-emerald-100 bg-emerald-50 p-3">
+                            <div className="mb-2 flex items-center justify-between gap-2">
+                              <div>
+                                <p className="font-medium text-emerald-950">{datasetPreview.dataset_name}</p>
+                                <p className="text-xs text-emerald-700">
+                                  {datasetPreview.total_rows} row(s), showing row {datasetPreview.selected_row_index + 1}
+                                </p>
+                              </div>
+                              <Badge variant="secondary">{datasetPreview.field_names.length} fields</Badge>
+                            </div>
+                            <pre className="max-h-40 overflow-auto rounded border border-emerald-100 bg-white p-2 text-xs text-gray-800">
+                              {JSON.stringify(datasetPreview.resolved_record, null, 2)}
+                            </pre>
+                          </div>
+                        ) : null}
 
                         {editingDatasetId ? (
                           <div className="space-y-3 rounded-lg border border-amber-100 bg-amber-50 p-4">
@@ -1156,7 +1736,10 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
 
               <Card className="border-gray-200">
                 <CardHeader>
-                  <CardTitle className="text-lg text-gray-900">Create Dataset</CardTitle>
+                  <CardTitle className="flex items-center gap-2 text-lg text-gray-900">
+                    <Database className="h-5 w-5 text-blue-600" />
+                    Dataset Studio
+                  </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <Input value={datasetName} onChange={(event) => setDatasetName(event.target.value)} placeholder="Dataset name" />
@@ -1182,10 +1765,196 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
                       ))}
                     </select>
                   </div>
+
+                  <div className="grid grid-cols-2 overflow-hidden rounded-lg border border-gray-200 bg-gray-50 p-1">
+                    <button
+                      type="button"
+                      className={`flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+                        datasetSource === 'json' ? 'bg-white text-blue-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'
+                      }`}
+                      onClick={() => setDatasetSource('json')}
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      JSON
+                    </button>
+                    <button
+                      type="button"
+                      className={`flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+                        datasetSource === 'excel' ? 'bg-white text-emerald-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'
+                      }`}
+                      onClick={() => setDatasetSource('excel')}
+                    >
+                      <FileSpreadsheet className="h-4 w-4" />
+                      Excel
+                    </button>
+                  </div>
+
+                  {datasetSource === 'excel' ? (
+                    <div className="space-y-3 rounded-lg border border-emerald-200 bg-gradient-to-br from-emerald-50 to-cyan-50 p-3">
+                      <div className="relative">
+                        <Input
+                          key={excelInputKey}
+                          id="reusable-excel-upload"
+                          type="file"
+                          accept=".xlsx,.xls"
+                          className="hidden"
+                          onChange={handleExcelUpload}
+                          disabled={uploadingExcel}
+                        />
+                        <label
+                          htmlFor="reusable-excel-upload"
+                          className="flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-emerald-300 bg-white/70 px-4 py-5 text-center transition-colors hover:border-emerald-500 hover:bg-white"
+                        >
+                          {uploadingExcel ? (
+                            <>
+                              <RefreshCw className="mb-2 h-6 w-6 animate-spin text-emerald-600" />
+                              <span className="text-sm font-medium text-emerald-900">Uploading workbook...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Upload className="mb-2 h-6 w-6 text-emerald-600" />
+                              <span className="text-sm font-medium text-emerald-950">Upload Excel workbook</span>
+                              <span className="mt-1 text-xs text-emerald-700">Then choose the exact sheet to convert into reusable JSON</span>
+                            </>
+                          )}
+                        </label>
+                      </div>
+
+                      <div className="grid gap-3">
+                        <div>
+                          <div className="mb-1 flex items-center justify-between">
+                            <label className="text-xs font-medium uppercase tracking-wide text-emerald-900">Workbook</label>
+                            <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => void loadExcelFiles()}>
+                              <RefreshCw className={`mr-1 h-3 w-3 ${loadingExcelFiles ? 'animate-spin' : ''}`} />
+                              Refresh
+                            </Button>
+                          </div>
+                          <select
+                            className="w-full rounded-md border border-emerald-200 bg-white px-3 py-2 text-sm text-gray-900"
+                            value={selectedExcelFileId ?? ''}
+                            onChange={(event) => setSelectedExcelFileId(event.target.value ? Number(event.target.value) : null)}
+                            disabled={loadingExcelFiles || excelFiles.length === 0}
+                          >
+                            <option value="">{loadingExcelFiles ? 'Loading workbooks...' : 'Select workbook'}</option>
+                            {excelFiles.map((file) => (
+                              <option key={file.id} value={file.id}>
+                                {file.original_name} ({formatFileSize(file.file_size)})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-emerald-900">
+                            Sheet
+                          </label>
+                          <select
+                            className="w-full rounded-md border border-emerald-200 bg-white px-3 py-2 text-sm text-gray-900"
+                            value={selectedExcelSheetName}
+                            onChange={(event) => {
+                              setSelectedExcelSheetName(event.target.value);
+                              setExcelPreviewRows([]);
+                              setExcelPreviewHeaders([]);
+                            }}
+                            disabled={!selectedExcelFileId || loadingExcelSheets || excelSheets.length === 0}
+                          >
+                            <option value="">{loadingExcelSheets ? 'Reading sheets...' : 'Select sheet'}</option>
+                            {excelSheets.map((sheet) => (
+                              <option key={sheet.name} value={sheet.name}>
+                                {sheet.name} ({sheet.row_count} rows)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      {excelSheets.length > 0 ? (
+                        <div className="flex flex-wrap gap-2">
+                          {excelSheets.map((sheet) => (
+                            <button
+                              key={sheet.name}
+                              type="button"
+                              className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                                selectedExcelSheetName === sheet.name
+                                  ? 'border-emerald-500 bg-emerald-600 text-white'
+                                  : 'border-emerald-200 bg-white/80 text-emerald-800 hover:border-emerald-400'
+                              }`}
+                              onClick={() => {
+                                setSelectedExcelSheetName(sheet.name);
+                                setExcelPreviewRows([]);
+                                setExcelPreviewHeaders([]);
+                              }}
+                            >
+                              {sheet.name} - {sheet.row_count}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="bg-emerald-600 text-white hover:bg-emerald-700"
+                          onClick={handlePreviewExcelSheet}
+                          disabled={!selectedExcelFileId || !selectedExcelSheetName || parsingExcel}
+                        >
+                          {parsingExcel ? <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> : <FileSpreadsheet className="mr-2 h-4 w-4" />}
+                          Preview Sheet
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={handleImportExcelPreview}
+                          disabled={parsingExcel || (!excelPreviewRows.length && (!selectedExcelFileId || !selectedExcelSheetName))}
+                        >
+                          <CheckCircle2 className="mr-2 h-4 w-4" />
+                          Use As JSON Dataset
+                        </Button>
+                      </div>
+
+                      {excelPreviewRows.length > 0 ? (
+                        <div className="overflow-hidden rounded-lg border border-emerald-200 bg-white">
+                          <div className="flex items-center justify-between border-b border-emerald-100 px-3 py-2">
+                            <span className="text-xs font-semibold text-emerald-950">
+                              Preview - {excelPreviewRows.length} dataset{excelPreviewRows.length !== 1 ? 's' : ''} - {excelPreviewHeaders.length} field{excelPreviewHeaders.length !== 1 ? 's' : ''}
+                            </span>
+                            <Badge variant="secondary">{selectedExcelSheetName}</Badge>
+                          </div>
+                          <div className="max-h-52 overflow-auto">
+                            <Table>
+                              <TableHeader>
+                                <TableRow>
+                                  {excelPreviewHeaders.slice(0, 5).map((header) => (
+                                    <TableHead key={header} className="whitespace-nowrap text-xs">
+                                      {header}
+                                    </TableHead>
+                                  ))}
+                                </TableRow>
+                              </TableHeader>
+                              <TableBody>
+                                {excelPreviewRows.slice(0, 5).map((row, rowIndex) => (
+                                  <TableRow key={`excel-preview-${rowIndex}`}>
+                                    {excelPreviewHeaders.slice(0, 5).map((header) => (
+                                      <TableCell key={header} className="max-w-32 truncate text-xs">
+                                        {row[header] || '-'}
+                                      </TableCell>
+                                    ))}
+                                  </TableRow>
+                                ))}
+                              </TableBody>
+                            </Table>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
                   <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
                     <div className="flex items-center justify-between gap-3">
                       <p className="text-xs text-slate-600">
-                        Paste one object or an array of objects. Each object becomes one dataset row for execution.
+                        Paste JSON or import an Excel sheet. Each object becomes one reusable execution row.
                       </p>
                       <Button
                         type="button"
@@ -1238,7 +2007,7 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
                           {step.step_no}. {step.test_step_description}
                         </p>
                         <p className="text-sm text-gray-600">
-                          {step.business_module_name} · {step.page || 'No page'} · {step.element_name || 'No object'}
+                          {step.business_module_name} - {step.page || 'No page'} - {step.element_name || 'No object'}
                         </p>
                       </div>
                       <Badge variant="secondary">{step.action_type}</Badge>
@@ -1246,6 +2015,309 @@ const ReusableDesignComposer: React.FC<ReusableDesignComposerProps> = ({
                   </div>
                 ))
               )}
+            </CardContent>
+          </Card>
+
+          {/* --- Phase 2: Governance & Impact panel --- */}
+          <Card className="border-gray-200">
+            <CardHeader>
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <CardTitle className="flex items-center gap-2 text-lg text-gray-900">
+                  <GitMerge className="h-5 w-5 text-purple-600" />
+                  Governance &amp; Impact
+                </CardTitle>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant={governancePanel === 'impact' ? 'default' : 'outline'}
+                    onClick={() => setGovernancePanel(p => (p === 'impact' ? null : 'impact'))}
+                  >
+                    <Zap className="mr-1 h-3 w-3" />
+                    Impact
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={governancePanel === 'stale' ? 'default' : 'outline'}
+                    onClick={() => setGovernancePanel(p => (p === 'stale' ? null : 'stale'))}
+                  >
+                    <AlertTriangle className="mr-1 h-3 w-3" />
+                    Stale Locators
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={governancePanel === 'history' ? 'default' : 'outline'}
+                    onClick={() => setGovernancePanel(p => (p === 'history' ? null : 'history'))}
+                  >
+                    <Clock className="mr-1 h-3 w-3" />
+                    Version History
+                  </Button>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {governancePanel === null ? (
+                <p className="text-sm text-gray-500">
+                  Select a panel above to analyse impact, scan stale locators, or browse version history.
+                </p>
+              ) : null}
+
+              {/* Impact Analysis */}
+              {governancePanel === 'impact' ? (
+                <div className="space-y-3">
+                  <p className="text-xs text-gray-500">Click a module or dataset to see which test cases use it.</p>
+                  <div className="flex flex-wrap gap-2">
+                    {businessModules.map(module => (
+                      <Button
+                        key={module.id}
+                        size="sm"
+                        variant={impactAsset?.id === module.id && impactAsset.type === 'business_module' ? 'default' : 'outline'}
+                        onClick={() => void handleLoadImpact('business_module', module.id)}
+                      >
+                        {module.module_name}
+                      </Button>
+                    ))}
+                    {datasets.map(dataset => (
+                      <Button
+                        key={dataset.id}
+                        size="sm"
+                        variant={impactAsset?.id === dataset.id && impactAsset.type === 'dataset' ? 'default' : 'outline'}
+                        onClick={() => void handleLoadImpact('dataset', dataset.id)}
+                      >
+                        <Database className="mr-1 h-3 w-3" />
+                        {dataset.dataset_name}
+                      </Button>
+                    ))}
+                  </div>
+                  {loadingImpact ? <p className="text-sm text-gray-500">Analysing impact...</p> : null}
+                  {!loadingImpact && impactTestcases.length > 0 ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <p className="text-sm font-medium text-gray-900">{impactTestcases.length} impacted test(s)</p>
+                        <Button
+                          size="sm"
+                          onClick={() => impactAsset && void handleSyncImpact(impactAsset.type, impactAsset.id)}
+                          disabled={syncingImpact}
+                        >
+                          <Zap className="mr-1 h-3 w-3" />
+                          {syncingImpact ? 'Syncing...' : 'Sync All'}
+                        </Button>
+                      </div>
+                      <div className="max-h-48 space-y-1 overflow-y-auto">
+                        {impactTestcases.map(tc => (
+                          <div key={tc.id} className="flex items-center justify-between rounded border border-gray-100 p-2 text-sm">
+                            <div>
+                              <span className="font-medium text-gray-900">{tc.name}</span>
+                              <span className="ml-2 text-xs text-gray-500">
+                                {tc.project_name} / {tc.module_name}
+                              </span>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={syncingImpact}
+                              onClick={() => impactAsset && void handleSyncImpact(impactAsset.type, impactAsset.id, [tc.id])}
+                            >
+                              Sync
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                      {lastSyncResult ? (
+                        <p className="text-xs text-green-700">
+                          Last sync: {lastSyncResult.synced_count} test(s) recompiled
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : !loadingImpact && impactAsset ? (
+                    <p className="text-sm text-gray-500">No impacted test cases found.</p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {/* Stale Locators */}
+              {governancePanel === 'stale' ? (
+                <div className="space-y-3">
+                  <Button size="sm" onClick={() => void handleLoadStaleLocators()} disabled={loadingStale}>
+                    <AlertTriangle className="mr-1 h-3 w-3" />
+                    {loadingStale ? 'Scanning...' : 'Scan Stale Locators'}
+                  </Button>
+                  {staleLocators.length > 0 ? (
+                    <div className="max-h-64 overflow-y-auto rounded border border-amber-200">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Page / Object</TableHead>
+                            <TableHead>Last Updated</TableHead>
+                            <TableHead>Days Stale</TableHead>
+                            <TableHead>Used In</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {staleLocators.map(loc => (
+                            <TableRow key={loc.id}>
+                              <TableCell>
+                                <p className="font-medium text-gray-900">{loc.object_name}</p>
+                                <p className="text-xs text-gray-500">{loc.page_name}</p>
+                              </TableCell>
+                              <TableCell className="text-xs">{loc.updated_at || 'N/A'}</TableCell>
+                              <TableCell>
+                                <Badge variant="secondary" className="text-amber-700">
+                                  {loc.days_since_update}d
+                                </Badge>
+                              </TableCell>
+                              <TableCell>{loc.module_usage_count} module(s)</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  ) : !loadingStale ? (
+                    <p className="text-sm text-gray-500">No stale locators found. Click Scan to check.</p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {/* Version History */}
+              {governancePanel === 'history' ? (
+                <div className="space-y-3">
+                  <p className="text-xs text-gray-500">Click a module or dataset to view its version history.</p>
+                  <div className="flex flex-wrap gap-2">
+                    {businessModules.map(module => (
+                      <Button
+                        key={module.id}
+                        size="sm"
+                        variant={
+                          versionHistoryAsset?.id === module.id && versionHistoryAsset.type === 'business_module'
+                            ? 'default'
+                            : 'outline'
+                        }
+                        onClick={() => void handleLoadVersionHistory('business_module', module.id, module.module_name)}
+                      >
+                        <Clock className="mr-1 h-3 w-3" />
+                        {module.module_name}
+                      </Button>
+                    ))}
+                    {datasets.map(dataset => (
+                      <Button
+                        key={dataset.id}
+                        size="sm"
+                        variant={
+                          versionHistoryAsset?.id === dataset.id && versionHistoryAsset.type === 'dataset'
+                            ? 'default'
+                            : 'outline'
+                        }
+                        onClick={() => void handleLoadVersionHistory('dataset', dataset.id, dataset.dataset_name)}
+                      >
+                        <Database className="mr-1 h-3 w-3" />
+                        {dataset.dataset_name}
+                      </Button>
+                    ))}
+                  </div>
+                  {loadingVersions ? <p className="text-sm text-gray-500">Loading history...</p> : null}
+                  {!loadingVersions && versionHistory.length > 0 ? (
+                    <div className="space-y-3">
+                      <p className="text-sm font-medium text-gray-900">
+                        &quot;{versionHistoryAsset?.name}&quot; — {versionHistory.length} version(s)
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="text-gray-500">Compare:</span>
+                        <select
+                          className="rounded border border-gray-200 px-2 py-1"
+                          value={diffFromVersion ?? ''}
+                          onChange={e => setDiffFromVersion(e.target.value ? Number(e.target.value) : null)}
+                        >
+                          <option value="">From v</option>
+                          {versionHistory.map(v => (
+                            <option key={v.id} value={v.version_number}>
+                              v{v.version_number} ({v.change_type})
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          className="rounded border border-gray-200 px-2 py-1"
+                          value={diffToVersion ?? ''}
+                          onChange={e => setDiffToVersion(e.target.value ? Number(e.target.value) : null)}
+                        >
+                          <option value="">To v</option>
+                          {versionHistory.map(v => (
+                            <option key={v.id} value={v.version_number}>
+                              v{v.version_number} ({v.change_type})
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!diffFromVersion || !diffToVersion}
+                          onClick={() => {
+                            if (diffFromVersion && diffToVersion) {
+                              void handleGetVersionDiff(diffFromVersion, diffToVersion);
+                            }
+                          }}
+                        >
+                          <Eye className="mr-1 h-3 w-3" />
+                          Diff
+                        </Button>
+                      </div>
+                      {versionDiff ? (
+                        <div className="space-y-1 rounded border border-blue-100 bg-blue-50 p-3 text-xs">
+                          <p className="font-medium text-blue-900">
+                            v{versionDiff.from_version} → v{versionDiff.to_version} —{' '}
+                            {versionDiff.diff.has_changes ? 'has changes' : 'no differences'}
+                          </p>
+                          {Object.keys(versionDiff.diff.changed).length > 0 ? (
+                            <div>
+                              <p className="font-semibold text-blue-700">Changed:</p>
+                              {Object.entries(versionDiff.diff.changed).map(([key, change]) => (
+                                <p key={key} className="ml-2 text-blue-800">
+                                  {key}: {JSON.stringify(change.old)} → {JSON.stringify(change.new)}
+                                </p>
+                              ))}
+                            </div>
+                          ) : null}
+                          {Object.keys(versionDiff.diff.added).length > 0 ? (
+                            <p className="font-semibold text-green-700">
+                              Added: {Object.keys(versionDiff.diff.added).join(', ')}
+                            </p>
+                          ) : null}
+                          {Object.keys(versionDiff.diff.removed).length > 0 ? (
+                            <p className="font-semibold text-red-700">
+                              Removed: {Object.keys(versionDiff.diff.removed).join(', ')}
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <div className="max-h-48 space-y-1 overflow-y-auto">
+                        {versionHistory.map(v => (
+                          <div key={v.id} className="flex items-center justify-between rounded border border-gray-100 p-2">
+                            <div>
+                              <span className="text-sm font-medium">v{v.version_number}</span>
+                              <Badge variant="secondary" className="ml-2 text-xs">
+                                {v.change_type}
+                              </Badge>
+                              <span className="ml-2 text-xs text-gray-500">
+                                {v.created_by || 'unknown'} · {v.created_at || ''}
+                              </span>
+                            </div>
+                            {versionHistoryAsset && ['business_module', 'dataset'].includes(versionHistoryAsset.type) ? (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={restoringVersion}
+                                onClick={() => void handleRestoreVersion(v.version_number)}
+                              >
+                                Restore
+                              </Button>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : !loadingVersions && versionHistoryAsset ? (
+                    <p className="text-sm text-gray-500">No version history found.</p>
+                  ) : null}
+                </div>
+              ) : null}
             </CardContent>
           </Card>
         </div>

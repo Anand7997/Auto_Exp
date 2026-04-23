@@ -330,6 +330,7 @@ def register_reusable_design_routes(bp, *, get_db_connection, current_actor, is_
     def get_reusable_design_versions():
         conn = None
         try:
+            actor, admin = _actor_scope()
             asset_type = request.args.get("asset_type", "").strip()
             asset_id = request.args.get("asset_id", type=int)
             if not asset_type or asset_id is None:
@@ -341,8 +342,204 @@ def register_reusable_design_routes(bp, *, get_db_connection, current_actor, is_
                 asset_type=asset_type,
                 asset_id=asset_id,
                 limit=request.args.get("limit", type=int) or 20,
+                actor_email=actor.email,
+                is_admin=admin,
             )
             return jsonify({"versions": versions, "count": len(versions)})
+        except Exception as error:
+            return _handle_error(error)
+        finally:
+            if conn:
+                conn.close()
+
+    # --- Phase 2: Version diff ---
+    @bp.route("/api/reusable-design/versions/diff", methods=["GET"])
+    def get_reusable_design_version_diff():
+        conn = None
+        try:
+            actor, admin = _actor_scope()
+            asset_type = request.args.get("asset_type", "").strip()
+            asset_id = request.args.get("asset_id", type=int)
+            from_version = request.args.get("from_version", type=int)
+            to_version = request.args.get("to_version", type=int)
+            if not asset_type or asset_id is None or from_version is None or to_version is None:
+                raise ValueError("asset_type, asset_id, from_version, and to_version are required")
+
+            conn = get_db_connection()
+            diff = design_service.get_version_diff(
+                conn,
+                asset_type=asset_type,
+                asset_id=asset_id,
+                from_version=from_version,
+                to_version=to_version,
+                actor_email=actor.email,
+                is_admin=admin,
+            )
+            return jsonify(diff)
+        except Exception as error:
+            return _handle_error(error)
+        finally:
+            if conn:
+                conn.close()
+
+    # --- Phase 2: Version restore ---
+    @bp.route("/api/reusable-design/versions/restore", methods=["POST"])
+    def restore_reusable_design_version():
+        conn = None
+        try:
+            actor, admin = _actor_scope()
+            payload = request.get_json(silent=True) or {}
+            asset_type = (payload.get("asset_type") or "").strip()
+            asset_id = payload.get("asset_id")
+            target_version = payload.get("target_version")
+            if not asset_type or asset_id is None or target_version is None:
+                raise ValueError("asset_type, asset_id, and target_version are required")
+
+            conn = get_db_connection()
+            result = design_service.restore_asset_version(
+                conn,
+                asset_type=asset_type,
+                asset_id=int(asset_id),
+                target_version=int(target_version),
+                actor_email=actor.email,
+                is_admin=admin,
+            )
+            return jsonify(result)
+        except Exception as error:
+            return _handle_error(error)
+        finally:
+            if conn:
+                conn.close()
+
+    # --- Phase 2: Module governance status transitions ---
+    @bp.route("/api/reusable-design/business-modules/<int:business_module_id>/status", methods=["PUT"])
+    def transition_business_module_status(business_module_id: int):
+        conn = None
+        try:
+            actor, admin = _actor_scope()
+            payload = request.get_json(silent=True) or {}
+            new_status = (payload.get("status") or "").strip()
+            if not new_status:
+                raise ValueError("status is required")
+
+            conn = get_db_connection()
+            result = design_service.transition_module_status(
+                conn,
+                business_module_id=business_module_id,
+                new_status=new_status,
+                actor_email=actor.email,
+                is_admin=admin,
+            )
+            return jsonify(result)
+        except Exception as error:
+            return _handle_error(error)
+        finally:
+            if conn:
+                conn.close()
+
+    # --- Phase 2: Governed object duplicate check ---
+    @bp.route("/api/reusable-design/object-repository/check-duplicates", methods=["GET"])
+    def check_governed_object_duplicates():
+        conn = None
+        try:
+            actor, admin = _actor_scope()
+            page_name = request.args.get("page_name", "").strip()
+            object_name = request.args.get("object_name", "").strip()
+            xpath = request.args.get("xpath", "").strip()
+            exclude_id = request.args.get("exclude_id", type=int)
+            if not page_name or not object_name:
+                raise ValueError("page_name and object_name are required")
+
+            conn = get_db_connection()
+            result = design_service.check_governed_object_duplicates(
+                conn,
+                page_name=page_name,
+                object_name=object_name,
+                xpath=xpath,
+                actor_email=actor.email,
+                is_admin=admin,
+                exclude_id=exclude_id,
+            )
+            return jsonify(result)
+        except Exception as error:
+            return _handle_error(error)
+        finally:
+            if conn:
+                conn.close()
+
+    # --- Phase 2: Stale locator warnings ---
+    @bp.route("/api/reusable-design/object-repository/stale-locators", methods=["GET"])
+    def get_stale_locators():
+        conn = None
+        try:
+            actor, admin = _actor_scope()
+            conn = get_db_connection()
+            stale = design_service.detect_stale_locators(
+                conn,
+                actor_email=actor.email,
+                is_admin=admin,
+                page_name=request.args.get("page_name"),
+                threshold_days=request.args.get("threshold_days", type=int) or 30,
+            )
+            return jsonify({"stale_locators": stale, "count": len(stale)})
+        except Exception as error:
+            return _handle_error(error)
+        finally:
+            if conn:
+                conn.close()
+
+    # --- Phase 2: Dataset execution preview ---
+    @bp.route("/api/reusable-design/datasets/<int:dataset_id>/preview", methods=["GET", "POST"])
+    def preview_dataset_execution(dataset_id: int):
+        conn = None
+        try:
+            actor, admin = _actor_scope()
+            if request.method == "POST":
+                payload = request.get_json(silent=True) or {}
+            else:
+                payload = {}
+
+            row_index = payload.get("row_index") or request.args.get("row_index", type=int)
+            environment_overrides = payload.get("environment_overrides")
+
+            conn = get_db_connection()
+            result = design_service.preview_dataset_execution(
+                conn,
+                dataset_id=dataset_id,
+                row_index=row_index,
+                environment_overrides=environment_overrides,
+                actor_email=actor.email,
+                is_admin=admin,
+            )
+            return jsonify(result)
+        except Exception as error:
+            return _handle_error(error)
+        finally:
+            if conn:
+                conn.close()
+
+    # --- Phase 2: Actionable impact sync ---
+    @bp.route("/api/reusable-design/impact/sync", methods=["POST"])
+    def apply_impact_sync():
+        conn = None
+        try:
+            actor, admin = _actor_scope()
+            payload = request.get_json(silent=True) or {}
+            asset_type = (payload.get("asset_type") or "").strip()
+            asset_id = payload.get("asset_id")
+            if not asset_type or asset_id is None:
+                raise ValueError("asset_type and asset_id are required")
+
+            conn = get_db_connection()
+            result = design_service.apply_impact_sync(
+                conn,
+                asset_type=asset_type,
+                asset_id=int(asset_id),
+                actor_email=actor.email,
+                is_admin=admin,
+                testcase_ids=payload.get("testcase_ids"),
+            )
+            return jsonify(result)
         except Exception as error:
             return _handle_error(error)
         finally:

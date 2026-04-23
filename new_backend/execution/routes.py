@@ -2074,7 +2074,18 @@ def create_execution_blueprint(**deps):
             cursor = conn.cursor()
             actor = get_current_user()
     
-            # Get project and module info for the testcase to generate correct table name
+            # Get project and module info for the testcase to generate correct table name.
+            # Prefer testcase_id when provided to avoid name-collision issues.
+            requested_testcase_id = None
+            if request_data:
+                requested_testcase_id = request_data.get('testcase_id')
+                if requested_testcase_id is None:
+                    requested_testcase_id = request_data.get('testcaseId')
+            try:
+                requested_testcase_id = int(requested_testcase_id) if requested_testcase_id is not None else None
+            except (TypeError, ValueError):
+                requested_testcase_id = None
+
             metadata_query = """
                 SELECT tc.id,
                        COALESCE(p1.name, p2.name, 'Unknown') as project_name,
@@ -2083,9 +2094,15 @@ def create_execution_blueprint(**deps):
                 LEFT JOIN Modules m ON tc.module_id = m.id
                 LEFT JOIN Projects p1 ON tc.project_id = p1.id
                 LEFT JOIN Projects p2 ON m.project_id = p2.id
-                WHERE tc.name = ?
+                WHERE 1=1
             """
-            metadata_params = [testcase_name]
+            metadata_params = []
+            if requested_testcase_id is not None:
+                metadata_query += " AND tc.id = ?"
+                metadata_params.append(requested_testcase_id)
+            else:
+                metadata_query += " AND tc.name = ?"
+                metadata_params.append(testcase_name)
             if not _is_admin(actor):
                 metadata_query += " AND tc.owner_email = ?"
                 metadata_params.append(actor.email)
@@ -2130,6 +2147,27 @@ def create_execution_blueprint(**deps):
                         )
                 except Exception as dataset_error:
                     print(f"[DATASET_EXEC] Failed to compile reusable dataset steps for {testcase_name}: {dataset_error}")
+                    traceback.print_exc()
+
+            # Prefer reusable compositions as first-class execution source.
+            with_values = bool(request_data.get('with_values', False)) if request_data else False
+            if not test_steps and not with_values and execution_mode not in {'raw', 'with_value'}:
+                try:
+                    composition_execution = design_service.compile_testcase_composition_for_execution(
+                        conn,
+                        testcase_id=int(resolved_testcase_id),
+                        actor_email=actor.email,
+                        is_admin=_is_admin(actor),
+                    )
+                    if composition_execution.get('found'):
+                        test_steps = composition_execution.get('compiled_steps') or []
+                        print(
+                            f"[COMPOSITION_EXEC] Using reusable composition for {testcase_name}: {len(test_steps)} compiled steps"
+                        )
+                except Exception as composition_error:
+                    print(
+                        f"[COMPOSITION_EXEC] Failed to compile reusable composition steps for {testcase_name}: {composition_error}"
+                    )
                     traceback.print_exc()
 
             if not test_steps:
@@ -2190,13 +2228,12 @@ def create_execution_blueprint(**deps):
                     excel_mapping_query = """
                         SELECT TOP 1 v.original_name, em.sheet_name
                         FROM [dbo].[ExcelMapping] em
-                        INNER JOIN [dbo].[TestCases] tc ON tc.id = em.testcase_id
                         LEFT JOIN [dbo].[Values] v ON v.id = em.excel_file_id
-                        WHERE tc.name = ?
+                        WHERE em.testcase_id = ?
                     """
-                    excel_mapping_params = [testcase_name]
+                    excel_mapping_params = [resolved_testcase_id]
                     if not _is_admin(actor):
-                        excel_mapping_query += " AND tc.owner_email = ?"
+                        excel_mapping_query += " AND EXISTS (SELECT 1 FROM [dbo].[TestCases] tc WHERE tc.id = em.testcase_id AND tc.owner_email = ?)"
                         excel_mapping_params.append(actor.email)
                     cursor_excel.execute(excel_mapping_query, excel_mapping_params)
                     result = cursor_excel.fetchone()
@@ -2218,8 +2255,8 @@ def create_execution_blueprint(**deps):
                         cursor_excel.execute("""
                             SELECT mapped_excel_file_name, mapped_excel_sheet_name
                             FROM [dbo].[TestCases]
-                            WHERE name = ?
-                        """, (testcase_name,))
+                            WHERE id = ?
+                        """, (resolved_testcase_id,))
                         result = cursor_excel.fetchone()
                     if not result or not result[0]:
                         cursor_excel.execute("""
@@ -2509,9 +2546,9 @@ def create_execution_blueprint(**deps):
                 LEFT JOIN Modules m ON tc.module_id = m.id 
                 LEFT JOIN Projects p1 ON tc.project_id = p1.id 
                 LEFT JOIN Projects p2 ON m.project_id = p2.id
-                WHERE tc.name = ?
+                WHERE tc.id = ?
             """
-            testcase_info_params = [testcase_name]
+            testcase_info_params = [resolved_testcase_id]
             if not _is_admin(actor):
                 testcase_info_query += " AND tc.owner_email = ?"
                 testcase_info_params.append(actor.email)

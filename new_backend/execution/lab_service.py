@@ -235,6 +235,39 @@ class ExecutionLabService:
     def set_sync_callback(self, sync_callback: SyncCallback | None) -> None:
         self._sync_callback = sync_callback
 
+    def hydrate_from_snapshots(self, snapshots: list[dict[str, Any]]) -> dict[str, Any]:
+        """Restore persisted lab runs into memory during backend startup."""
+        restored = 0
+        recovered = 0
+        now = self._now()
+        with self._lock:
+            for snapshot in snapshots:
+                try:
+                    run = self._run_from_snapshot(snapshot)
+                except Exception as exc:
+                    print(f"[EXECUTION_LAB] Skipping invalid persisted run snapshot: {exc}")
+                    continue
+
+                if run.status in {"dispatching", "running", "cancellation_requested"}:
+                    run.status = "queued"
+                    run.queued_at = now
+                    run.started_at = None
+                    run.cancellation_requested_at = None
+                    run.cancellation_reason = None
+                    self._add_history_locked(
+                        run,
+                        "queued",
+                        message="Recovered after backend restart; run returned to queue",
+                    )
+                    recovered += 1
+
+                self._runs[run.run_id] = run
+                run.manifest_dir = self._artifact_root / run.run_id
+                run.manifest_path = run.manifest_dir / "run.json"
+                restored += 1
+
+        return {"restored": restored, "recovered": recovered}
+
     def start_background_processors(self) -> None:
         with self._lock:
             if self._worker_thread and self._worker_thread.is_alive():
@@ -1061,3 +1094,66 @@ class ExecutionLabService:
                 self._sync_callback(snapshot)
             except Exception as exc:
                 print(f"[EXECUTION_LAB] Sync callback error: {exc}")
+
+    def _run_from_snapshot(self, snapshot: dict[str, Any]) -> ExecutionLabRun:
+        payload = copy.deepcopy(snapshot.get("payload") or {})
+        if not isinstance(payload, dict):
+            payload = {}
+        run_id = str(snapshot.get("run_id") or "").strip()
+        if not run_id:
+            raise ValueError("Persisted run snapshot is missing run_id")
+
+        agent_pool = str(snapshot.get("agent_pool") or "shared-lab").strip() or "shared-lab"
+        if agent_pool not in self._agent_pools:
+            self.upsert_agent_pool(
+                {
+                    "name": agent_pool,
+                    "display_name": agent_pool.replace("-", " ").title(),
+                    "description": "Recovered persisted execution pool.",
+                    "max_agents": 1,
+                }
+            )
+
+        environment_profile = str(snapshot.get("environment_profile") or "default").strip() or "default"
+        if environment_profile not in self._environment_profiles:
+            self.upsert_environment_profile(
+                {
+                    "name": environment_profile,
+                    "display_name": environment_profile.replace("-", " ").title(),
+                    "description": "Recovered persisted execution environment.",
+                    "variables": {},
+                    "execution_defaults": {},
+                }
+            )
+
+        return ExecutionLabRun(
+            run_id=run_id,
+            submitted_by=str(snapshot.get("submitted_by") or ""),
+            payload=payload,
+            agent_pool=agent_pool,
+            environment_profile=environment_profile,
+            priority=str(snapshot.get("priority") or "normal").strip().lower() or "normal",
+            status=str(snapshot.get("status") or "queued").strip().lower() or "queued",
+            submitted_at=_parse_datetime(snapshot.get("submitted_at")) or self._now(),
+            scheduled_at=_parse_datetime(snapshot.get("scheduled_at")),
+            queued_at=_parse_datetime(snapshot.get("queued_at")),
+            started_at=_parse_datetime(snapshot.get("started_at")),
+            completed_at=_parse_datetime(snapshot.get("completed_at")),
+            next_retry_at=_parse_datetime(snapshot.get("next_retry_at")),
+            cancellation_requested_at=_parse_datetime(snapshot.get("cancellation_requested_at")),
+            cancellation_reason=snapshot.get("cancellation_reason"),
+            max_attempts=max(int(snapshot.get("max_attempts") or 1), 1),
+            backoff_seconds=max(int(snapshot.get("backoff_seconds") or 30), 0),
+            artifact_retention_days=max(int(snapshot.get("artifact_retention_days") or 14), 1),
+            auto_cleanup_artifacts=bool(snapshot.get("auto_cleanup_artifacts", True)),
+            attempts=max(int(snapshot.get("attempts") or 0), 0),
+            external_execution_id=snapshot.get("external_execution_id"),
+            dispatch=copy.deepcopy(snapshot.get("dispatch") or {}),
+            summary=copy.deepcopy(snapshot.get("summary") or {}),
+            artifacts=copy.deepcopy(snapshot.get("artifacts") or []),
+            linked_result_ids=list(snapshot.get("linked_result_ids") or []),
+            linked_testrun_ids=list(snapshot.get("linked_testrun_ids") or []),
+            error=snapshot.get("error"),
+            history=copy.deepcopy(snapshot.get("history") or []),
+            retry_of=snapshot.get("retry_of"),
+        )

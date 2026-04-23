@@ -26,6 +26,8 @@ from catalog.design_service import (
     record_governed_object_version,
     sync_impacted_testcases_for_governed_objects,
 )
+from ai.ai_authoring_service import ai_suggest_impacted_tests
+from ai.service import AIServiceError
 from common.auth_context import get_current_user, get_current_user_email, is_preflight_request, require_auth
 from common.db import get_db_connection as shared_get_db_connection
 from common.runtime_helpers import resolve_testcase_storage_metadata
@@ -44,6 +46,39 @@ def create_catalog_blueprint(**deps):
         if not actor:
             raise PermissionError("Authentication required")
         return actor
+
+    def _build_ai_impact_payload(page_name: str, changed_objects: list[dict]) -> dict:
+        return {
+            "page_name": page_name,
+            "changed_objects": [
+                {
+                    "object_name": item.get("object_name"),
+                    "old_object_name": item.get("old_object_name") or item.get("object_name"),
+                    "old_xpath": item.get("old_xpath"),
+                    "new_xpath": item.get("new_xpath") or item.get("xpath"),
+                    "affected_testcase_count": len(item.get("affected_testcases") or []),
+                    "module_usage_count": item.get("module_usage_count"),
+                }
+                for item in changed_objects
+            ],
+        }
+
+    def _maybe_ai_impact_suggestion(page_name: str, changed_objects: list[dict], payload: dict) -> tuple[dict, str | None]:
+        if not changed_objects:
+            return {}, None
+        wants_ai = bool(payload.get("include_ai_impact") or payload.get("ai_impact") or payload.get("ai_suggest_impact"))
+        if not wants_ai:
+            return {}, None
+        try:
+            return ai_suggest_impacted_tests(
+                page_name=page_name,
+                changed_objects=changed_objects,
+                selected_model=str(payload.get("selected_model") or "") or None,
+            ), None
+        except AIServiceError as exc:
+            return {}, str(exc)
+        except Exception as exc:
+            return {}, str(exc)
 
     def _is_admin(actor=None) -> bool:
         actor = actor or get_current_user()
@@ -1061,6 +1096,7 @@ def create_catalog_blueprint(**deps):
                             """, (xpath, existing_id))
                             updated_objects.append({
                                 'id': existing_id,
+                                'page_name': page_name,
                                 'object_name': object_name,
                                 'old_xpath': old_xpath,
                                 'new_xpath': xpath
@@ -1205,6 +1241,23 @@ def create_catalog_blueprint(**deps):
                 'affected_testcases': affected_testcases,
                 'auto_synced_compositions': composed_sync_summary,
             }
+            if updated_objects:
+                changed_objects = []
+                for updated_obj in updated_objects:
+                    impacted_for_object = [
+                        item for item in affected_testcases
+                        if item.get('object_name') == updated_obj.get('object_name')
+                    ]
+                    changed_objects.append({
+                        **updated_obj,
+                        "affected_testcases": impacted_for_object,
+                    })
+                response_data['ai_impact_request'] = _build_ai_impact_payload(page_name, changed_objects)
+                ai_impact, ai_error = _maybe_ai_impact_suggestion(page_name, changed_objects, data)
+                if ai_impact:
+                    response_data['ai_impact_suggestion'] = ai_impact
+                if ai_error:
+                    response_data['ai_impact_error'] = ai_error
     
             if updated_objects:
                 response_data['message'] += f'. Auto-updated {total_updated_steps} test steps across {len(affected_testcases)} test cases.'
@@ -1348,8 +1401,17 @@ def create_catalog_blueprint(**deps):
                 print(f"[AUTO-UPDATE] Updated {updated_steps_count} test steps across {len(updated_testcases)} test cases")
             except Exception as encode_err:
                 print(f"[AUDIT] Updated object {object_id} (encoding issues in display)")
-    
-            return jsonify({
+
+            changed_objects = [{
+                "id": object_id,
+                "page_name": page_name,
+                "object_name": object_name,
+                "old_object_name": old_object_name,
+                "old_xpath": old_xpath,
+                "new_xpath": xpath,
+                "affected_testcases": updated_testcases,
+            }]
+            response_data = {
                 'id': object_id,
                 'object_name': object_name,
                 'xpath': xpath,
@@ -1360,8 +1422,16 @@ def create_catalog_blueprint(**deps):
                 'auto_updated_steps': updated_steps_count,
                 'affected_testcases': updated_testcases,
                 'auto_synced_compositions': composed_sync_summary,
+                'ai_impact_request': _build_ai_impact_payload(page_name, changed_objects),
                 'message': f'Object updated successfully. Auto-updated {updated_steps_count} test steps.'
-            })
+            }
+            ai_impact, ai_error = _maybe_ai_impact_suggestion(page_name, changed_objects, data)
+            if ai_impact:
+                response_data['ai_impact_suggestion'] = ai_impact
+            if ai_error:
+                response_data['ai_impact_error'] = ai_error
+
+            return jsonify(response_data)
         except Exception as e:
             print(f"[ERROR] Update page object: {str(e)}")
             return jsonify({'error': str(e)}), 500

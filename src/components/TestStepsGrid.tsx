@@ -5,11 +5,10 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Edit, Trash2, ArrowUp, ArrowDown, PlusCircle, Save, X, RefreshCw, CheckCircle, Copy, FileSpreadsheet, Database, Layers3 } from 'lucide-react';
+import { Edit, Trash2, ArrowUp, ArrowDown, PlusCircle, Save, X, RefreshCw, CheckCircle, Copy, Layers3 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import useAutoXPathRefresh from '@/hooks/useAutoXPathRefresh';
-import ExcelUploadSidebar from './ExcelUploadSidebar';
 import ReusableDesignComposer from './ReusableDesignComposer';
 import { DesignDatasetSummary, reusableDesignService } from '@/services/reusableDesignService';
 
@@ -257,16 +256,16 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
     xpath: '',
     values: ''
   });
-  const [isExcelSidebarOpen, setIsExcelSidebarOpen] = useState(false);
-  const [mappedExcelSheet, setMappedExcelSheet] = useState<string>('');
-  const [mappedExcelFileId, setMappedExcelFileId] = useState<number | null>(null);
-  const [availableMappedSheets, setAvailableMappedSheets] = useState<string[]>([]);
-  const [isUpdatingMappedSheet, setIsUpdatingMappedSheet] = useState(false);
   const [isReusableDesignOpen, setIsReusableDesignOpen] = useState(false);
   const [reusableDatasets, setReusableDatasets] = useState<DesignDatasetSummary[]>([]);
   const [hasReusableComposition, setHasReusableComposition] = useState(false);
   const [selectedReusableDatasetId, setSelectedReusableDatasetId] = useState<string>('');
   const [isUpdatingReusableDataset, setIsUpdatingReusableDataset] = useState(false);
+  const [mappedExcelFileId, setMappedExcelFileId] = useState<number | null>(null);
+  const [mappedExcelSheets, setMappedExcelSheets] = useState<string[]>([]);
+  const [selectedMappedExcelSheet, setSelectedMappedExcelSheet] = useState('');
+  const [isLoadingMappedExcelSheets, setIsLoadingMappedExcelSheets] = useState(false);
+  const [isUpdatingMappedExcelSheet, setIsUpdatingMappedExcelSheet] = useState(false);
   const [activePressKeyPicker, setActivePressKeyPicker] = useState<string | number | null>(null);
   const [activeAssertionPicker, setActiveAssertionPicker] = useState<string | number | null>(null);
   const { toast } = useToast();
@@ -681,46 +680,6 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
     loadPageObjects();
   }, []);
 
-  const buildMappedExcelUrl = () => {
-    const caseNameToUse = testCaseName || 'Unknown Test Case';
-    const baseUrl = buildApiUrl(`/api/testcases/${encodeURIComponent(caseNameToUse)}/mapped-excel`);
-    return testCaseId ? `${baseUrl}?testcaseId=${encodeURIComponent(String(testCaseId))}` : baseUrl;
-  };
-
-  const refetchMappedExcelSheet = async () => {
-    const caseNameToUse = testCaseName || 'Unknown Test Case';
-
-    try {
-      console.log('[FETCH_EXCEL] Fetching mapped Excel for test case:', caseNameToUse);
-      const res = await fetch(buildMappedExcelUrl());
-      if (res.ok) {
-        const data = await res.json();
-        console.log('[FETCH_EXCEL] Response:', data);
-        const mappedSheet = data.excelSheetName || '';
-        const sheetsFromApi = Array.isArray(data.availableSheets) ? data.availableSheets : [];
-        const mergedSheets = mappedSheet && !sheetsFromApi.includes(mappedSheet)
-          ? [mappedSheet, ...sheetsFromApi]
-          : sheetsFromApi;
-
-        setMappedExcelSheet(mappedSheet);
-        setMappedExcelFileId(
-          typeof data.excelFileId === 'number' ? data.excelFileId : Number(data.excelFileId) || null
-        );
-        setAvailableMappedSheets(mergedSheets);
-      } else {
-        console.warn('[FETCH_EXCEL] API returned non-ok status:', res.status);
-        setMappedExcelSheet('');
-        setMappedExcelFileId(null);
-        setAvailableMappedSheets([]);
-      }
-    } catch (error) {
-      console.error('[FETCH_EXCEL] Error fetching mapped Excel sheet:', error);
-      setMappedExcelSheet('');
-      setMappedExcelFileId(null);
-      setAvailableMappedSheets([]);
-    }
-  };
-
   const refetchReusableDatasetSummary = async () => {
     if (!testCaseId) {
       setReusableDatasets([]);
@@ -756,11 +715,124 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
     }
   };
 
+  const refetchMappedExcelSheets = async () => {
+    if (!testCaseName) {
+      setMappedExcelFileId(null);
+      setMappedExcelSheets([]);
+      setSelectedMappedExcelSheet('');
+      return;
+    }
+
+    setIsLoadingMappedExcelSheets(true);
+    try {
+      const encodedName = encodeURIComponent(testCaseName);
+      const testcaseQuery = typeof testCaseId === 'number'
+        ? `?testcaseId=${encodeURIComponent(String(testCaseId))}`
+        : '';
+      const response = await fetch(buildApiUrl(`/api/testcases/${encodedName}/mapped-excel${testcaseQuery}`));
+      if (!response.ok) {
+        throw new Error('Failed to fetch mapped Excel sheets');
+      }
+
+      const payload = await response.json();
+      const availableSheets = Array.isArray(payload?.availableSheets)
+        ? payload.availableSheets
+            .map((sheet: unknown) => String(sheet || '').trim())
+            .filter((sheet: string) => sheet.length > 0)
+        : [];
+      const fileId = Number(payload?.excelFileId || 0);
+
+      if (!payload?.found || availableSheets.length === 0 || !Number.isFinite(fileId) || fileId <= 0) {
+        setMappedExcelFileId(null);
+        setMappedExcelSheets([]);
+        setSelectedMappedExcelSheet('');
+        return;
+      }
+
+      const mappedSheet = String(payload?.excelSheetName || '').trim();
+      const resolvedSheet = mappedSheet && availableSheets.includes(mappedSheet) ? mappedSheet : availableSheets[0];
+
+      setMappedExcelFileId(fileId);
+      setMappedExcelSheets(availableSheets);
+      setSelectedMappedExcelSheet(resolvedSheet);
+    } catch (error) {
+      console.error('[FETCH_MAPPED_EXCEL_SHEETS] Failed to fetch mapped Excel sheets:', error);
+      setMappedExcelFileId(null);
+      setMappedExcelSheets([]);
+      setSelectedMappedExcelSheet('');
+    } finally {
+      setIsLoadingMappedExcelSheets(false);
+    }
+  };
+
+  const handleMappedExcelSheetSelectionChange = async (sheetName: string) => {
+    if (!testCaseName || !sheetName || !mappedExcelFileId) {
+      return;
+    }
+
+    const previousSheet = selectedMappedExcelSheet;
+    setSelectedMappedExcelSheet(sheetName);
+    setIsUpdatingMappedExcelSheet(true);
+
+    try {
+      const parseResponse = await fetch(
+        buildApiUrl(`/api/excel-files/${mappedExcelFileId}/parse?sheet_name=${encodeURIComponent(sheetName)}`)
+      );
+      const parsePayload = await parseResponse.json().catch(() => ({}));
+      if (!parseResponse.ok) {
+        throw new Error(parsePayload?.error || 'Could not parse selected Excel sheet');
+      }
+      const parsedDataSets = Number(parsePayload?.data_sets);
+      if (Number.isNaN(parsedDataSets) || parsedDataSets <= 0) {
+        throw new Error('Selected sheet does not contain mappable dataset values');
+      }
+      const dataSets = parsedDataSets;
+
+      const encodedName = encodeURIComponent(testCaseName);
+      const updateResponse = await fetch(buildApiUrl(`/api/testcases/${encodedName}/mapped-excel`), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          testcaseId: testCaseId,
+          excelFileId: mappedExcelFileId,
+          sheetName,
+          dataSets,
+        }),
+      });
+
+      if (!updateResponse.ok) {
+        const errorPayload = await updateResponse.json().catch(() => ({}));
+        throw new Error(errorPayload?.error || 'Failed to update mapped Excel sheet');
+      }
+
+      toast({
+        title: 'Excel Sheet Updated',
+        description: `"${sheetName}" is now mapped for ${testCaseName}.`,
+      });
+
+      await refetchMappedExcelSheets();
+      await onReusableDesignSynced?.();
+    } catch (error) {
+      console.error('[MAPPED_EXCEL_SHEET_SELECT] Failed to update mapped Excel sheet:', error);
+      setSelectedMappedExcelSheet(previousSheet);
+      toast({
+        title: 'Update Failed',
+        description: error instanceof Error ? error.message : 'Could not update the mapped Excel sheet',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsUpdatingMappedExcelSheet(false);
+    }
+  };
+
   const handleReusableDesignSaved = async () => {
     if (onReusableDesignSynced) {
       await onReusableDesignSynced();
     }
     await refetchReusableDatasetSummary();
+    await refetchMappedExcelSheets();
   };
 
   const handleReusableDatasetSelectionChange = async (value: string) => {
@@ -809,115 +881,9 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
     }
   };
 
-  const handleMappedSheetChange = async (sheetName: string) => {
-    if (!sheetName || !mappedExcelFileId) {
-      return;
-    }
-
-    const caseNameToUse = testCaseName || 'Unknown Test Case';
-    setMappedExcelSheet(sheetName);
-    setIsUpdatingMappedSheet(true);
-
-    try {
-      const parseResponse = await fetch(
-        buildApiUrl(`/api/excel-files/${mappedExcelFileId}/parse?sheet_name=${encodeURIComponent(sheetName)}`)
-      );
-
-      if (!parseResponse.ok) {
-        const parseError = await parseResponse.json().catch(() => ({}));
-        throw new Error(parseError.error || 'Failed to parse selected sheet');
-      }
-
-      const parseData = await parseResponse.json();
-      const dataSets = parseData.data_sets ?? 0;
-
-      const updateResponse = await fetch(buildMappedExcelUrl(), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          testcaseId: testCaseId,
-          excelFileId: mappedExcelFileId,
-          sheetName,
-          dataSets
-        })
-      });
-
-      if (!updateResponse.ok) {
-        const errorData = await updateResponse.json().catch(() => ({}));
-        throw new Error(errorData.error || 'Failed to update sheet mapping');
-      }
-
-      toast({
-        title: "Sheet Updated",
-        description: `Mapped to "${sheetName}" successfully`,
-      });
-
-      await refetchMappedExcelSheet();
-    } catch (error) {
-      console.error('[UPDATE_SHEET] Failed to update mapped sheet:', error);
-      toast({
-        title: "Update Failed",
-        description: error instanceof Error ? error.message : "Could not update mapped sheet",
-        variant: "destructive"
-      });
-      await refetchMappedExcelSheet();
-    } finally {
-      setIsUpdatingMappedSheet(false);
-    }
-  };
-
-  const handleDeleteMappedExcel = async () => {
-    if (!mappedExcelSheet) {
-      toast({
-        title: "No Mapping",
-        description: "No Excel sheet is currently mapped to this test case",
-        variant: "destructive"
-      });
-      return;
-    }
-
-    if (!confirm('Are you sure you want to delete this Excel mapping? This action cannot be undone.')) {
-      return;
-    }
-
-    const caseNameToUse = testCaseName || 'Unknown Test Case';
-
-    try {
-      console.log('[DELETE_EXCEL] Deleting mapped Excel for test case:', caseNameToUse);
-      const res = await fetch(buildMappedExcelUrl(), {
-        method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json'
-        }
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        console.log('[DELETE_EXCEL] Success:', data);
-        setMappedExcelSheet('');
-        toast({
-          title: "Mapping Deleted",
-          description: "Excel mapping has been successfully removed from this test case",
-        });
-      } else {
-        const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.error || `Failed to delete mapping (Status: ${res.status})`);
-      }
-    } catch (error) {
-      console.error('[DELETE_EXCEL] Error:', error);
-      toast({
-        title: "Delete Failed",
-        description: error instanceof Error ? error.message : "Failed to delete Excel mapping",
-        variant: "destructive"
-      });
-    }
-  };
-
   useEffect(() => {
-    refetchMappedExcelSheet();
-    refetchReusableDatasetSummary();
+    void refetchReusableDatasetSummary();
+    void refetchMappedExcelSheets();
   }, [testCaseName, testCaseId]);
 
   // AUTO-REFRESH XPATH HOOK
@@ -1147,7 +1113,32 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
                     Reusable Design
                   </Button>
                 )}
-                {showReusableDesignButton && hasReusableComposition && reusableDatasets.length > 1 && (
+                {showReusableDesignButton && mappedExcelSheets.length > 1 && (
+                  <>
+                    <select
+                      value={selectedMappedExcelSheet}
+                      onChange={(e) => {
+                        void handleMappedExcelSheetSelectionChange(e.target.value);
+                      }}
+                      disabled={isLoadingMappedExcelSheets || isUpdatingMappedExcelSheet}
+                      className="px-3 py-1.5 text-sm border border-sky-300 rounded-md bg-sky-50 text-sky-800 w-56 disabled:text-sky-400 disabled:bg-sky-100"
+                      title="Select which mapped Excel sheet should be used for this test case"
+                    >
+                      <option value="" disabled>
+                        {isLoadingMappedExcelSheets ? 'Loading sheets...' : 'Select Excel Sheet'}
+                      </option>
+                      {mappedExcelSheets.map((sheetName) => (
+                        <option key={sheetName} value={sheetName}>
+                          {sheetName}
+                        </option>
+                      ))}
+                    </select>
+                    {(isLoadingMappedExcelSheets || isUpdatingMappedExcelSheet) && (
+                      <RefreshCw className="w-4 h-4 text-sky-600 animate-spin" />
+                    )}
+                  </>
+                )}
+                {showReusableDesignButton && mappedExcelSheets.length <= 1 && hasReusableComposition && reusableDatasets.length > 1 && (
                   <>
                     <select
                       value={selectedReusableDatasetId}
@@ -1171,41 +1162,6 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
                       <RefreshCw className="w-4 h-4 text-amber-600 animate-spin" />
                     )}
                   </>
-                )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setIsExcelSidebarOpen(true)}
-                  className="border-blue-200 text-blue-600 hover:bg-blue-50"
-                >
-                  <Database className="w-4 h-4 mr-2" />
-                  Select Value
-                </Button>
-                <select
-                  value={mappedExcelSheet || ''}
-                  onChange={(e) => handleMappedSheetChange(e.target.value)}
-                  disabled={!mappedExcelFileId || isUpdatingMappedSheet || availableMappedSheets.length === 0}
-                  className="px-3 py-1.5 text-sm border border-gray-300 rounded-md bg-gray-50 text-gray-700 w-48 disabled:text-gray-400 disabled:bg-gray-100"
-                >
-                  {!mappedExcelSheet && (
-                    <option value="">No Excel sheet mapped</option>
-                  )}
-                  {availableMappedSheets.map((sheet) => (
-                    <option key={sheet} value={sheet}>
-                      {sheet}
-                    </option>
-                  ))}
-                </select>
-                {mappedExcelSheet && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={handleDeleteMappedExcel}
-                    className="text-red-500 hover:text-red-700 hover:bg-red-50"
-                    title="Delete Excel mapping"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </Button>
                 )}
               </>
             )}
@@ -1765,19 +1721,6 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
           </div>
         )}
       </CardContent>
-
-      {/* Excel Upload Sidebar */}
-      <ExcelUploadSidebar
-        isOpen={isExcelSidebarOpen}
-        onClose={() => setIsExcelSidebarOpen(false)}
-        onMappingSuccess={() => {
-          console.log('[MAPPING_SUCCESS] Excel sheet mapped successfully, refetching...');
-          refetchMappedExcelSheet();
-          setIsExcelSidebarOpen(false);
-        }}
-        testCaseName={testCaseName || 'Unknown Test Case'}
-        testCaseId={testCaseId}
-      />
 
       <Dialog open={openSecondaryLogEditor !== null} onOpenChange={(open) => {
         if (!open) {

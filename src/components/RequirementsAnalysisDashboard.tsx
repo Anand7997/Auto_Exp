@@ -22,7 +22,13 @@ import {
   Copy,
   Check,
   RefreshCw,
-  Search
+  Search,
+  ShieldCheck,
+  Gauge,
+  ListChecks,
+  HelpCircle,
+  GitBranch,
+  Database
 } from 'lucide-react';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useAuth } from '@/auth/useAuth';
@@ -98,11 +104,40 @@ export type RequirementsAnalysisDashboardPage =
   | 'brd-upload-document'
   | 'brd-upload-pdf'
   | 'brd-upload-excel'
+  | 'feasibility-analysis'
   | 'test-analysis'
   | 'execution-list'
   | 'execution-log-analysis';
 
 type BrdUploadMode = 'brd-generation' | 'direct-implementation';
+
+interface FeasibilityAnalysisResult {
+  executive_summary?: string;
+  overall_recommendation?: 'proceed' | 'needs_clarification' | 'not_feasible_yet';
+  overall_score?: number;
+  model_used?: string;
+  source?: { original_name?: string; file_name?: string; file_type?: string };
+  scorecards?: Record<string, { score: number; level: string; reason: string }>;
+  requirements?: Array<{
+    id: string;
+    title: string;
+    description: string;
+    priority: string;
+    quality: string;
+    testability: string;
+    automation_feasibility: string;
+    risk_level: string;
+    missing_acceptance_criteria: string[];
+    dependencies: string[];
+    suggested_acceptance_criteria: string[];
+    suggested_test_scenarios: string[];
+    edge_cases: string[];
+    clarifying_questions: string[];
+  }>;
+  cross_cutting?: Record<string, string[]>;
+  top_risks?: Array<{ risk: string; impact: string; mitigation: string }>;
+  next_actions?: string[];
+}
 
 const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps> = ({
   initialPage = 'blocks',
@@ -131,6 +166,12 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
     pdf: [],
     excel: []
   });
+  const [feasibilityResult, setFeasibilityResult] = useState<FeasibilityAnalysisResult | null>(null);
+  const [analyzingBrdId, setAnalyzingBrdId] = useState<number | null>(null);
+  const [feasibilityError, setFeasibilityError] = useState('');
+  const [feasibilityUploadMode, setFeasibilityUploadMode] = useState<BrdUploadMode>('brd-generation');
+  const [feasibilityProgress, setFeasibilityProgress] = useState(0);
+  const [feasibilityProgressMessage, setFeasibilityProgressMessage] = useState('');
 
   // Test Analysis state
   const [executions, setExecutions] = useState<Execution[]>([]);
@@ -171,6 +212,35 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
   useEffect(() => {
     loadUploadedFiles(selectedUploadMode);
   }, [selectedUploadMode]);
+
+  useEffect(() => {
+    if (currentPage === 'feasibility-analysis') {
+      loadUploadedFiles(feasibilityUploadMode);
+    }
+  }, [currentPage, feasibilityUploadMode]);
+
+  useEffect(() => {
+    if (analyzingBrdId === null) return;
+
+    const startedAt = Date.now();
+    const intervalId = window.setInterval(() => {
+      const elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
+      const estimatedProgress = Math.min(94, Math.floor(8 + Math.log1p(elapsedSeconds) * 20));
+
+      setFeasibilityProgress((current) => Math.max(current, estimatedProgress));
+      setFeasibilityProgressMessage(
+        elapsedSeconds < 8
+          ? 'Reading the BRD and extracting requirement signals...'
+          : elapsedSeconds < 25
+            ? 'Scoring quality, testability, risk, and automation readiness...'
+            : elapsedSeconds < 55
+              ? 'Building acceptance criteria, scenarios, and clarifying questions...'
+              : 'Still working. If AI is slow, a local fallback report will be returned.'
+      );
+    }, 800);
+
+    return () => window.clearInterval(intervalId);
+  }, [analyzingBrdId]);
 
   // Load test executions when needed
   useEffect(() => {
@@ -550,6 +620,94 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
     }
   };
 
+  const analyzeRequirementFeasibility = async (file: any) => {
+    setAnalyzingBrdId(file.id);
+    setFeasibilityProgress(5);
+    setFeasibilityProgressMessage('Starting feasibility analysis...');
+    setFeasibilityError('');
+    setFeasibilityResult(null);
+    setFeasibilityUploadMode((file.upload_mode || file.type || 'brd-generation') as BrdUploadMode);
+    setCurrentPage('feasibility-analysis');
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/ai/analyze-requirement-feasibility`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          brd_file_id: file.id,
+          project_name: file.file_name || file.original_name || 'Requirement document',
+        }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || 'Requirement feasibility analysis failed');
+      }
+
+      setFeasibilityResult(result);
+      setFeasibilityProgress(100);
+      setFeasibilityProgressMessage('Analysis complete.');
+    } catch (error) {
+      setFeasibilityError(error instanceof Error ? error.message : 'Requirement feasibility analysis failed');
+    } finally {
+      setAnalyzingBrdId(null);
+    }
+  };
+
+  const getVisibleFeasibilityFiles = () => Object.values(uploadedFiles)
+    .flat()
+    .filter((file: any) => (file.upload_mode || file.type || 'brd-generation') === feasibilityUploadMode);
+
+  const getSignalStyles = (level?: string, favorableHigh = false) => {
+    switch (String(level || '').toLowerCase()) {
+      case 'critical':
+        return 'border-red-500/20 bg-red-500/10 text-red-700 dark:text-red-300';
+      case 'high':
+        return favorableHigh
+          ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+          : 'border-red-500/20 bg-red-500/10 text-red-700 dark:text-red-300';
+      case 'medium':
+        return 'border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-300';
+      case 'low':
+        return favorableHigh
+          ? 'border-red-500/20 bg-red-500/10 text-red-700 dark:text-red-300'
+          : 'border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
+      default:
+        return 'border-border/40 bg-secondary/30 text-muted-foreground';
+    }
+  };
+
+  const getRecommendationLabel = (recommendation?: string) => {
+    switch (recommendation) {
+      case 'proceed':
+        return 'Proceed';
+      case 'not_feasible_yet':
+        return 'Not Feasible Yet';
+      default:
+        return 'Needs Clarification';
+    }
+  };
+
+  const renderInsightList = (title: string, items?: string[], icon?: React.ReactNode) => (
+    <div className="rounded-xl border border-border/40 bg-secondary/20 p-4">
+      <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground">
+        {icon}
+        {title}
+      </h4>
+      {items && items.length > 0 ? (
+        <ul className="space-y-2">
+          {items.map((item, index) => (
+            <li key={`${title}-${index}`} className="text-sm leading-relaxed text-muted-foreground">
+              {item}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-muted-foreground">No items flagged.</p>
+      )}
+    </div>
+  );
+
   // Format file size
   const formatFileSize = (bytes: number) => {
     if (bytes === 0) return '0 Bytes';
@@ -910,7 +1068,7 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
           {currentPage === 'blocks' && (
             <div className="p-6 sm:p-8">
               <p className="text-muted-foreground text-sm mb-6">Select a requirement analysis tool</p>
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                 <Card
                   className="group surface-interactive cursor-pointer"
                   onClick={() => setCurrentPage('brd-upload')}
@@ -923,6 +1081,22 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                       <div className="flex-1">
                         <h3 className="text-sm font-semibold text-foreground mb-1">Upload Document</h3>
                         <p className="text-xs text-muted-foreground leading-relaxed">Upload Business Requirements Documents</p>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+                <Card
+                  className="group surface-interactive cursor-pointer"
+                  onClick={() => setCurrentPage('feasibility-analysis')}
+                >
+                  <CardContent className="p-5">
+                    <div className="flex items-start gap-4">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-600 flex items-center justify-center shadow-sm flex-shrink-0 group-hover:scale-105 transition-transform">
+                        <Gauge className="w-5 h-5 text-white" />
+                      </div>
+                      <div className="flex-1">
+                        <h3 className="text-sm font-semibold text-foreground mb-1">Feasibility Analysis</h3>
+                        <p className="text-xs text-muted-foreground leading-relaxed">Review quality, risk, testability, and automation readiness</p>
                       </div>
                     </div>
                   </CardContent>
@@ -1071,6 +1245,193 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
               </div>
             </div>
           )}
+          {currentPage === 'feasibility-analysis' && (
+            <div>
+              <div className="px-5 py-3 border-b border-border/40">
+                <Button variant="ghost" size="sm" onClick={() => setCurrentPage('blocks')} className="rounded-lg text-sm">
+                  Back to Options
+                </Button>
+              </div>
+              <div className="p-5 sm:p-6 space-y-6">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div>
+                    <h2 className="text-xl font-bold text-foreground mb-1">Requirement and Feasibility Analysis</h2>
+                    <p className="text-muted-foreground text-sm">Run a decision-grade review on uploaded BRDs before test design starts.</p>
+                  </div>
+                  {feasibilityResult?.model_used && (
+                    <span className="inline-flex w-fit items-center rounded-full border border-border/40 bg-secondary/30 px-3 py-1 text-xs text-muted-foreground">
+                      Model: {feasibilityResult.model_used}
+                    </span>
+                  )}
+                </div>
+
+                {feasibilityError && (
+                  <div className="rounded-xl border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-700 dark:text-red-300">
+                    {feasibilityError}
+                  </div>
+                )}
+
+                {analyzingBrdId !== null && (
+                  <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-4">
+                    <div className="mb-3 flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">Analyzing BRD</p>
+                        <p className="truncate text-xs text-emerald-700/80 dark:text-emerald-300/80">{feasibilityProgressMessage}</p>
+                      </div>
+                      <span className="text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
+                        {feasibilityProgress}%
+                      </span>
+                    </div>
+                    <div className="h-2 overflow-hidden rounded-full bg-emerald-950/10 dark:bg-emerald-950/40">
+                      <div
+                        className="h-full rounded-full bg-emerald-600 transition-all duration-700 ease-out"
+                        style={{ width: `${feasibilityProgress}%` }}
+                      />
+                    </div>
+                    <p className="mt-2 text-xs text-muted-foreground">Most BRDs finish in 30-90 seconds. Larger files can take longer.</p>
+                  </div>
+                )}
+
+                {!feasibilityResult ? (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap gap-2 rounded-xl border border-border/40 bg-secondary/20 p-2">
+                      {([
+                        ['brd-generation', 'BRD Test Generation [AI]'],
+                        ['direct-implementation', 'Direct Test Implementation'],
+                      ] as const).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            setFeasibilityUploadMode(mode);
+                            setFeasibilityError('');
+                          }}
+                          className={`rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                            feasibilityUploadMode === mode
+                              ? 'bg-emerald-600 text-white shadow-sm'
+                              : 'text-muted-foreground hover:bg-background/80 hover:text-foreground'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                      {getVisibleFeasibilityFiles().map((file: any) => (
+                        <div key={`analysis-${file.id}`} className="rounded-xl border border-border/40 bg-secondary/20 p-4">
+                          <div className="mb-4 flex items-start gap-3">
+                            <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-emerald-500/10">
+                              <FileText className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-semibold text-foreground">{file.file_name}</p>
+                              <p className="truncate text-xs text-muted-foreground">{file.original_name}</p>
+                            </div>
+                          </div>
+                          <Button
+                            onClick={() => analyzeRequirementFeasibility(file)}
+                            disabled={analyzingBrdId !== null}
+                            className="w-full gap-2 bg-emerald-600 text-white hover:bg-emerald-500"
+                          >
+                            <ShieldCheck className={`h-4 w-4 ${analyzingBrdId === file.id ? 'animate-pulse' : ''}`} />
+                            {analyzingBrdId === file.id ? `Analyzing ${feasibilityProgress}%` : 'Analyze This BRD'}
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                    {getVisibleFeasibilityFiles().length === 0 && (
+                      <div className="empty-state">
+                        <FileText className="mx-auto mb-3 h-10 w-10 text-muted-foreground/40" />
+                        <p className="text-sm font-medium text-foreground">No BRDs in this flow yet</p>
+                        <p className="text-xs text-muted-foreground">Upload a document, PDF, or Excel BRD under {getUploadModeLabel(feasibilityUploadMode)}, then run feasibility analysis.</p>
+                        <Button className="mt-4" onClick={() => setCurrentPage('brd-upload')}>
+                          Upload BRD
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-6">
+                    <div className="rounded-2xl border border-border/40 bg-secondary/20 p-5">
+                      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                          <p className="text-sm text-muted-foreground">{feasibilityResult.source?.original_name || feasibilityResult.source?.file_name || 'Analyzed BRD'}</p>
+                          <h3 className="text-2xl font-bold text-foreground">{feasibilityResult.overall_score ?? 0}/100</h3>
+                        </div>
+                        <span className={`inline-flex w-fit items-center rounded-full border px-3 py-1 text-xs font-semibold ${getSignalStyles(feasibilityResult.overall_recommendation === 'proceed' ? 'low' : feasibilityResult.overall_recommendation === 'not_feasible_yet' ? 'high' : 'medium')}`}>
+                          {getRecommendationLabel(feasibilityResult.overall_recommendation)}
+                        </span>
+                      </div>
+                      <p className="text-sm leading-relaxed text-muted-foreground">{feasibilityResult.executive_summary}</p>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-5">
+                      {Object.entries(feasibilityResult.scorecards || {}).map(([key, card]) => (
+                        <div key={key} className="rounded-xl border border-border/40 bg-background/70 p-4">
+                          <div className="mb-2 flex items-center justify-between gap-2">
+                            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{key.replace(/_/g, ' ')}</p>
+                            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${getSignalStyles(card.level, key !== 'risk')}`}>{card.level}</span>
+                          </div>
+                          <p className="text-2xl font-bold text-foreground">{card.score}</p>
+                          <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-muted-foreground">{card.reason}</p>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                      {renderInsightList('Automation Blockers', feasibilityResult.cross_cutting?.automation_blockers, <Zap className="h-4 w-4 text-amber-500" />)}
+                      {renderInsightList('Clarifying Next Actions', feasibilityResult.next_actions, <HelpCircle className="h-4 w-4 text-blue-500" />)}
+                      {renderInsightList('Data Needs', feasibilityResult.cross_cutting?.data_needs, <Database className="h-4 w-4 text-purple-500" />)}
+                      {renderInsightList('Regression Impact', feasibilityResult.cross_cutting?.regression_impact, <GitBranch className="h-4 w-4 text-emerald-500" />)}
+                    </div>
+
+                    <div className="space-y-3">
+                      <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
+                        <AlertTriangle className="h-4 w-4 text-red-500" />
+                        Top Risks
+                      </h3>
+                      {(feasibilityResult.top_risks || []).map((risk, index) => (
+                        <div key={`risk-${index}`} className="rounded-xl border border-border/40 bg-secondary/20 p-4">
+                          <div className="mb-2 flex items-center justify-between gap-3">
+                            <p className="text-sm font-semibold text-foreground">{risk.risk}</p>
+                            <span className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${getSignalStyles(risk.impact)}`}>{risk.impact}</span>
+                          </div>
+                          <p className="text-sm text-muted-foreground">{risk.mitigation}</p>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="space-y-4">
+                      <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
+                        <ListChecks className="h-4 w-4 text-emerald-500" />
+                        Requirement-Level Findings
+                      </h3>
+                      {(feasibilityResult.requirements || []).map((requirement) => (
+                        <div key={requirement.id} className="rounded-xl border border-border/40 bg-background/80 p-5">
+                          <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                            <div>
+                              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{requirement.id}</p>
+                              <h4 className="text-base font-semibold text-foreground">{requirement.title}</h4>
+                              <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{requirement.description}</p>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              <span className="rounded-full border border-border/40 bg-secondary/30 px-2 py-0.5 text-xs">{requirement.priority}</span>
+                              <span className={`rounded-full border px-2 py-0.5 text-xs ${getSignalStyles(requirement.risk_level)}`}>{requirement.risk_level} risk</span>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                            {renderInsightList('Acceptance Criteria', requirement.suggested_acceptance_criteria)}
+                            {renderInsightList('Test Scenarios', requirement.suggested_test_scenarios)}
+                            {renderInsightList('Clarifying Questions', requirement.clarifying_questions)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
           {currentPage === 'brd-upload-document' && (
             <div>
               <div className="px-5 py-3 border-b border-border/40">
@@ -1172,6 +1533,16 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                             >
                               <Download className="w-3.5 h-3.5" />
                               Download
+                            </Button>
+                            <Button
+                              onClick={() => analyzeRequirementFeasibility(file)}
+                              variant="outline"
+                              size="sm"
+                              disabled={analyzingBrdId !== null}
+                              className="rounded-lg text-xs gap-1.5 border-emerald-500/20 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                            >
+                              <ShieldCheck className={`w-3.5 h-3.5 ${analyzingBrdId === file.id ? 'animate-pulse' : ''}`} />
+                              {analyzingBrdId === file.id ? `${feasibilityProgress}%` : 'Analyze'}
                             </Button>
                             <Button
                               onClick={() => handleDelete(file.id, file.upload_mode || selectedUploadMode)}
@@ -1294,6 +1665,16 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                               Download
                             </Button>
                             <Button
+                              onClick={() => analyzeRequirementFeasibility(file)}
+                              variant="outline"
+                              size="sm"
+                              disabled={analyzingBrdId !== null}
+                              className="rounded-lg text-xs gap-1.5 border-emerald-500/20 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                            >
+                              <ShieldCheck className={`w-3.5 h-3.5 ${analyzingBrdId === file.id ? 'animate-pulse' : ''}`} />
+                              {analyzingBrdId === file.id ? `${feasibilityProgress}%` : 'Analyze'}
+                            </Button>
+                            <Button
                               onClick={() => handleDelete(file.id, file.upload_mode || selectedUploadMode)}
                               variant="outline"
                               size="sm"
@@ -1412,6 +1793,16 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                             >
                               <Download className="w-3.5 h-3.5" />
                               Download
+                            </Button>
+                            <Button
+                              onClick={() => analyzeRequirementFeasibility(file)}
+                              variant="outline"
+                              size="sm"
+                              disabled={analyzingBrdId !== null}
+                              className="rounded-lg text-xs gap-1.5 border-emerald-500/20 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                            >
+                              <ShieldCheck className={`w-3.5 h-3.5 ${analyzingBrdId === file.id ? 'animate-pulse' : ''}`} />
+                              {analyzingBrdId === file.id ? `${feasibilityProgress}%` : 'Analyze'}
                             </Button>
                             <Button
                               onClick={() => handleDelete(file.id, file.upload_mode || selectedUploadMode)}

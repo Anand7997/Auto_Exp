@@ -37,6 +37,7 @@ import {
   Home,
   PanelLeftClose,
   PanelLeft,
+  ShieldCheck,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { ThemeToggle } from '@/components/ThemeToggle';
@@ -65,6 +66,7 @@ const automationSections = [
     isPlaceholder: false,
     quickActions: [
       { id: 'brd-upload', title: 'Upload Document', icon: FileText },
+      { id: 'feasibility-analysis', title: 'Feasibility', icon: FileSearch },
       { id: 'test-analysis', title: 'Test Analysis', icon: Activity },
     ],
   },
@@ -117,9 +119,10 @@ const automationSections = [
     color: 'cyan',
     isPlaceholder: false,
     quickActions: [
-      { id: 'execution-history', title: 'Execution History', icon: History },
+            { id: 'execution-history', title: 'Execution History', icon: History },
       { id: 'allure-reports', title: 'Allure Reports', icon: BarChart },
       { id: 'analytics', title: 'Analytics', icon: TrendingUp },
+      { id: 'coverage-stability', title: 'Coverage & Stability', icon: ShieldCheck },
     ],
   },
   {

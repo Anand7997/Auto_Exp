@@ -1656,8 +1656,11 @@ from admin.routes import create_admin_blueprint
 from catalog.routes import create_catalog_blueprint
 from execution.routes import create_execution_blueprint
 from reporting.routes import create_reporting_blueprint
+from reporting.traceability_routes import create_traceability_blueprint
+from reporting.traceability_service import ensure_requirement_traceability_schema
 from files.routes import create_files_blueprint
 from ai.routes import create_ai_blueprint
+from ai.ai_authoring_routes import create_ai_authoring_blueprint
 
 def get_route_dependencies():
     return {
@@ -1717,6 +1720,8 @@ def register_domain_blueprints(app):
     app.register_blueprint(create_reporting_blueprint(**route_dependencies))
     app.register_blueprint(create_files_blueprint(**route_dependencies))
     app.register_blueprint(create_ai_blueprint(**route_dependencies))
+    app.register_blueprint(create_traceability_blueprint())
+    app.register_blueprint(create_ai_authoring_blueprint())
     setup_system_monitor_routes(app)
     app.config['QFAST_DOMAIN_BLUEPRINTS_REGISTERED'] = True
 
@@ -1859,6 +1864,7 @@ def initialize_startup_resources():
     create_values_table_if_missing()
     create_excel_mapping_table_if_missing()
     create_brd_table()
+    ensure_requirement_traceability_schema()
 
 
 def print_startup_banner():

@@ -12,13 +12,15 @@ import TestCaseDashboard from '@/components/TestCaseDashboard';
 import TestExecutionDashboard from '@/components/TestExecutionDashboard';
 import ReportingDashboard from '@/components/ReportingDashboard';
 import AnalyticsDashboard from '@/components/AnalyticsDashboard';
+import CoverageDashboard from '@/components/CoverageDashboard';
+import AIAssistPanel from '@/components/AIAssistPanel';
 import AutomationPlanningDashboard from '@/components/AutomationPlanningDashboard';
 import AutomationDevelopmentDashboard from '@/components/AutomationDevelopmentDashboard';
 import AuthDashboard, { type AuthDashboardPage } from '@/components/AuthDashboard';
 import RequirementsAnalysisDashboard, { type RequirementsAnalysisDashboardPage } from '@/components/RequirementsAnalysisDashboard';
 import { UserManagement } from '@/components/UserManagement';
 import QueuedLabDashboard from '@/components/QueuedLabDashboard';
-import { Database, Sun, Moon } from 'lucide-react';
+import { Database, Sun, Moon, Brain } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import { useAuthorization } from '@/hooks/useAuthorization';
@@ -205,6 +207,19 @@ const Index = () => {
         setRequirementsInitialPage('brd-upload');
         setCurrentView('requirements-analysis');
         break;
+      case 'feasibility-analysis':
+        if (!requirementsAuth.authorized && !requirementsAuth.loading) {
+          toast({
+            title: "Access Denied",
+            description: "You are not authorized to access Requirements & Feasibility Analysis. Please contact your administrator.",
+            variant: "destructive"
+          });
+          return;
+        }
+        setCurrentSection('requirements');
+        setRequirementsInitialPage('feasibility-analysis');
+        setCurrentView('requirements-analysis');
+        break;
       case 'test-analysis':
         if (!requirementsAuth.authorized && !requirementsAuth.loading) {
           toast({
@@ -342,6 +357,16 @@ const Index = () => {
       case 'analytics':
         setCurrentView('analytics');
         break;
+      case 'coverage-stability':
+        if (!reportingAuth.authorized && !reportingAuth.loading) {
+          toast({ title: 'Access Denied', description: 'You are not authorized to access Reporting.', variant: 'destructive' });
+          return;
+        }
+        setCurrentView('coverage-stability');
+        break;
+      case 'ai-assist':
+        setCurrentView('ai-assist');
+        break;
       case 'export':
         setCurrentView('reporting');
         break;
@@ -364,6 +389,11 @@ const Index = () => {
   const handleQuickAction = (actionId: string) => {
     // Handle direct quick actions
     handleSectionAction('quick', actionId);
+  };
+
+  const openAIAssist = () => {
+    setCurrentSection('reporting');
+    setCurrentView('ai-assist');
   };
  
   // Handler functions for selection callbacks
@@ -576,6 +606,12 @@ const Index = () => {
      
       case 'analytics':
         return <AnalyticsDashboard onBack={handleBack} />;
+
+      case 'coverage-stability':
+        return <CoverageDashboard onBack={handleBack} />;
+
+      case 'ai-assist':
+        return <AIAssistPanel onBack={handleBack} />;
      
       case 'recent-results':
         return <RecentResults onBack={handleBack} />;
@@ -746,6 +782,18 @@ const Index = () => {
               {renderCurrentContent()}
             </motion.div>
           </AnimatePresence>
+
+          {currentView !== 'ai-assist' && (
+            <button
+              type="button"
+              onClick={openAIAssist}
+              className="fixed bottom-6 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-purple-600 to-cyan-500 text-white shadow-xl shadow-purple-500/25 ring-1 ring-white/20 transition-all duration-200 hover:scale-105 hover:shadow-2xl hover:shadow-cyan-500/25 focus:outline-none focus:ring-2 focus:ring-cyan-400 focus:ring-offset-2 focus:ring-offset-background"
+              title="Open AI Assist"
+              aria-label="Open AI Assist"
+            >
+              <Brain className="h-6 w-6" />
+            </button>
+          )}
         </SidebarInset>
       </div>
     </SidebarProvider>

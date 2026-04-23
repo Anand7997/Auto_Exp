@@ -247,7 +247,7 @@ def to_cypress_key(key_name: Optional[str]) -> str:
     mapped_tokens = []
     for normalized in sequence:
         if len(normalized) == 1:
-            mapped_tokens.append(normalized.lower())
+            mapped_tokens.append(normalized)
         else:
             mapped_tokens.append(_CYPRESS_KEY_MAP.get(normalized, f"{{{normalized.lower()}}}"))
     return "".join(mapped_tokens)

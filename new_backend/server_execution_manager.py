@@ -558,6 +558,26 @@ class ServerExecutionManager:
             except Exception as e:
                 print(f"[SERVER_EXEC] Reusable dataset mapping skipped for '{name}': {e}")
 
+        # Prefer reusable compositions as first-class execution source.
+        with_values = bool(test_case.get("with_values"))
+        if not with_values and testcase_id is not None and execution_mode not in {"raw"}:
+            try:
+                composition_execution = design_service.compile_testcase_composition_for_execution(
+                    conn,
+                    testcase_id=int(testcase_id),
+                    actor_email=self.user_email if self.user_email else None,
+                    is_admin=False,
+                )
+                if composition_execution.get("found"):
+                    compiled_steps = composition_execution.get("compiled_steps") or []
+                    conn.close()
+                    print(
+                        f"[SERVER_EXEC] Using reusable composition for {name}: {len(compiled_steps)} compiled steps"
+                    )
+                    return compiled_steps
+            except Exception as e:
+                print(f"[SERVER_EXEC] Reusable composition execution skipped for '{name}': {e}")
+
         if not table:
             table = self._generate_unique_table_name(
                 test_case.get("project", ""),

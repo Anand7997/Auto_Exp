@@ -218,9 +218,10 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
       console.log(`[fetchTestCaseValueMappings] Checking Excel mapping for: "${testCaseName}" (ID: ${testCaseId})`);
       
       const encodedName = encodeURIComponent(testCaseName);
+      const testcaseQuery = testCaseId ? `?testcaseId=${encodeURIComponent(String(testCaseId))}` : '';
       console.log(`[fetchTestCaseValueMappings] Encoded test case name: "${encodedName}"`);
       
-      const mappedExcelResponse = await fetch(buildApiUrl(`/api/testcases/${encodedName}/mapped-excel`), {
+      const mappedExcelResponse = await fetch(buildApiUrl(`/api/testcases/${encodedName}/mapped-excel${testcaseQuery}`), {
         headers: {
           'Content-Type': 'application/json',
         }
@@ -330,8 +331,9 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
   ): Promise<TestCaseValueMappingSummary | null> => {
     try {
       const encodedName = encodeURIComponent(testCaseName);
+      const testcaseQuery = testCaseId ? `?testcaseId=${encodeURIComponent(String(testCaseId))}` : '';
       const [mappedExcelResponse, reusableDatasetResponse] = await Promise.all([
-        fetch(buildApiUrl(`/api/testcases/${encodedName}/mapped-excel`), {
+        fetch(buildApiUrl(`/api/testcases/${encodedName}/mapped-excel${testcaseQuery}`), {
           headers: {
             'Content-Type': 'application/json',
           }
@@ -821,8 +823,11 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
       const compoundKey = `${testCase.id.toString()}-${testCase.sourceSuite}`;
       const valueSelection = testCaseValueSelections.get(compoundKey);
       const valueCounts = getEnhancedTestCaseValueCount(testCase);
+      const shouldRunWithValues =
+        valueSelection === true ||
+        (valueSelection !== false && (valueCounts.dataset > 0 || valueCounts.excel > 0));
 
-      if (valueSelection === true && valueCounts.preferredSource === 'dataset' && valueCounts.dataset > 0) {
+      if (shouldRunWithValues && valueCounts.preferredSource === 'dataset' && valueCounts.dataset > 0) {
         for (let i = 0; i < valueCounts.dataset; i++) {
           expandedTestCases.push({
             ...testCase,
@@ -833,7 +838,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
             iterationName: `${testCase.dataset_name || 'Dataset'} Row ${i + 1}`
           });
         }
-      } else if (valueSelection === true && valueCounts.excel > 0) {
+      } else if (shouldRunWithValues && valueCounts.excel > 0) {
         // Execution 1: always run once with values already configured in test steps.
         expandedTestCases.push({
           ...testCase,

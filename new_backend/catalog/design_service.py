@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 from typing import Any
 
 from common.runtime_helpers import format_timestamp, generate_unique_table_name
@@ -9,6 +10,17 @@ from common.runtime_helpers import format_timestamp, generate_unique_table_name
 
 PLACEHOLDER_PATTERN = re.compile(r"\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}")
 SAFE_DATASET_KEY = re.compile(r"[^a-zA-Z0-9]+")
+
+# --- Governance constants ---
+MODULE_STATUS_TRANSITIONS: dict[str, list[str]] = {
+    "draft": ["review_requested", "active", "deprecated"],
+    "review_requested": ["active", "rejected", "draft"],
+    "rejected": ["draft", "review_requested"],
+    "active": ["deprecated", "draft"],
+    "deprecated": ["draft", "review_requested", "active"],
+}
+
+STALE_LOCATOR_THRESHOLD_DAYS = 30
 
 
 def ensure_reusable_design_schema(conn) -> None:
@@ -225,17 +237,32 @@ def normalize_json_payload(value: Any) -> Any:
     return value
 
 
+def _canonical_dataset_lookup_key(value: Any) -> str:
+    raw_text = str(value or "").strip().lower()
+    return SAFE_DATASET_KEY.sub("", raw_text)
+
+
 def render_template_value(template: Any, context: dict[str, Any]) -> str:
     if template is None:
         return ""
 
     text = str(template)
+    missing = object()
+    canonical_context: dict[str, Any] = {}
+    if isinstance(context, dict):
+        for raw_key, raw_value in context.items():
+            canonical_key = _canonical_dataset_lookup_key(raw_key)
+            if canonical_key and canonical_key not in canonical_context:
+                canonical_context[canonical_key] = raw_value
 
     def _replace(match: re.Match[str]) -> str:
         key = match.group(1)
-        if key not in context:
+        value = context.get(key, missing)
+        if value is missing:
+            canonical_key = _canonical_dataset_lookup_key(key)
+            value = canonical_context.get(canonical_key, missing)
+        if value is missing:
             return match.group(0)
-        value = context[key]
         if value is None:
             return ""
         if isinstance(value, (dict, list)):
@@ -273,6 +300,90 @@ def select_dataset_record(data_payload: Any, binding: dict[str, Any] | None = No
     return record
 
 
+def _binding_row_index(binding: dict[str, Any] | None, max_index: int) -> int:
+    binding = binding or {}
+    row_index = binding.get("row_index", 0)
+    try:
+        row_index = int(row_index)
+    except (TypeError, ValueError):
+        row_index = 0
+    return max(0, min(row_index, max_index))
+
+
+def _first_step_placeholder(module_step: dict[str, Any]) -> str | None:
+    for field_name in ("value_template", "step_description"):
+        value = module_step.get(field_name)
+        if value is None:
+            continue
+        match = PLACEHOLDER_PATTERN.search(str(value))
+        if match:
+            return match.group(1)
+    return None
+
+
+def _is_column_oriented_dataset(payload: Any, module_steps: list[dict[str, Any]]) -> bool:
+    if not isinstance(payload, list) or len(payload) < 2 or not module_steps:
+        return False
+    if not all(isinstance(row, dict) for row in payload):
+        return False
+
+    first_row_keys = list(payload[0].keys())
+    if len(first_row_keys) < 2:
+        return False
+
+    first_row_key_set = set(first_row_keys)
+    for row in payload[1:]:
+        if set(row.keys()) != first_row_key_set:
+            return False
+
+    module_placeholders = {
+        _canonical_dataset_lookup_key(placeholder)
+        for placeholder in (_first_step_placeholder(step) for step in module_steps)
+        if placeholder
+    }
+    dataset_keys = {_canonical_dataset_lookup_key(key) for key in first_row_keys}
+    if module_placeholders & dataset_keys:
+        return False
+
+    return True
+
+
+def count_dataset_records_for_module(data_payload: Any, module_steps: list[dict[str, Any]]) -> int:
+    payload = normalize_json_payload(data_payload)
+    if _is_column_oriented_dataset(payload, module_steps):
+        return len(payload[0])
+    return count_dataset_records(payload)
+
+
+def select_dataset_record_for_module(
+    data_payload: Any,
+    binding: dict[str, Any] | None,
+    module_steps: list[dict[str, Any]],
+) -> dict[str, Any]:
+    payload = normalize_json_payload(data_payload)
+    if not _is_column_oriented_dataset(payload, module_steps):
+        return select_dataset_record(payload, binding)
+
+    column_keys = list(payload[0].keys())
+    column_index = _binding_row_index(binding, len(column_keys) - 1)
+    column_key = column_keys[column_index]
+    record: dict[str, Any] = {}
+
+    for step_index, module_step in enumerate(module_steps):
+        placeholder = _first_step_placeholder(module_step)
+        if not placeholder or step_index >= len(payload):
+            continue
+        row = payload[step_index]
+        if isinstance(row, dict):
+            record[placeholder] = row.get(column_key, "")
+
+    overrides = (binding or {}).get("overrides") or {}
+    if isinstance(overrides, dict):
+        record.update(overrides)
+
+    return record
+
+
 def build_compiled_steps(
     composition_items: list[dict[str, Any]],
     module_steps_by_id: dict[int, list[dict[str, Any]]],
@@ -286,7 +397,7 @@ def build_compiled_steps(
         module_id = item["business_module_id"]
         module_steps = module_steps_by_id.get(module_id, [])
         dataset_id = item.get("effective_dataset_id")
-        dataset_context = select_dataset_record(dataset_payloads.get(dataset_id), item.get("binding_json"))
+        dataset_context = select_dataset_record_for_module(dataset_payloads.get(dataset_id), item.get("binding_json"), module_steps)
 
         for module_step in module_steps:
             resolved_object = resolve_object(module_step)
@@ -573,8 +684,44 @@ def list_design_datasets(conn, *, actor_email: str, is_admin: bool, project_id: 
     return datasets
 
 
-def get_asset_versions(conn, *, asset_type: str, asset_id: int, limit: int = 20) -> list[dict[str, Any]]:
+def _assert_asset_access(conn, *, asset_type: str, asset_id: int, actor_email: str | None, is_admin: bool) -> None:
+    """Ensure a user can read governance metadata for an asset."""
+    if is_admin:
+        return
+    if not actor_email:
+        raise ValueError("Authentication required")
+
+    if asset_type == "business_module":
+        if not _fetch_owned_business_module(conn, business_module_id=asset_id, actor_email=actor_email, is_admin=False):
+            raise ValueError("Business module not found")
+        return
+    if asset_type == "dataset":
+        if not _fetch_owned_dataset(conn, dataset_id=asset_id, actor_email=actor_email, is_admin=False):
+            raise ValueError("Dataset not found")
+        return
+    if asset_type == "governed_object":
+        if not _fetch_governed_object_by_id(conn, object_id=asset_id, actor_email=actor_email, is_admin=False):
+            raise ValueError("Governed object not found")
+        return
+    if asset_type == "testcase_composition":
+        if not _fetch_testcase_info(conn, testcase_id=asset_id, actor_email=actor_email, is_admin=False):
+            raise ValueError("Test case not found")
+        return
+
+    raise ValueError(f"Unsupported asset_type: {asset_type}")
+
+
+def get_asset_versions(
+    conn,
+    *,
+    asset_type: str,
+    asset_id: int,
+    limit: int = 20,
+    actor_email: str | None = None,
+    is_admin: bool = True,
+) -> list[dict[str, Any]]:
     ensure_reusable_design_schema(conn)
+    _assert_asset_access(conn, asset_type=asset_type, asset_id=asset_id, actor_email=actor_email, is_admin=is_admin)
     cursor = conn.cursor()
     cursor.execute(
         """
@@ -1097,6 +1244,32 @@ def get_testcase_execution_dataset_summary(
     cursor = conn.cursor()
     datasets_by_id: dict[int, dict[str, Any]] = {}
     module_names: list[str] = []
+    module_steps_by_id: dict[int, list[dict[str, Any]]] = {}
+
+    for module_id in sorted({item.get("business_module_id") for item in items if item.get("business_module_id")}):
+        cursor.execute(
+            """
+            SELECT id, step_order, step_description, page_name, object_name, action_type, xpath_snapshot, value_template, source_object_id
+            FROM ReusableBusinessModuleSteps
+            WHERE business_module_id = ?
+            ORDER BY step_order
+            """,
+            (module_id,),
+        )
+        module_steps_by_id[module_id] = [
+            {
+                "id": row.id,
+                "step_order": row.step_order,
+                "step_description": row.step_description,
+                "page_name": row.page_name,
+                "object_name": row.object_name,
+                "action_type": row.action_type,
+                "xpath_snapshot": row.xpath_snapshot,
+                "value_template": row.value_template,
+                "source_object_id": row.source_object_id,
+            }
+            for row in cursor.fetchall()
+        ]
 
     for item in items:
         binding = normalize_json_payload(item.get("binding_json"))
@@ -1119,7 +1292,8 @@ def get_testcase_execution_dataset_summary(
         if not row:
             continue
 
-        row_count = count_dataset_records(row.data_json)
+        module_steps = module_steps_by_id.get(item.get("business_module_id"), [])
+        row_count = count_dataset_records_for_module(row.data_json, module_steps)
         datasets_by_id[int(dataset_id)] = {
             "id": int(dataset_id),
             "dataset_name": row.dataset_name,
@@ -1200,6 +1374,44 @@ def compile_testcase_dataset_iteration(
     }
 
 
+def compile_testcase_composition_for_execution(
+    conn,
+    *,
+    testcase_id: int,
+    actor_email: str | None = None,
+    is_admin: bool = True,
+) -> dict[str, Any]:
+    """Compile stored reusable-design composition without writing to raw test steps.
+
+    This allows execution to treat compositions as a first-class source.
+    """
+
+    testcase = (
+        _fetch_testcase_info(conn, testcase_id=testcase_id, actor_email=actor_email or "", is_admin=is_admin)
+        if actor_email is not None
+        else _fetch_testcase_info_unscoped(conn, testcase_id=testcase_id)
+    )
+    if not testcase:
+        raise ValueError("Test case not found")
+
+    items = _fetch_testcase_composition_items(conn, testcase_id=testcase_id)
+    if not items:
+        return {
+            "found": False,
+            "testcase": testcase,
+            "items": [],
+            "compiled_steps": [],
+        }
+
+    compiled_steps = _compile_testcase_composition(conn, items=items)
+    return {
+        "found": bool(compiled_steps),
+        "testcase": testcase,
+        "items": items,
+        "compiled_steps": compiled_steps,
+    }
+
+
 def save_testcase_composition(
     conn,
     *,
@@ -1219,6 +1431,30 @@ def save_testcase_composition(
 
     if not items and not composition_record:
         raise ValueError("At least one business module is required in the composition")
+
+    for item in items:
+        business_module_id = int(item["business_module_id"])
+        module = _fetch_owned_business_module(
+            conn,
+            business_module_id=business_module_id,
+            actor_email=actor_email,
+            is_admin=is_admin,
+        )
+        if not module:
+            raise ValueError(f"Business module {business_module_id} not found")
+        if str(module.get("status") or "").strip().lower() == "deprecated":
+            raise ValueError(f'Business module "{module["module_name"]}" is deprecated and cannot be added to new compositions')
+
+        dataset_id = item.get("dataset_id")
+        if dataset_id not in ("", None):
+            dataset = _fetch_owned_dataset(
+                conn,
+                dataset_id=int(dataset_id),
+                actor_email=actor_email,
+                is_admin=is_admin,
+            )
+            if not dataset:
+                raise ValueError(f"Dataset {dataset_id} not found")
 
     if composition_record:
         composition_id = composition_record["id"]
@@ -2305,3 +2541,513 @@ def _record_asset_version(
         """,
         (asset_type, asset_id, asset_name, version_number, change_type, json.dumps(snapshot), actor_email),
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 additions: Version diffs, restore, module governance, governed
+# object rules, dataset environment overrides, actionable impact analysis
+# ---------------------------------------------------------------------------
+
+
+def diff_json_snapshots(old_snapshot: Any, new_snapshot: Any) -> dict[str, Any]:
+    """Compute a human-readable diff between two version snapshots."""
+    old = old_snapshot if isinstance(old_snapshot, dict) else {}
+    new = new_snapshot if isinstance(new_snapshot, dict) else {}
+
+    all_keys = sorted(set(list(old.keys()) + list(new.keys())))
+    added: dict[str, Any] = {}
+    removed: dict[str, Any] = {}
+    changed: dict[str, dict[str, Any]] = {}
+    unchanged: list[str] = []
+
+    for key in all_keys:
+        if key not in old:
+            added[key] = new[key]
+        elif key not in new:
+            removed[key] = old[key]
+        elif json.dumps(old[key], sort_keys=True, default=str) != json.dumps(new[key], sort_keys=True, default=str):
+            changed[key] = {"old": old[key], "new": new[key]}
+        else:
+            unchanged.append(key)
+
+    return {
+        "added": added,
+        "removed": removed,
+        "changed": changed,
+        "unchanged": unchanged,
+        "has_changes": bool(added or removed or changed),
+    }
+
+
+def get_version_diff(
+    conn,
+    *,
+    asset_type: str,
+    asset_id: int,
+    from_version: int,
+    to_version: int,
+    actor_email: str | None = None,
+    is_admin: bool = True,
+) -> dict[str, Any]:
+    """Return a structured diff between two specific version numbers."""
+    ensure_reusable_design_schema(conn)
+    _assert_asset_access(conn, asset_type=asset_type, asset_id=asset_id, actor_email=actor_email, is_admin=is_admin)
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        SELECT version_number, change_type, snapshot_json, created_by, created_at
+        FROM CatalogAssetVersions
+        WHERE asset_type = ? AND asset_id = ? AND version_number IN (?, ?)
+        ORDER BY version_number
+        """,
+        (asset_type, asset_id, from_version, to_version),
+    )
+    rows = cursor.fetchall()
+    version_map = {row.version_number: row for row in rows}
+
+    from_row = version_map.get(from_version)
+    to_row = version_map.get(to_version)
+
+    if not from_row and not to_row:
+        raise ValueError(f"Neither version {from_version} nor {to_version} found")
+
+    old_snapshot = normalize_json_payload(from_row.snapshot_json) if from_row else {}
+    new_snapshot = normalize_json_payload(to_row.snapshot_json) if to_row else {}
+
+    diff = diff_json_snapshots(old_snapshot, new_snapshot)
+    return {
+        "asset_type": asset_type,
+        "asset_id": asset_id,
+        "from_version": from_version,
+        "to_version": to_version,
+        "from_change_type": from_row.change_type if from_row else None,
+        "to_change_type": to_row.change_type if to_row else None,
+        "from_created_by": from_row.created_by if from_row else None,
+        "to_created_by": to_row.created_by if to_row else None,
+        "from_created_at": format_timestamp(from_row.created_at) if from_row else None,
+        "to_created_at": format_timestamp(to_row.created_at) if to_row else None,
+        "diff": diff,
+    }
+
+
+def restore_asset_version(
+    conn,
+    *,
+    asset_type: str,
+    asset_id: int,
+    target_version: int,
+    actor_email: str,
+    is_admin: bool,
+) -> dict[str, Any]:
+    """Restore an asset to a previous version's snapshot state."""
+    ensure_reusable_design_schema(conn)
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        SELECT snapshot_json, asset_name
+        FROM CatalogAssetVersions
+        WHERE asset_type = ? AND asset_id = ? AND version_number = ?
+        """,
+        (asset_type, asset_id, target_version),
+    )
+    row = cursor.fetchone()
+    if not row:
+        raise ValueError(f"Version {target_version} not found for {asset_type} {asset_id}")
+
+    snapshot = normalize_json_payload(row.snapshot_json)
+
+    if asset_type == "business_module":
+        return _restore_business_module_version(
+            conn,
+            business_module_id=asset_id,
+            snapshot=snapshot,
+            target_version=target_version,
+            actor_email=actor_email,
+            is_admin=is_admin,
+        )
+    elif asset_type == "dataset":
+        return _restore_dataset_version(
+            conn,
+            dataset_id=asset_id,
+            snapshot=snapshot,
+            target_version=target_version,
+            actor_email=actor_email,
+            is_admin=is_admin,
+        )
+    else:
+        raise ValueError(f"Restore not supported for asset_type: {asset_type}")
+
+
+def _restore_business_module_version(
+    conn,
+    *,
+    business_module_id: int,
+    snapshot: dict[str, Any],
+    target_version: int,
+    actor_email: str,
+    is_admin: bool,
+) -> dict[str, Any]:
+    existing = _fetch_owned_business_module(
+        conn,
+        business_module_id=business_module_id,
+        actor_email=actor_email,
+        is_admin=is_admin,
+    )
+    if not existing:
+        raise ValueError("Business module not found")
+
+    steps = snapshot.get("steps") or []
+    if not steps:
+        raise ValueError("Snapshot contains no steps to restore")
+
+    result = create_or_update_business_module(
+        conn,
+        actor_email=actor_email,
+        is_admin=is_admin,
+        business_module_id=business_module_id,
+        project_id=snapshot.get("project_id") or existing.get("project_id"),
+        name=snapshot.get("module_name") or existing["module_name"],
+        description=snapshot.get("description") or existing.get("description"),
+        steps=steps,
+        status=snapshot.get("status") or existing.get("status") or "draft",
+        default_dataset_id=snapshot.get("default_dataset_id") or existing.get("default_dataset_id"),
+    )
+    return {
+        "restored": True,
+        "restored_version": target_version,
+        "business_module": result,
+    }
+
+
+def _restore_dataset_version(
+    conn,
+    *,
+    dataset_id: int,
+    snapshot: dict[str, Any],
+    target_version: int,
+    actor_email: str,
+    is_admin: bool,
+) -> dict[str, Any]:
+    existing = _fetch_owned_dataset(conn, dataset_id=dataset_id, actor_email=actor_email, is_admin=is_admin)
+    if not existing:
+        raise ValueError("Dataset not found")
+
+    data_payload = snapshot.get("data") or snapshot.get("preview") or {}
+    result = create_or_update_dataset(
+        conn,
+        actor_email=actor_email,
+        is_admin=is_admin,
+        dataset_id=dataset_id,
+        project_id=snapshot.get("project_id") or existing.get("project_id"),
+        name=snapshot.get("dataset_name") or existing["dataset_name"],
+        description=snapshot.get("description") or existing.get("description"),
+        data_payload=data_payload,
+        schema_payload=snapshot.get("schema"),
+    )
+    return {
+        "restored": True,
+        "restored_version": target_version,
+        "dataset": result,
+    }
+
+
+# --- Module governance: status transitions with validation ---
+
+def transition_module_status(
+    conn,
+    *,
+    business_module_id: int,
+    new_status: str,
+    actor_email: str,
+    is_admin: bool,
+) -> dict[str, Any]:
+    """Transition a business module through the governance lifecycle."""
+    ensure_reusable_design_schema(conn)
+    existing = _fetch_owned_business_module(
+        conn,
+        business_module_id=business_module_id,
+        actor_email=actor_email,
+        is_admin=is_admin,
+        include_steps=True,
+    )
+    if not existing:
+        raise ValueError("Business module not found")
+
+    current_status = (existing.get("status") or "draft").strip().lower()
+    new_status = (new_status or "").strip().lower()
+
+    allowed = MODULE_STATUS_TRANSITIONS.get(current_status, [])
+    if new_status not in allowed:
+        raise ValueError(
+            f'Cannot transition from "{current_status}" to "{new_status}". '
+            f'Allowed transitions: {", ".join(allowed) or "none"}'
+        )
+
+    if not is_admin and new_status in {"active", "rejected", "deprecated"}:
+        raise ValueError(f'Only an admin can transition a module to "{new_status}"')
+
+    # Validation: must have steps to become active
+    if new_status == "active" and not existing.get("steps"):
+        raise ValueError("Cannot activate a module with no steps")
+
+    cursor = conn.cursor()
+    version_number = existing["current_version"] + 1
+    cursor.execute(
+        """
+        UPDATE ReusableBusinessModules
+        SET status = ?, current_version = ?, updated_at = SYSUTCDATETIME()
+        WHERE id = ?
+        """,
+        (new_status, version_number, business_module_id),
+    )
+
+    updated = _fetch_owned_business_module(
+        conn,
+        business_module_id=business_module_id,
+        actor_email=actor_email,
+        is_admin=is_admin,
+        include_steps=True,
+    )
+    _record_asset_version(
+        conn,
+        asset_type="business_module",
+        asset_id=business_module_id,
+        asset_name=existing["module_name"],
+        version_number=version_number,
+        change_type=f"status_{new_status}",
+        snapshot=updated,
+        actor_email=actor_email,
+    )
+    conn.commit()
+
+    return {
+        "business_module_id": business_module_id,
+        "previous_status": current_status,
+        "new_status": new_status,
+        "version": version_number,
+        "business_module": updated,
+    }
+
+
+# --- Governed object duplicate detection & stale locator warnings ---
+
+def check_governed_object_duplicates(
+    conn,
+    *,
+    page_name: str,
+    object_name: str,
+    xpath: str,
+    actor_email: str,
+    is_admin: bool,
+    exclude_id: int | None = None,
+) -> dict[str, Any]:
+    """Detect duplicate / near-duplicate governed objects."""
+    cursor = conn.cursor()
+    warnings: list[str] = []
+    duplicates: list[dict[str, Any]] = []
+
+    # Exact name match
+    name_query = "SELECT id, page_name, object_name, xpath FROM pages WHERE page_name = ? AND object_name = ?"
+    name_params: list[Any] = [page_name, object_name]
+    if exclude_id is not None:
+        name_query += " AND id != ?"
+        name_params.append(exclude_id)
+    if not is_admin:
+        name_query += " AND owner_email = ?"
+        name_params.append(actor_email)
+    cursor.execute(name_query, name_params)
+    for row in cursor.fetchall():
+        duplicates.append({
+            "id": row.id,
+            "page_name": row.page_name,
+            "object_name": row.object_name,
+            "xpath": row.xpath,
+            "match_type": "exact_name",
+        })
+
+    # Same xpath on same page (different name)
+    xpath_query = "SELECT id, page_name, object_name, xpath FROM pages WHERE page_name = ? AND xpath = ? AND object_name != ?"
+    xpath_params: list[Any] = [page_name, xpath, object_name]
+    if exclude_id is not None:
+        xpath_query += " AND id != ?"
+        xpath_params.append(exclude_id)
+    if not is_admin:
+        xpath_query += " AND owner_email = ?"
+        xpath_params.append(actor_email)
+    cursor.execute(xpath_query, xpath_params)
+    for row in cursor.fetchall():
+        duplicates.append({
+            "id": row.id,
+            "page_name": row.page_name,
+            "object_name": row.object_name,
+            "xpath": row.xpath,
+            "match_type": "same_xpath",
+        })
+
+    if duplicates:
+        name_dupes = [d for d in duplicates if d["match_type"] == "exact_name"]
+        xpath_dupes = [d for d in duplicates if d["match_type"] == "same_xpath"]
+        if name_dupes:
+            warnings.append(f"An object named '{object_name}' already exists on page '{page_name}'.")
+        if xpath_dupes:
+            warnings.append(f"The same XPath is already mapped to {len(xpath_dupes)} other object(s) on this page.")
+
+    return {
+        "has_duplicates": bool(duplicates),
+        "duplicates": duplicates,
+        "warnings": warnings,
+    }
+
+
+def detect_stale_locators(
+    conn,
+    *,
+    actor_email: str,
+    is_admin: bool,
+    page_name: str | None = None,
+    threshold_days: int = STALE_LOCATOR_THRESHOLD_DAYS,
+) -> list[dict[str, Any]]:
+    """Return governed objects whose locators have not been updated recently."""
+    cursor = conn.cursor()
+    query = """
+        SELECT
+            p.id, p.page_name, p.object_name, p.xpath, p.updated_at,
+            DATEDIFF(DAY, p.updated_at, SYSUTCDATETIME()) AS days_since_update,
+            ISNULL(module_usage.module_count, 0) AS module_usage_count
+        FROM pages p
+        LEFT JOIN (
+            SELECT source_object_id, COUNT(DISTINCT business_module_id) AS module_count
+            FROM ReusableBusinessModuleSteps
+            WHERE source_object_id IS NOT NULL
+            GROUP BY source_object_id
+        ) module_usage ON module_usage.source_object_id = p.id
+        WHERE DATEDIFF(DAY, p.updated_at, SYSUTCDATETIME()) >= ?
+    """
+    params: list[Any] = [threshold_days]
+    if not is_admin:
+        query += " AND p.owner_email = ?"
+        params.append(actor_email)
+    if page_name:
+        query += " AND p.page_name = ?"
+        params.append(page_name)
+    query += " ORDER BY days_since_update DESC"
+    cursor.execute(query, params)
+
+    return [
+        {
+            "id": row.id,
+            "page_name": row.page_name,
+            "object_name": row.object_name,
+            "xpath": row.xpath,
+            "updated_at": format_timestamp(row.updated_at),
+            "days_since_update": row.days_since_update,
+            "module_usage_count": row.module_usage_count,
+            "warning": f"Locator not updated in {row.days_since_update} days"
+            + (f" (used in {row.module_usage_count} modules)" if row.module_usage_count else ""),
+        }
+        for row in cursor.fetchall()
+    ]
+
+
+# --- Dataset environment binding & multi-row preview ---
+
+def preview_dataset_execution(
+    conn,
+    *,
+    dataset_id: int,
+    row_index: int | None = None,
+    environment_overrides: dict[str, Any] | None = None,
+    actor_email: str,
+    is_admin: bool,
+) -> dict[str, Any]:
+    """Preview how a dataset will resolve at execution time for a given row + environment."""
+    dataset = _fetch_owned_dataset(conn, dataset_id=dataset_id, actor_email=actor_email, is_admin=is_admin)
+    if not dataset:
+        raise ValueError("Dataset not found")
+
+    payload = normalize_json_payload(dataset["data"])
+    total_rows = count_dataset_records(payload)
+
+    effective_row_index = max(0, min(int(row_index or 0), max(total_rows - 1, 0)))
+
+    binding: dict[str, Any] = {"row_index": effective_row_index}
+    if environment_overrides:
+        binding["overrides"] = environment_overrides
+
+    resolved_record = select_dataset_record(payload, binding)
+
+    all_rows: list[dict[str, Any]] = []
+    if isinstance(payload, list):
+        for idx, item in enumerate(payload):
+            row_binding = {"row_index": idx}
+            if environment_overrides:
+                row_binding["overrides"] = environment_overrides
+            all_rows.append(select_dataset_record(payload, row_binding))
+    elif isinstance(payload, dict) and payload:
+        row_binding_single: dict[str, Any] = {"row_index": 0}
+        if environment_overrides:
+            row_binding_single["overrides"] = environment_overrides
+        all_rows.append(select_dataset_record(payload, row_binding_single))
+
+    return {
+        "dataset_id": dataset_id,
+        "dataset_name": dataset["dataset_name"],
+        "total_rows": total_rows,
+        "selected_row_index": effective_row_index,
+        "resolved_record": resolved_record,
+        "all_rows": all_rows,
+        "environment_overrides_applied": bool(environment_overrides),
+        "field_names": sorted(resolved_record.keys()) if isinstance(resolved_record, dict) else [],
+    }
+
+
+# --- Actionable impact analysis: sync/regenerate impacted tests ---
+
+def apply_impact_sync(
+    conn,
+    *,
+    asset_type: str,
+    asset_id: int,
+    actor_email: str,
+    is_admin: bool,
+    testcase_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    """Take action on impacted testcases: regenerate/sync their compiled steps."""
+    ensure_reusable_design_schema(conn)
+
+    if asset_type == "business_module":
+        all_impacted = _fetch_impacted_testcases_for_business_modules(
+            conn, business_module_ids=[asset_id], actor_email=actor_email, is_admin=is_admin,
+        )
+    elif asset_type == "dataset":
+        all_impacted = _fetch_impacted_testcases_for_dataset(
+            conn, dataset_id=asset_id, actor_email=actor_email, is_admin=is_admin,
+        )
+    elif asset_type == "governed_object":
+        object_ref = _fetch_governed_object_by_id(conn, object_id=asset_id, actor_email=actor_email, is_admin=is_admin)
+        if not object_ref:
+            raise ValueError("Governed object not found")
+        all_impacted = _fetch_impacted_testcases_for_object(
+            conn, object_ref=object_ref, actor_email=actor_email, is_admin=is_admin,
+        )
+    else:
+        raise ValueError(f"Unsupported asset_type: {asset_type}")
+
+    if testcase_ids:
+        target_ids = set(testcase_ids)
+        targets = [tc for tc in all_impacted if tc["id"] in target_ids]
+    else:
+        targets = all_impacted
+
+    synced = _resync_testcases(conn, testcases=targets)
+    conn.commit()
+
+    return {
+        "asset_type": asset_type,
+        "asset_id": asset_id,
+        "total_impacted": len(all_impacted),
+        "synced_count": len(synced),
+        "synced_testcases": synced,
+    }

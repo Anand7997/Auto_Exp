@@ -2828,6 +2828,24 @@ class SeleniumTestExecutor:
         text = str(locator or "").strip()
         return bool(text and text.upper() != "NA")
 
+    def _looks_like_city_selection_field(self, element_name, xpath, test_data=None):
+        """Detect From/To/Destination fields that need autocomplete-aware city selection."""
+        value_text = str(test_data or "").strip()
+        if not value_text or self.is_date_format_data(value_text):
+            return False
+
+        keywords = {
+            "from", "to", "city", "destination", "origin", "source",
+            "fromcity", "tocity", "departurecity", "arrivalcity"
+        }
+        name_text = re.sub(r"[^a-z0-9]+", " ", str(element_name or "").strip().lower())
+        locator_text = re.sub(r"[^a-z0-9]+", " ", str(xpath or "").strip().lower())
+        combined_tokens = set(filter(None, name_text.split())) | set(filter(None, locator_text.split()))
+        compact_name = name_text.replace(" ", "")
+        compact_locator = locator_text.replace(" ", "")
+
+        return bool(keywords & combined_tokens) or any(keyword in compact_name or keyword in compact_locator for keyword in keywords)
+
     def _select_child_age_from_xpath(self, xpath, age):
         """Select child age by reading index from xpath when available."""
         locator_text = str(xpath or "").strip()
@@ -2847,19 +2865,27 @@ class SeleniumTestExecutor:
             data_text = str(test_data or "").strip()
             lowered_data = data_text.lower()
 
-            # 1) Quick date selection by value token.
+            # 1) City/autocomplete fields such as From, To, Destination.
+            if self._looks_like_city_selection_field(element_name, xpath, data_text):
+                print(f"[UNIFIED_SELECT] Applying city autocomplete strategy")
+                success = self.handle_city_selection_fast_safe(data_text, xpath, element_name)
+                if not success:
+                    raise Exception(f"City selection failed for {element_name}")
+                return
+
+            # 2) Quick date selection by value token.
             if self._is_quick_date_value(data_text):
                 print(f"[UNIFIED_SELECT] Applying quick-date strategy")
                 self.handle_quick_date_selection(lowered_data, element_name)
                 return
 
-            # 2) Child age selector strategy by locator + numeric value.
+            # 3) Child age selector strategy by locator + numeric value.
             if self._looks_like_child_age_selection(data_text, xpath):
                 print(f"[UNIFIED_SELECT] Applying child-age strategy")
                 self._select_child_age_from_xpath(xpath, data_text)
                 return
 
-            # 3) Absolute/date-like values should use calendar strategy.
+            # 4) Absolute/date-like values should use calendar strategy.
             is_explicit_date_value = self.is_date_format_data(data_text)
             is_date_field_with_date_value = self.is_date_field(element_name, data_text) and (
                 self.validate_date_format(data_text) or lowered_data in self.DATE_QUICK_OPTIONS
@@ -2869,7 +2895,7 @@ class SeleniumTestExecutor:
                 self.handle_date_selection_fast(data_text, xpath, element_name)
                 return
 
-            # 3) Generic element strategy based on actual control type.
+            # 5) Generic element strategy based on actual control type.
             element = self.find_element_with_advanced_wait(xpath)
             tag_name = (element.tag_name or "").lower()
             input_type = (element.get_attribute("type") or "").lower()
@@ -2896,7 +2922,7 @@ class SeleniumTestExecutor:
                     self.perform_robust_click(element)
                 return
 
-            # 4) Final fallback: pure click only. CLICK_AND_SELECT must not type.
+            # 6) Final fallback: pure click only. CLICK_AND_SELECT must not type.
             print(f"[UNIFIED_SELECT] Applying click-only strategy")
             self.perform_robust_click(element)
             time.sleep(0.2)
@@ -2977,11 +3003,11 @@ class SeleniumTestExecutor:
                 suggestion_clicked = self.try_autocomplete_selection(city_name)
 
                 if not suggestion_clicked:
-                    city_input.send_keys(Keys.ARROW_DOWN, Keys.ENTER)
-                    print("Used keyboard navigation for city selection")
+                    print(f"[CITY_SELECTION] No confirmed autocomplete suggestion clicked for {city_name}")
+                    return False
 
-                # Extended wait time for city selection to complete
-                time.sleep(2.0)  # Increased from 0.3 to 2.0 seconds
+                # Brief wait for city selection UI to settle.
+                time.sleep(0.5)
 
                 # Wait for any interfering modals to disappear before considering selection complete
                 try:
@@ -3005,6 +3031,12 @@ class SeleniumTestExecutor:
                     print(f"[AUTOCOMPLETE] Modal wait failed (may not be present): {str(modal_error)}")
 
                 print(f"Successfully selected city: {city_name} for {element_name}")
+                self._last_city_selection_state = {
+                    "expected_city": city_name,
+                    "element_name": element_name,
+                    "timestamp": time.time(),
+                }
+                self._blur_active_element("city selection")
                 return True
                 
             except Exception as e:
@@ -3027,7 +3059,8 @@ class SeleniumTestExecutor:
                 f"//span[contains(text(),'{city_name}') and contains(@class,'location')]"
             ]
 
-            deadline = time.time() + max(self.autocomplete_wait_timeout, 0.2)
+            time.sleep(0.5)
+            deadline = time.time() + max(self.autocomplete_wait_timeout, 2.0)
             while time.time() < deadline:
                 for selector in auto_complete_selectors:
                     try:
@@ -3055,6 +3088,15 @@ class SeleniumTestExecutor:
         except Exception as e:
             print(f"[AUTOCOMPLETE] Error in autocomplete selection: {str(e)}")
             return False
+
+    def _blur_active_element(self, context=""):
+        try:
+            self.driver.execute_script(
+                "if (document.activeElement && document.activeElement.blur) { document.activeElement.blur(); }"
+            )
+            print(f"[FOCUS] Cleared active element focus{f' after {context}' if context else ''}")
+        except Exception as blur_error:
+            print(f"[FOCUS] Could not clear active element focus: {blur_error}")
     
     def handle_click_and_type(self, input_text, xpath, element_name):
         """Click the element and type the given input text robustly (isolated with logging)."""

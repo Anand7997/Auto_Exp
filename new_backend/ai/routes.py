@@ -24,6 +24,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from ai.service import AIServiceError, generate_test_value
 from common.auth_context import get_current_user, get_current_user_email, is_preflight_request
+from reporting.traceability_service import record_requirement_traceability_links
 
 
 VALID_BRD_UPLOAD_MODES = {"brd-generation", "direct-implementation"}
@@ -500,6 +501,7 @@ def create_ai_blueprint(**deps):
             direct_testcases = []
             direct_import_errors = []
             resolved_upload_modes = set()
+            selected_brd_sources = []
             for brd_file in brd_files:
                 file_id = brd_file.get('id')
                 if not file_id:
@@ -526,6 +528,12 @@ def create_ai_blueprint(**deps):
                 if file_row:
                     file_path, original_name, file_type, stored_upload_mode, stored_type = file_row
                     normalized_stored_mode = _normalize_brd_upload_mode(stored_upload_mode or stored_type)
+                    selected_brd_sources.append({
+                        "id": file_id,
+                        "original_name": original_name,
+                        "file_type": file_type,
+                        "upload_mode": normalized_stored_mode or stored_upload_mode or stored_type,
+                    })
                     if normalized_stored_mode:
                         resolved_upload_modes.add(normalized_stored_mode)
                     active_generation_mode = generation_mode or (
@@ -629,6 +637,9 @@ def create_ai_blueprint(**deps):
                 prompt = f"""
                 Generate QA test cases from the following BRD content and return JSON only.
 
+                SOURCE BRD FILES:
+                {json.dumps(selected_brd_sources, default=str)[:2000]}
+
                 BRD CONTENT:
                 {brd_content[:16000]}
 
@@ -640,6 +651,15 @@ def create_ai_blueprint(**deps):
                       "description": "Compact but detailed explanation of what is validated",
                       "priority": "High|Medium|Low",
                       "suite_type": "smoke|sanity|regression|general|automation|development",
+                      "source_requirements": [
+                        {{
+                          "brd_id": 123,
+                          "requirement_ref": "REQ-001",
+                          "requirement_title": "Short requirement title",
+                          "requirement_text": "Brief source requirement excerpt",
+                          "confidence": 0.85
+                        }}
+                      ],
                       "test_steps": [
                         {{
                           "step_no": 1,
@@ -657,7 +677,9 @@ def create_ai_blueprint(**deps):
                 3. Each testcase must include 3 to 8 meaningful steps.
                 4. Cover workflow, validation, negative, and boundary scenarios when supported by the BRD.
                 5. Keep descriptions concise but detailed enough for implementation.
-                6. Do not invent fields outside the required JSON shape.
+                6. For each testcase, include source_requirements linking it to the BRD requirement(s) it validates.
+                7. Use brd_id values only from SOURCE BRD FILES. If no explicit requirement ID exists, create a stable ref like BRD-<brd_id>-REQ-001.
+                8. Do not invent fields outside the required JSON shape.
                 """
     
                 try:
@@ -743,6 +765,19 @@ def create_ai_blueprint(**deps):
                     # Get the inserted test case ID
                     cursor.execute("SELECT @@IDENTITY")
                     tc_db_id = cursor.fetchone()[0]
+                    trace_links = record_requirement_traceability_links(
+                        conn,
+                        testcase_db_id=int(tc_db_id),
+                        testcase_public_id=testcase_id,
+                        testcase_name=tc_data['name'],
+                        testcase_data=tc_data,
+                        source_brd_files=selected_brd_sources,
+                        project_id=project_id,
+                        module_id=module_id,
+                        actor_email=user_email,
+                        generation_mode=generation_mode,
+                        model_used=model_used,
+                    )
     
                     # Create test steps table and insert steps
                     table_name = generate_unique_table_name(project_name, module_name, tc_data['name'])
@@ -787,7 +822,11 @@ def create_ai_blueprint(**deps):
                         'name': tc_data['name'],
                         'description': tc_data['description'],
                         'priority': priority,
-                        'steps_count': len(tc_data.get('test_steps', []))
+                        'steps_count': len(tc_data.get('test_steps', [])),
+                        'requirement_refs': [link["requirement_ref"] for link in trace_links],
+                        'source_brd_ids': sorted({
+                            link["brd_id"] for link in trace_links if link.get("brd_id") is not None
+                        })
                     })
     
             conn.commit()
@@ -802,7 +841,8 @@ def create_ai_blueprint(**deps):
                     'brd_files_processed': len(brd_files),
                     'generation_mode': generation_mode,
                     'model_used': model_used,
-                    'generation_summary': generation_summary
+                    'generation_summary': generation_summary,
+                    'traceability_links_created': sum(len(tc.get('requirement_refs', [])) for tc in generated_testcases)
                 }), 200
     
         except Exception as e:
