@@ -18,7 +18,12 @@ from execution.executors import (
     CypressTestExecutor,
 )
 from config import get_settings
-from common.db import build_connection_string, get_db_connection as shared_get_db_connection
+from common.db import (
+    build_connection_string,
+    fetch_legacy_teststeps_table,
+    fetch_teststeps_for_testcase,
+    get_db_connection as shared_get_db_connection,
+)
 from common.runtime_helpers import (
     format_timestamp,
     generate_result_id,
@@ -389,8 +394,18 @@ class ServerExecutionManager:
             execution_start_time = datetime.now(ist)
             print(f"[SERVER_EXEC] Execution started at: {execution_start_time.strftime('%Y-%m-%d %H:%M:%S %Z')}")
             
-            module_name = test_case.get("module") or test_case.get("modulename") or "Unknown Module"
-            project_name = test_case.get("project") or test_case.get("projectname") or "Unknown Project"
+            module_name = (
+                test_case.get("module")
+                or test_case.get("module_name")
+                or test_case.get("modulename")
+                or "Unknown Module"
+            )
+            project_name = (
+                test_case.get("project")
+                or test_case.get("project_name")
+                or test_case.get("projectname")
+                or "Unknown Project"
+            )
             testcase_id = test_case.get("testcase_id")
             if not testcase_id:
                 testcase_id = f"TC_{testcase_name}_001"
@@ -425,6 +440,9 @@ class ServerExecutionManager:
                 "result_id": result_id,
                 "run_id": test_case.get("run_id"),
             }
+            explicit_site_plugin = str(test_case.get("site_plugin") or "").strip().lower()
+            if explicit_site_plugin:
+                test_metadata["site_plugin"] = explicit_site_plugin
 
             result = self.executor.execute_test_case(
                 testcase_name=testcase_name,
@@ -585,21 +603,32 @@ class ServerExecutionManager:
                 name,
             )
 
-        cursor.execute(
-            f"SELECT tc_id, step_no, test_step_description, element_name, action_type, xpath, [values] FROM [{table}] ORDER BY step_no"
-        )
-        rows = cursor.fetchall()
-
-        steps = []
-        for r in rows:
-            steps.append({
-                "step_no": r.step_no,
-                "test_step_description": r.test_step_description,
-                "element_name": r.element_name,
-                "action_type": r.action_type,
-                "xpath": r.xpath,
-                "values": r.values,
-            })
+        consolidated_steps = fetch_teststeps_for_testcase(cursor, int(testcase_id)) if testcase_id is not None else []
+        if consolidated_steps:
+            steps = [
+                {
+                    "step_no": step.get("step_no"),
+                    "test_step_description": step.get("test_step_description"),
+                    "element_name": step.get("element_name"),
+                    "action_type": step.get("action_type"),
+                    "xpath": step.get("xpath"),
+                    "values": step.get("values"),
+                }
+                for step in consolidated_steps
+            ]
+        else:
+            legacy_steps = fetch_legacy_teststeps_table(cursor, table)
+            steps = [
+                {
+                    "step_no": step.get("step_no"),
+                    "test_step_description": step.get("test_step_description"),
+                    "element_name": step.get("element_name"),
+                    "action_type": step.get("action_type"),
+                    "xpath": step.get("xpath"),
+                    "values": step.get("values"),
+                }
+                for step in legacy_steps
+            ]
 
         # Mirror local execution behavior: apply Excel mapping when with_values is enabled.
         with_values = bool(test_case.get("with_values"))

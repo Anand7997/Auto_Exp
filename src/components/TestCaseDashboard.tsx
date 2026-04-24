@@ -3,7 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Progress } from '@/components/ui/progress';
@@ -11,6 +11,7 @@ import { Plus, Edit, Trash2, TestTube, ArrowRight, ArrowLeft, Database, Eye, Lis
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import { formatExecutionDate } from '@/lib/utils';
+import { fetchBRDFiles, type BRDFile } from '@/services/aiWorkflowService';
 import TestStepsGrid, { TestStepsGridRef } from './TestStepsGrid';
 import ReusableDesignComposer from './ReusableDesignComposer';
 
@@ -100,12 +101,13 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
     const { toast } = useToast();
 
     // BRD Selection state
-    const [brdFiles, setBrdFiles] = useState<any[]>([]);
+    const [brdFiles, setBrdFiles] = useState<BRDFile[]>([]);
     const [brdPanelOpen, setBrdPanelOpen] = useState(false);
     const [brdSearchTerm, setBrdSearchTerm] = useState('');
     const [brdFilterUploadMode, setBrdFilterUploadMode] = useState<string>('all');
     const [brdFilterType, setBrdFilterType] = useState<string>('all');
-    const [selectedBrdFiles, setSelectedBrdFiles] = useState<any[]>([]);
+    const [selectedBrdFiles, setSelectedBrdFiles] = useState<BRDFile[]>([]);
+    const [isLoadingBrdFiles, setIsLoadingBrdFiles] = useState(false);
     const [selectedAiModel, setSelectedAiModel] = useState<string>('gpt-5.2');
     const [isModelSelectionOpen, setIsModelSelectionOpen] = useState(false);
     const [isGeneratingBrd, setIsGeneratingBrd] = useState(false);
@@ -254,7 +256,7 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
         }
     };
 
-    const fetchTestSteps = async (testCase: TestCase) => {
+    const fetchTestSteps = async (testCase: TestCase, startEditing = false) => {
         try {
             setIsLoadingSteps(true); // Prevent auto-save during loading
             const response = await fetch(buildApiUrl(`/api/teststeps/${encodeURIComponent(testCase.name)}`));
@@ -263,20 +265,20 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                 setTestSteps(steps || []);
                 setViewingTestCase(testCase);
                 setShowTestSteps(true);
-                setEditingSteps(false);
+                setEditingSteps(startEditing);
             } else {
                 // If no test steps exist, still show the view to allow creating them
                 setTestSteps([]);
                 setViewingTestCase(testCase);
                 setShowTestSteps(true);
-                setEditingSteps(false);
+                setEditingSteps(startEditing);
             }
         } catch (error) {
             console.error('Error fetching test steps:', error);
             setTestSteps([]);
             setViewingTestCase(testCase);
             setShowTestSteps(true);
-            setEditingSteps(false);
+            setEditingSteps(startEditing);
         } finally {
             setIsLoadingSteps(false); // Allow auto-save after loading
         }
@@ -301,8 +303,14 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                         page: (step as any).page || '',
                         element_name: step.element_name || '',
                         action_type: step.action_type || 'CLICK',
+                        assertion_type: (step as any).assertion_type || '',
+                        secondary_action: (step as any).secondary_action || '',
+                        secondary_value: (step as any).secondary_value || '',
                         xpath: step.xpath || '',
-                        values: step.values || ''
+                        values: step.values || '',
+                        expected_result: (step as any).expected_result || '',
+                        positional_hint: (step as any).positional_hint || '',
+                        confidence_score: (step as any).confidence_score ?? null,
                     }))
                 })
             });
@@ -359,14 +367,27 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
 
             if (response.ok) {
                 const result = await response.json();
+                const createdTestCase: TestCase = {
+                    id: Number(result.id),
+                    testcase_id: result.testcase_id || '',
+                    name: result.name || formData.name.trim(),
+                    description: result.description || formData.description,
+                    project_id: Number(result.project_id ?? selectedProject?.id ?? 0),
+                    module_id: Number(result.module_id ?? selectedModule?.id ?? 0),
+                    created_date: result.created_date || new Date().toISOString(),
+                    status: result.status || 'Active',
+                    priority: result.priority || formData.priority,
+                };
                 // Refresh the test cases list
                 await fetchTestCases();
+                setSelectedTestCase(createdTestCase);
                 setFormData({ name: '', description: '', priority: 'Medium' });
                 setIsCreateModalOpen(false);
+                await fetchTestSteps(createdTestCase, true);
 
                 toast({
                     title: "Success",
-                    description: `Test case "${formData.name}" created successfully!`,
+                    description: `Test case "${createdTestCase.name}" created successfully. You can now select a BRD and generate test steps.`,
                 });
             } else {
                 const error = await response.json();
@@ -525,7 +546,7 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
         if (selectedBrdFiles.length === 0) {
             toast({
                 title: "Error",
-                description: "Please select at least one BRD document first",
+                description: "Please select at least one Requirement / Feasibility document first",
                 variant: "destructive"
             });
             return;
@@ -584,10 +605,10 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
             }
 
             toast({
-                title: "Generating Test Cases",
+                title: "Generating Test Cases & Test Steps",
                 description: generationMode === 'direct'
-                    ? "Importing structured test cases from the selected files..."
-                    : `Processing BRD documents with ${selectedAiModel}...`,
+                    ? "Importing structured test cases and test steps from the selected documents..."
+                    : `Processing Requirement / Feasibility documents with ${selectedAiModel}...`,
             });
 
             const response = await fetch(buildApiUrl('/api/generate-testcases-from-brd'), {
@@ -598,7 +619,7 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                 body: JSON.stringify({
                     brd_files: selectedBrdFiles.map(file => ({
                         id: file.id,
-                        name: file.file_name,
+                        name: file.filename,
                         upload_mode: file.upload_mode || file.type || 'brd-generation',
                         type: file.type || file.upload_mode || 'brd-generation'
                     })),
@@ -689,52 +710,19 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
 
     // BRD Functions
     const loadBrdFiles = async () => {
+        setIsLoadingBrdFiles(true);
         try {
-            const [brdGenerationResult, directImplementationResult] = await Promise.allSettled([
-                fetch(buildApiUrl('/api/brd/files?upload_mode=brd-generation'), {
-                    method: 'GET',
-                }),
-                fetch(buildApiUrl('/api/brd/files?upload_mode=direct-implementation'), {
-                    method: 'GET',
-                }),
-            ]);
-
-            const mergedFiles = new Map<number, any>();
-
-            if (brdGenerationResult.status === 'fulfilled' && brdGenerationResult.value.ok) {
-                const result = await brdGenerationResult.value.json();
-                (result.files || []).forEach((file: any) => {
-                    mergedFiles.set(file.id, file);
-                });
-            }
-
-            if (directImplementationResult.status === 'fulfilled' && directImplementationResult.value.ok) {
-                const result = await directImplementationResult.value.json();
-                (result.files || []).forEach((file: any) => {
-                    mergedFiles.set(file.id, file);
-                });
-            }
-
-            const fallbackResponse = await fetch(buildApiUrl('/api/brd/files'), {
-                method: 'GET',
-            });
-
-            if (fallbackResponse.ok) {
-                const result = await fallbackResponse.json();
-                (result.files || []).forEach((file: any) => {
-                    mergedFiles.set(file.id, file);
-                });
-            }
-
-            setBrdFiles(
-                Array.from(mergedFiles.values()).sort((left, right) => {
-                    const leftDate = new Date(left.uploaded_at || 0).getTime();
-                    const rightDate = new Date(right.uploaded_at || 0).getTime();
-                    return rightDate - leftDate;
-                })
-            );
+            const files = await fetchBRDFiles();
+            setBrdFiles(files);
         } catch (error) {
             console.error('Error loading BRD files:', error);
+            toast({
+                title: "Unable to load uploaded documents",
+                description: "The uploaded document list could not be loaded right now.",
+                variant: "destructive"
+            });
+        } finally {
+            setIsLoadingBrdFiles(false);
         }
     };
 
@@ -763,7 +751,7 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
         }
     };
 
-    const handleBrdFileSelect = (file: any) => {
+    const handleBrdFileSelect = (file: BRDFile) => {
         setSelectedBrdFiles(prev => {
             const isSelected = prev.some(f => f.id === file.id);
             if (isSelected) {
@@ -799,8 +787,12 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
         mode === 'direct-implementation' ? 'Direct Test Implementation' : 'BRD Test Generation [AI]';
 
     const filteredBrdFiles = brdFiles.filter(file => {
-        const matchesSearch = file.file_name.toLowerCase().includes(brdSearchTerm.toLowerCase()) ||
-                             file.original_name.toLowerCase().includes(brdSearchTerm.toLowerCase());
+        const searchTerm = brdSearchTerm.trim().toLowerCase();
+        const displayName = (file.filename || file.file_name || '').toLowerCase();
+        const originalName = (file.original_name || '').toLowerCase();
+        const matchesSearch = !searchTerm ||
+            displayName.includes(searchTerm) ||
+            originalName.includes(searchTerm);
         const matchesUploadMode = brdFilterUploadMode === 'all' ||
             (file.upload_mode || file.type || 'brd-generation') === brdFilterUploadMode;
         const matchesType = brdFilterType === 'all' || file.file_type === brdFilterType;
@@ -955,8 +947,14 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                                                 page: (step as any).page || '',
                                                 element_name: step.element_name || '',
                                                 action_type: step.action_type || 'CLICK',
+                                                assertion_type: (step as any).assertion_type || '',
+                                                secondary_action: (step as any).secondary_action || '',
+                                                secondary_value: (step as any).secondary_value || '',
                                                 xpath: step.xpath || '',
-                                                values: step.values || ''
+                                                values: step.values || '',
+                                                expected_result: (step as any).expected_result || '',
+                                                positional_hint: (step as any).positional_hint || '',
+                                                confidence_score: (step as any).confidence_score ?? null,
                                             }))
                                         })
                                     });
@@ -999,8 +997,14 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                                             page: (step as any).page || '',
                                             element_name: step.element_name || '',
                                             action_type: step.action_type || 'CLICK',
+                                            assertion_type: (step as any).assertion_type || '',
+                                            secondary_action: (step as any).secondary_action || '',
+                                            secondary_value: (step as any).secondary_value || '',
                                             xpath: step.xpath || '',
-                                            values: step.values || ''
+                                            values: step.values || '',
+                                            expected_result: (step as any).expected_result || '',
+                                            positional_hint: (step as any).positional_hint || '',
+                                            confidence_score: (step as any).confidence_score ?? null,
                                         }))
                                     })
                                 });
@@ -1147,11 +1151,11 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                 <DialogContent className="sm:max-w-md bg-white">
                     <DialogHeader>
                         <DialogTitle className="text-gray-900">Choose OpenAI Model</DialogTitle>
+                        <DialogDescription>
+                            BRD Test Generation [AI] uses the selected model only for this generation run.
+                        </DialogDescription>
                     </DialogHeader>
                     <div className="space-y-4">
-                        <p className="text-sm text-gray-600">
-                            BRD Test Generation [AI] uses the selected model only for this generation run.
-                        </p>
                         <div className="space-y-2">
                             <label className="text-sm font-medium text-gray-900">Model</label>
                             <select
@@ -1250,192 +1254,6 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                             )}
                             <p className="text-gray-600 mt-2">Manage test cases from Automation Planning, Development, and Execution phases</p>
                         </div>
-                        {!developmentMode && (
-                            <div className="flex space-x-2">
-                                <Sheet open={brdPanelOpen} onOpenChange={setBrdPanelOpen}>
-                                    <SheetTrigger asChild>
-                                        <Button
-                                            variant="outline"
-                                            className="border-blue-200 text-blue-600 hover:bg-blue-50"
-                                            onClick={() => {
-                                                setSelectedBrdFiles([]);
-                                                setBrdSearchTerm('');
-                                                setBrdFilterUploadMode('all');
-                                                setBrdFilterType('all');
-                                                loadBrdFiles();
-                                                setBrdPanelOpen(true);
-                                            }}
-                                        >
-                                            <FileText className="w-4 h-4 mr-2" />
-                                            Select Document
-                                        </Button>
-                                    </SheetTrigger>
-                                    <SheetContent className="w-[400px] sm:w-[540px] bg-white">
-                                        <SheetHeader>
-                                            <SheetTitle className="text-gray-900">Select Documents</SheetTitle>
-                                            <p className="text-sm text-gray-600">Choose uploaded documents to generate or import test cases</p>
-                                        </SheetHeader>
-
-                                        {/* Search and Filter */}
-                                        <div className="mt-6 space-y-4">
-                                            <div className="relative">
-                                                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-4 h-4" />
-                                                <Input
-                                                    placeholder="Search BRD files..."
-                                                    value={brdSearchTerm}
-                                                    onChange={(e) => setBrdSearchTerm(e.target.value)}
-                                                    className="pl-10 bg-gray-50 border-gray-200"
-                                                />
-                                            </div>
-
-                                            <div className="flex items-center space-x-2">
-                                                <Filter className="w-4 h-4 text-gray-400" />
-                                                <select
-                                                    value={brdFilterUploadMode}
-                                                    onChange={(e) => setBrdFilterUploadMode(e.target.value)}
-                                                    className="flex-1 bg-gray-50 border border-gray-200 rounded-md px-3 py-2 text-sm text-gray-900"
-                                                >
-                                                    <option value="all">All Types</option>
-                                                    <option value="brd-generation">BRD Test Generation [AI]</option>
-                                                    <option value="direct-implementation">Direct Test Implementation</option>
-                                                </select>
-                                            </div>
-
-                                            <div className="flex items-center space-x-2">
-                                                <Filter className="w-4 h-4 text-gray-400" />
-                                                <select
-                                                    value={brdFilterType}
-                                                    onChange={(e) => setBrdFilterType(e.target.value)}
-                                                    className="flex-1 bg-gray-50 border border-gray-200 rounded-md px-3 py-2 text-sm text-gray-900"
-                                                >
-                                                    <option value="all">All Formats</option>
-                                                    <option value="document">Documents (.doc, .docx)</option>
-                                                    <option value="pdf">PDF Files</option>
-                                                    <option value="excel">Excel Files</option>
-                                                </select>
-                                            </div>
-                                        </div>
-
-                                        {/* Selected Files Summary */}
-                                        {selectedBrdFiles.length > 0 && (
-                                            <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg">
-                                                <div className="flex items-center justify-between">
-                                                    <span className="text-sm font-medium text-blue-900">
-                                                        {selectedBrdFiles.length} file{selectedBrdFiles.length !== 1 ? 's' : ''} selected
-                                                    </span>
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="sm"
-                                                        onClick={() => setSelectedBrdFiles([])}
-                                                        className="text-blue-600 hover:text-blue-800"
-                                                    >
-                                                        <X className="w-4 h-4" />
-                                                    </Button>
-                                                </div>
-                                            </div>
-                                        )}
-
-                                        {/* BRD Files List */}
-                                        <div className="mt-6 space-y-3 max-h-[400px] overflow-y-auto">
-                                            {filteredBrdFiles.length === 0 ? (
-                                                <div className="text-center py-8">
-                                                    <FileText className="w-12 h-12 text-gray-400 mx-auto mb-4" />
-                                                    <p className="text-gray-600">
-                                                        {brdFiles.length === 0 ? 'No BRD files uploaded yet' : 'No files match your search'}
-                                                    </p>
-                                                </div>
-                                            ) : (
-                                                filteredBrdFiles.map((file) => (
-                                                    <div
-                                                        key={file.id}
-                                                        className={`
-                                                            flex items-center justify-between p-3 border rounded-lg cursor-pointer transition-all
-                                                            ${selectedBrdFiles.some(f => f.id === file.id)
-                                                                ? 'bg-blue-50 border-blue-300'
-                                                                : 'bg-gray-50 border-gray-200 hover:bg-gray-100'
-                                                            }
-                                                        `}
-                                                        onClick={() => handleBrdFileSelect(file)}
-                                                    >
-                                                        <div className="flex items-center space-x-3 flex-1">
-                                                            <div className={`
-                                                                w-8 h-8 rounded-full flex items-center justify-center
-                                                                ${file.file_type === 'document' ? 'bg-blue-100 text-blue-600' :
-                                                                  file.file_type === 'pdf' ? 'bg-red-100 text-red-600' :
-                                                                  'bg-green-100 text-green-600'}
-                                                            `}>
-                                                                <FileText className="w-4 h-4" />
-                                                            </div>
-                                                            <div className="flex-1 min-w-0">
-                                                                <p className="font-medium text-gray-900 truncate">{file.file_name}</p>
-                                                                <p className="text-sm text-gray-600 truncate">{file.original_name}</p>
-                                                                <div className="flex items-center space-x-2 mt-1">
-                                                                    <span className="text-xs text-gray-500">
-                                                                        {getUploadModeLabel(file.upload_mode || file.type || 'brd-generation')}
-                                                                    </span>
-                                                                    <span className="text-xs text-gray-500 uppercase">{file.file_type}</span>
-                                                                    <span className="text-xs text-gray-500">{formatFileSize(file.file_size)}</span>
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                        <div className="flex items-center space-x-2">
-                                                            <Button
-                                                                variant="ghost"
-                                                                size="sm"
-                                                                onClick={(e) => {
-                                                                    e.stopPropagation();
-                                                                    handleBrdDownload(file.id, file.original_name);
-                                                                }}
-                                                                className="text-gray-600 hover:text-gray-900"
-                                                            >
-                                                                <Download className="w-4 h-4" />
-                                                            </Button>
-                                                            {selectedBrdFiles.some(f => f.id === file.id) && (
-                                                                <div className="w-5 h-5 bg-blue-600 rounded-full flex items-center justify-center">
-                                                                    <div className="w-2 h-2 bg-white rounded-full"></div>
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                ))
-                                            )}
-                                        </div>
-
-                                        {/* Action Buttons */}
-                                        <div className="mt-6 flex justify-end space-x-2">
-                                            <Button variant="outline" onClick={() => setBrdPanelOpen(false)}>
-                                                Cancel
-                                            </Button>
-                                            <Button
-                                                onClick={() => {
-                                                    // Here you can handle what to do with selected BRD files
-                                                    toast({
-                                                        title: "BRD Selection",
-                                                        description: `Selected ${selectedBrdFiles.length} BRD file${selectedBrdFiles.length !== 1 ? 's' : ''}`,
-                                                    });
-                                                    setBrdPanelOpen(false);
-                                                }}
-                                                className="bg-blue-600 hover:bg-blue-700"
-                                            >
-                                                Select Files ({selectedBrdFiles.length})
-                                            </Button>
-                                        </div>
-                                    </SheetContent>
-                                </Sheet>
-                                <Button
-                                    onClick={handleGenerateTestcase}
-                                    disabled={selectedBrdFiles.length === 0 || isGeneratingBrd}
-                                    className="bg-gradient-to-r from-purple-500 to-indigo-500 hover:from-purple-600 hover:to-indigo-600 disabled:opacity-50"
-                                >
-                                    {isGeneratingBrd ? (
-                                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                                    ) : (
-                                        <TestTube className="w-4 h-4 mr-2" />
-                                    )}
-                                    {isGeneratingBrd ? 'Generating...' : 'Generate Testcase'}
-                                </Button>
-                            </div>
-                        )}
                         {!developmentMode && (
                             <div className="flex space-x-2">
                                 <Button
@@ -1559,7 +1377,7 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                 <CardContent className="p-4">
                     <div className="flex items-center space-x-2 text-blue-600">
                         <Database className="w-4 h-4" />
-                        <span className="text-sm">Database: Ixigo_TestAutomation | Server: LPT2084-B1</span>
+                        <span className="text-sm">Automation database connection active</span>
                     </div>
                 </CardContent>
             </Card>

@@ -78,7 +78,9 @@ def auth_logout():
     refresh_token = data.get("refresh_token")
     current_user = get_current_user()
     service.logout_session(refresh_token, current_user.email if current_user else None)
-    return jsonify({"success": True}), 200
+    response = jsonify({"success": True})
+    response.delete_cookie("qfast_access_token", path="/")
+    return response, 200
 
 
 @auth_bp.route("/api/auth/me", methods=["GET"])

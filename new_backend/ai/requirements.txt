@@ -1,0 +1,4 @@
+google-generativeai
+google-cloud-vision
+Pillow
+opencv-python-headless

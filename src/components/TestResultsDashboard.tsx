@@ -9,6 +9,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { buildApiUrl } from '@/config/api';
 import { formatExecutionDate } from '@/lib/utils';
+import { openAuthenticatedAllureReport } from '@/lib/allure';
 import { executionLabService, type ExecutionLabRun } from '@/services/executionLabService';
 
 interface StepResult {
@@ -450,7 +451,7 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
                         <div className="flex space-x-2">
                             {allureStatus.report_ready && (
                                 <Button 
-                                    onClick={() => window.open(allureStatus.report_url, '_blank')} 
+                                    onClick={() => openAuthenticatedAllureReport()} 
                                     variant="outline" 
                                     className="border-purple-500/20 text-purple-600 hover:bg-purple-50"
                                 >
@@ -851,7 +852,7 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
                                                         variant="outline"
                                                         size="sm"
                                                         className="mt-3 border-purple-200 text-purple-700 hover:bg-purple-100"
-                                                        onClick={() => window.open(result.allure_report_url || allureStatus.report_url, '_blank')}
+                                                        onClick={() => openAuthenticatedAllureReport()}
                                                     >
                                                         <BarChart3 className="w-4 h-4 mr-2" />
                                                         Allure Report

@@ -33,5 +33,6 @@ PyJWT==2.9.0
 # Cypress is a Node.js test runner (not a Python package).
 # Install Cypress separately using npm in the repository root:
 #   npm install --save-dev cypress
-"google-generativeai" 
-"google-cloud-vision" 
+
+# Optional screenshot OCR for AI-assisted authoring.
+-r ai/requirements.txt

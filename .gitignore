@@ -21,6 +21,9 @@ dist-ssr/
 config/env/.env*
 !config/env/.env*.example
 
+# Legacy AI helper directory — contains sensitive credentials
+Artificial intelligence/
+
 # Editor directories and files
 .vscode/
 .idea/

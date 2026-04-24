@@ -344,11 +344,11 @@ const TestSummaryDashboard: React.FC<TestSummaryDashboardProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
             <div>
               <p className="text-green-600">Server</p>
-              <p className="text-gray-900 font-mono">LPT2084-B1</p>
+              <p className="text-gray-900 font-mono">Configured at runtime</p>
             </div>
             <div>
               <p className="text-green-600">Database</p>
-              <p className="text-gray-900 font-mono">Ixigo_TestAutomation</p>
+              <p className="text-gray-900 font-mono">Automation database</p>
             </div>
             <div>
               <p className="text-green-600">Test Table</p>

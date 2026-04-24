@@ -22,7 +22,11 @@ import pytz
 import requests
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from common.db import get_db_connection
+from common.db import (
+    fetch_legacy_teststeps_table,
+    fetch_teststeps_for_testcase,
+    get_db_connection,
+)
 from common.auth_context import (
     get_current_user,
     get_current_user_email,
@@ -2171,29 +2175,29 @@ def create_execution_blueprint(**deps):
                     traceback.print_exc()
 
             if not test_steps:
-                # Check if table exists
-                cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'", (table_name,))
-                if cursor.fetchone()[0] == 0:
-                    conn.close()
-                    print(f"[ERROR] Test case table '{table_name}' not found")
-                    return {
-                        'success': False,
-                        'error': f'Test case table "{table_name}" does not exist. Please create test steps first.',
-                        'testcase_name': testcase_name
-                    }
-        
-                cursor.execute(f"SELECT tc_id, step_no, test_step_description, element_name, action_type, xpath, [values] FROM [{table_name}] ORDER BY step_no")
-        
-                for row in cursor.fetchall():
-                    test_steps.append({
-                        'tc_id': row[0],
-                        'step_no': row[1],
-                        'test_step_description': row[2],
-                        'element_name': row[3],
-                        'action_type': row[4],
-                        'xpath': row[5],
-                        'values': row[6]
-                    })
+                test_steps = fetch_teststeps_for_testcase(cursor, int(resolved_testcase_id))
+                if not test_steps:
+                    legacy_steps = fetch_legacy_teststeps_table(cursor, table_name)
+                    if not legacy_steps:
+                        conn.close()
+                        print(f"[ERROR] No test steps found in TestSteps or legacy table '{table_name}'")
+                        return {
+                            'success': False,
+                            'error': f'No test steps found for "{testcase_name}".',
+                            'testcase_name': testcase_name
+                        }
+                    test_steps = [
+                        {
+                            'tc_id': step.get('tc_id'),
+                            'step_no': step.get('step_no'),
+                            'test_step_description': step.get('test_step_description'),
+                            'element_name': step.get('element_name'),
+                            'action_type': step.get('action_type'),
+                            'xpath': step.get('xpath'),
+                            'values': step.get('values'),
+                        }
+                        for step in legacy_steps
+                    ]
     
             cursor.close()  # Close cursor before closing connection
             conn.close()
@@ -2634,7 +2638,7 @@ def create_execution_blueprint(**deps):
                 project_id = None
                 module_name = "Unknown Module"
                 project_name = "Unknown Project"
-            
+
             # Generate TestRun_id and Result_id
             testrun_id = generate_testrun_id(suite_type, testcase_name, conn)
             result_id = generate_result_id(testcase_id, testrun_id)
@@ -2695,6 +2699,9 @@ def create_execution_blueprint(**deps):
                 'username': user_info['username'],
                 'role': user_info['role']
             }
+            explicit_site_plugin = str((request_data or {}).get('site_plugin') or '').strip().lower()
+            if explicit_site_plugin:
+                test_metadata['site_plugin'] = explicit_site_plugin
             execution_request = ExecutionRequest(
                 testcase_name=testcase_name,
                 executor_type=executor_type,
@@ -3481,7 +3488,8 @@ def create_execution_blueprint(**deps):
                     socket_actor = get_current_user()
                     socket_user_email = get_current_user_email()
                     metadata_query = """
-                        SELECT COALESCE(p1.name, p2.name, 'Unknown') as project_name,
+                        SELECT tc.id,
+                               COALESCE(p1.name, p2.name, 'Unknown') as project_name,
                                COALESCE(m.module_name, 'Unknown') as module_name
                         FROM TestCases tc
                         LEFT JOIN Modules m ON tc.module_id = m.id
@@ -3497,26 +3505,30 @@ def create_execution_blueprint(**deps):
     
                     metadata = cursor.fetchone()
                     if metadata:
-                        project_name = metadata[0]
-                        module_name = metadata[1]
+                        testcase_db_id = metadata[0]
+                        project_name = metadata[1]
+                        module_name = metadata[2]
                         table_name = generate_unique_table_name(project_name, module_name, testcase_name)
                     else:
                         # Fallback to old naming for backward compatibility
+                        testcase_db_id = None
                         table_name = sanitize_table_name(testcase_name)
     
-                    cursor.execute(f"SELECT tc_id, step_no, test_step_description, element_name, action_type, xpath, [values] FROM [{table_name}] ORDER BY step_no")
-    
-                    test_steps = []
-                    for row in cursor.fetchall():
-                        test_steps.append({
-                            'tc_id': row[0],
-                            'step_no': row[1],
-                            'test_step_description': row[2],
-                            'element_name': row[3],
-                            'action_type': row[4],
-                            'xpath': row[5],
-                            'values': row[6]
-                        })
+                    test_steps = fetch_teststeps_for_testcase(cursor, int(testcase_db_id)) if testcase_db_id is not None else []
+                    if not test_steps:
+                        legacy_steps = fetch_legacy_teststeps_table(cursor, table_name)
+                        test_steps = [
+                            {
+                                'tc_id': step.get('tc_id'),
+                                'step_no': step.get('step_no'),
+                                'test_step_description': step.get('test_step_description'),
+                                'element_name': step.get('element_name'),
+                                'action_type': step.get('action_type'),
+                                'xpath': step.get('xpath'),
+                                'values': step.get('values')
+                            }
+                            for step in legacy_steps
+                        ]
     
                     cursor.close()
                     conn.close()
@@ -3715,8 +3727,9 @@ def create_execution_blueprint(**deps):
     
             # Get project and module info for the testcase to generate correct table name
             metadata_query = """
-                SELECT COALESCE(p1.name, p2.name, 'Unknown') as project_name,
-                        COALESCE(m.module_name, 'Unknown') as module_name
+                SELECT tc.id,
+                       COALESCE(p1.name, p2.name, 'Unknown') as project_name,
+                       COALESCE(m.module_name, 'Unknown') as module_name
                 FROM TestCases tc
                 LEFT JOIN Modules m ON tc.module_id = m.id
                 LEFT JOIN Projects p1 ON tc.project_id = p1.id
@@ -3738,36 +3751,36 @@ def create_execution_blueprint(**deps):
                     'testcase_name': testcase_name
                 }
 
-            project_name = metadata[0]
-            module_name = metadata[1]
+            testcase_db_id = metadata[0]
+            project_name = metadata[1]
+            module_name = metadata[2]
             table_name = generate_unique_table_name(project_name, module_name, testcase_name)
     
             print(f"[EXCEL_SINGLE] Looking for test steps in table: {table_name}")
 
-            # Check if table exists
-            cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'", (table_name,))
-            if cursor.fetchone()[0] == 0:
-                conn.close()
-                print(f"[ERROR] Test case table '{table_name}' not found")
-                return {
-                    'success': False,
-                    'error': f'Test case table "{table_name}" does not exist. Please create test steps first.',
-                    'testcase_name': testcase_name
-                }
-    
-            cursor.execute(f"SELECT tc_id, step_no, test_step_description, element_name, action_type, xpath, [values] FROM [{table_name}] ORDER BY step_no")
-    
-            test_steps = []
-            for row in cursor.fetchall():
-                test_steps.append({
-                    'tc_id': row[0],
-                    'step_no': row[1],
-                    'test_step_description': row[2],
-                    'element_name': row[3],
-                    'action_type': row[4],
-                    'xpath': row[5],
-                    'values': row[6]
-                })
+            test_steps = fetch_teststeps_for_testcase(cursor, int(testcase_db_id))
+            if not test_steps:
+                legacy_steps = fetch_legacy_teststeps_table(cursor, table_name)
+                if not legacy_steps:
+                    conn.close()
+                    print(f"[ERROR] No test steps found in TestSteps or legacy table '{table_name}'")
+                    return {
+                        'success': False,
+                        'error': f'No test steps found for "{testcase_name}".',
+                        'testcase_name': testcase_name
+                    }
+                test_steps = [
+                    {
+                        'tc_id': step.get('tc_id'),
+                        'step_no': step.get('step_no'),
+                        'test_step_description': step.get('test_step_description'),
+                        'element_name': step.get('element_name'),
+                        'action_type': step.get('action_type'),
+                        'xpath': step.get('xpath'),
+                        'values': step.get('values')
+                    }
+                    for step in legacy_steps
+                ]
     
             cursor.close()
             conn.close()
@@ -3871,7 +3884,7 @@ def create_execution_blueprint(**deps):
                 project_id = None
                 module_name = "Unknown Module"
                 project_name = "Unknown Project"
-    
+
             # Generate TestRun_id and Result_id with Excel data set indicator
             testrun_id = generate_testrun_id(suite_type, testcase_name, conn)
             # Modify testrun_id to include data set index
@@ -3900,6 +3913,9 @@ def create_execution_blueprint(**deps):
                 'excel_data_set': data_set_index,
                 'total_excel_data_sets': total_data_sets
             }
+            explicit_site_plugin = str((request_data or {}).get('site_plugin') or '').strip().lower()
+            if explicit_site_plugin:
+                test_metadata['site_plugin'] = explicit_site_plugin
     
             # Get user information for Allure results
             user_info = {'username': '', 'role': ''}

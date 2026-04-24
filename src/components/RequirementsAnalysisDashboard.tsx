@@ -28,7 +28,15 @@ import {
   ListChecks,
   HelpCircle,
   GitBranch,
-  Database
+  Database,
+  Activity,
+  Radio,
+  Maximize2,
+  Minimize2,
+  ChevronLeft,
+  BarChart2,
+  Layers,
+  FlaskConical
 } from 'lucide-react';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { useAuth } from '@/auth/useAuth';
@@ -92,6 +100,7 @@ interface RequirementsAnalysisDashboardProps {
   onNext?: () => void;
   initialPage?: RequirementsAnalysisDashboardPage;
   onFunctionSelect?: (func: any) => void;
+  onOpenDebugger?: (page?: RequirementsAnalysisDashboardPage) => void;
 }
 
 export type RequirementsAnalysisDashboardPage =
@@ -142,6 +151,7 @@ interface FeasibilityAnalysisResult {
 const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps> = ({
   initialPage = 'blocks',
   onFunctionSelect,
+  onOpenDebugger,
 }) => {
   const [currentPage, setCurrentPage] = useState<RequirementsAnalysisDashboardPage>(initialPage);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -189,6 +199,10 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
   const [implementStatus, setImplementStatus] = useState<string>('');
   const [rawLogText, setRawLogText] = useState<string>('');
   const [logFilter, setLogFilter] = useState<string>('');
+  const [logLevelFilter, setLogLevelFilter] = useState<'ALL' | 'INFO' | 'WARN' | 'ERROR' | 'DEBUG'>('ALL');
+  const [errorJumpIdx, setErrorJumpIdx] = useState(0);
+  const [spotlightErrorId, setSpotlightErrorId] = useState<string | null>(null);
+  const [logPanelCollapsed, setLogPanelCollapsed] = useState(false);
   const rawLogRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<HTMLDivElement>(null);
 
@@ -255,6 +269,21 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
       loadExecutionLogs(selectedExecution.id);
     }
   }, [currentPage, selectedExecution]);
+
+  useEffect(() => {
+    if (
+      onOpenDebugger &&
+      (currentPage === 'test-analysis' ||
+        currentPage === 'execution-list' ||
+        currentPage === 'execution-log-analysis')
+    ) {
+      onOpenDebugger('blocks');
+    }
+  }, [currentPage, onOpenDebugger]);
+
+  const openDebuggerFromUi = () => {
+    onOpenDebugger?.('blocks');
+  };
 
   // Helper function to map log levels
   const mapLogLevel = (status: string): 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' => {
@@ -724,6 +753,50 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
     return `${minutes}m ${remainingSeconds}s`;
   };
 
+  // Download filtered logs as a text file
+  const downloadLogs = () => {
+    const filtered = executionLogs.filter(l =>
+      (logLevelFilter === 'ALL' || l.level === logLevelFilter) &&
+      (!logFilter || l.message.toLowerCase().includes(logFilter.toLowerCase()))
+    );
+    const content = filtered.map((log, i) =>
+      `${i + 1}\t${new Date(log.timestamp).toLocaleTimeString()}\t[${log.level}]\t${log.message}${log.context ? `\t[${log.context}]` : ''}`
+    ).join('\n');
+    const blob = new Blob([content], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${selectedExecution?.testRunId || 'execution'}-logs.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Copy filtered logs to clipboard
+  const copyLogs = () => {
+    const filtered = executionLogs.filter(l =>
+      (logLevelFilter === 'ALL' || l.level === logLevelFilter) &&
+      (!logFilter || l.message.toLowerCase().includes(logFilter.toLowerCase()))
+    );
+    const content = filtered.map((log, i) =>
+      `${i + 1} ${new Date(log.timestamp).toLocaleTimeString()} [${log.level}] ${log.message}${log.context ? ` [${log.context}]` : ''}`
+    ).join('\n');
+    navigator.clipboard.writeText(content);
+  };
+
+  // Jump to next error-highlighted log line
+  const jumpToNextError = () => {
+    const withRefs = analyzedErrors.filter(e => e.logLineRef);
+    if (withRefs.length === 0) return;
+    const idx = errorJumpIdx % withRefs.length;
+    const error = withRefs[idx];
+    setSelectedErrorId(error.id);
+    if (error.logLineRef) {
+      const el = document.getElementById(`log-line-${error.logLineRef}`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    setErrorJumpIdx(prev => (prev + 1) % withRefs.length);
+  };
+
   // Analyze logs for errors and flaws
   const analyzeLogsForErrors = (logs: LogEntry[], rawLogs: string) => {
     setIsAnalyzing(true);
@@ -1051,14 +1124,22 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
       <div className={`mx-auto ${currentPage === 'execution-log-analysis' ? 'max-w-full px-0 py-0' : 'max-w-7xl px-4 sm:px-6 lg:px-8 py-8'}`}>
         {currentPage !== 'execution-log-analysis' && (
           <div className="page-header">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-600 flex items-center justify-center shadow-md">
-                <FileText className="w-5 h-5 text-white" />
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-600 flex items-center justify-center shadow-md">
+                  <FileText className="w-5 h-5 text-white" />
+                </div>
+                <div>
+                  <h2 className="text-2xl font-bold text-foreground">Requirements Analysis Dashboard</h2>
+                  <p className="text-muted-foreground text-sm">Manage requirement documents and review execution analysis</p>
+                </div>
               </div>
-              <div>
-                <h2 className="text-2xl font-bold text-foreground">Requirements Analysis Dashboard</h2>
-                <p className="text-muted-foreground text-sm">Manage requirement documents and review execution analysis</p>
-              </div>
+              {onOpenDebugger && (
+                <Button onClick={openDebuggerFromUi} className="rounded-xl gap-2 shadow-sm">
+                  <Bug className="w-4 h-4" />
+                  Open Execution Debugger
+                </Button>
+              )}
             </div>
           </div>
         )}
@@ -1101,22 +1182,24 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                     </div>
                   </CardContent>
                 </Card>
-                <Card
-                  className="group surface-interactive cursor-pointer"
-                  onClick={() => setCurrentPage('test-analysis')}
-                >
-                  <CardContent className="p-5">
-                    <div className="flex items-start gap-4">
-                      <div className="w-10 h-10 rounded-xl bg-orange-600 flex items-center justify-center shadow-sm flex-shrink-0 group-hover:scale-105 transition-transform">
-                        <TestTube className="w-5 h-5 text-white" />
+                {onOpenDebugger && (
+                  <Card
+                    className="group surface-interactive cursor-pointer border-primary/20 bg-primary/5"
+                    onClick={openDebuggerFromUi}
+                  >
+                    <CardContent className="p-5">
+                      <div className="flex items-start gap-4">
+                        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-slate-900 to-slate-700 flex items-center justify-center shadow-sm flex-shrink-0 group-hover:scale-105 transition-transform">
+                          <Bug className="w-5 h-5 text-white" />
+                        </div>
+                        <div className="flex-1">
+                          <h3 className="text-sm font-semibold text-foreground mb-1">Execution Debugger</h3>
+                          <p className="text-xs text-muted-foreground leading-relaxed">Open the unified debugger with raw logs, diagnostics, AI fixes, reruns, and revert support</p>
+                        </div>
                       </div>
-                      <div className="flex-1">
-                        <h3 className="text-sm font-semibold text-foreground mb-1">Test Analysis</h3>
-                        <p className="text-xs text-muted-foreground leading-relaxed">View test executions and logs analysis</p>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
+                    </CardContent>
+                  </Card>
+                )}
               </div>
             </div>
           )}
@@ -1846,465 +1929,794 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
               </div>
             </div>
           )}
-          {currentPage === 'test-analysis' && (
-            <div>
-              <div className="px-5 py-3 border-b border-border/40">
-                <Button variant="ghost" size="sm" onClick={() => setCurrentPage('blocks')} className="rounded-lg text-sm">
-                  Back to Options
-                </Button>
-              </div>
-              <div className="p-5 sm:p-6">
-                <h2 className="text-xl font-bold text-foreground mb-1">Test Analysis</h2>
-                <p className="text-muted-foreground text-sm mb-6">View and analyze test executions</p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <Card
-                    className="group surface-interactive cursor-pointer"
-                    onClick={() => setCurrentPage('execution-list')}
-                  >
-                    <CardContent className="p-5">
-                      <div className="flex items-start gap-4">
-                        <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center shadow-sm flex-shrink-0 group-hover:scale-105 transition-transform">
-                          <PlayCircle className="w-5 h-5 text-white" />
-                        </div>
-                        <div>
-                          <h3 className="text-sm font-semibold text-foreground mb-1">Recent Executions</h3>
-                          <p className="text-xs text-muted-foreground leading-relaxed">View recent test executions with run IDs</p>
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                  <Card className="surface-interactive opacity-50 cursor-not-allowed">
-                    <CardContent className="p-5">
-                      <div className="flex items-start gap-4">
-                        <div className="w-10 h-10 rounded-xl bg-green-600 flex items-center justify-center shadow-sm flex-shrink-0">
-                          <FileText className="w-5 h-5 text-white" />
-                        </div>
-                        <div>
-                          <h3 className="text-sm font-semibold text-foreground mb-1">Log Analysis</h3>
-                          <p className="text-xs text-muted-foreground leading-relaxed">Select an execution to view log analysis</p>
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                </div>
-              </div>
-            </div>
-          )}
           {currentPage === 'execution-list' && (
-            <div>
-              <div className="px-5 py-3 border-b border-border/40">
-                <Button variant="ghost" size="sm" onClick={() => setCurrentPage('test-analysis')} className="rounded-lg text-sm">
-                  Back to Test Analysis
-                </Button>
-              </div>
-              <div className="p-5 sm:p-6">
-                <h2 className="text-xl font-bold text-foreground mb-1">Recent Test Executions</h2>
-                <p className="text-muted-foreground text-sm mb-6">Click on any execution to view detailed log analysis</p>
-                
-                {loadingExecutions ? (
-                  <div className="text-center py-8">
-                    <div className="animate-spin rounded-full h-10 w-10 border-2 border-transparent border-t-primary border-r-primary/40 mx-auto mb-4"></div>
-                    <p className="text-muted-foreground text-sm">Loading executions...</p>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {executions.map((execution) => (
-                      <Card
-                        key={execution.id}
-                        className="group surface-interactive cursor-pointer"
-                        onClick={() => {
-                          setSelectedExecution(execution);
-                          setCurrentPage('execution-log-analysis');
-                        }}
-                      >
-                        <CardContent className="p-5">
-                          <div className="flex items-center justify-between flex-wrap gap-3">
-                            <div className="flex items-center gap-3">
-                              <div className="flex items-center gap-1.5">
-                                <Clock className="w-4 h-4 text-muted-foreground/60" />
-                                <span className="text-sm text-muted-foreground tabular-nums">
-                                  {new Date(execution.startTime).toLocaleString()}
-                                </span>
-                              </div>
-                              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                                execution.status === 'passed' ? 'badge-success' :
-                                execution.status === 'failed' ? 'badge-danger' :
-                                execution.status === 'running' ? 'badge-info' : 'badge-warning'
-                              }`}>
-                                {execution.status.toUpperCase()}
-                              </span>
-                            </div>
-                            <div className="text-right">
-                              <p className="text-sm font-semibold text-foreground">{execution.testRunId}</p>
-                              <p className="text-xs text-muted-foreground">{execution.testSuite}</p>
-                            </div>
-                          </div>
-                          <div className="mt-4 grid grid-cols-2 md:grid-cols-4 gap-3">
-                            <div className="text-center p-3 rounded-lg bg-secondary/30">
-                              <p className="text-lg font-semibold text-foreground tabular-nums">{execution.totalTests}</p>
-                              <p className="text-xs text-muted-foreground">Total Tests</p>
-                            </div>
-                            <div className="text-center p-3 rounded-lg bg-emerald-500/5">
-                              <p className="text-lg font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">{execution.passedTests}</p>
-                              <p className="text-xs text-muted-foreground">Passed</p>
-                            </div>
-                            <div className="text-center p-3 rounded-lg bg-red-500/5">
-                              <p className="text-lg font-semibold text-red-600 dark:text-red-400 tabular-nums">{execution.failedTests}</p>
-                              <p className="text-xs text-muted-foreground">Failed</p>
-                            </div>
-                            <div className="text-center p-3 rounded-lg bg-secondary/30">
-                              <p className="text-lg font-semibold text-foreground tabular-nums">
-                                {execution.duration ? formatDuration(execution.duration) : '--'}
-                              </p>
-                              <p className="text-xs text-muted-foreground">Duration</p>
-                            </div>
-                          </div>
-                        </CardContent>
-                      </Card>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-          {currentPage === 'execution-log-analysis' && selectedExecution && (
-            <div className="flex flex-col h-[calc(100vh-130px)]">
-              {/* Top Bar */}
+            <div className="flex flex-col h-full">
+              {/* Header bar */}
               <div className="px-5 py-3 border-b border-border/40 flex items-center justify-between flex-shrink-0">
                 <div className="flex items-center gap-3">
-                  <Button variant="ghost" size="sm" onClick={() => { setCurrentPage('execution-list'); setAnalyzedErrors([]); setSolutions([]); setSelectedErrorId(null); setImplementStatus(''); setRawLogText(''); setLogFilter(''); }} className="rounded-lg text-sm">
-                    Back to Execution List
+                  <Button variant="ghost" size="sm" onClick={() => setCurrentPage('blocks')} className="rounded-lg text-sm">
+                    Back to Options
                   </Button>
                   <div className="h-5 w-px bg-border/40" />
-                  <p className="text-sm font-semibold text-primary">{selectedExecution.testRunId}</p>
-                  <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                    selectedExecution.status === 'passed' ? 'badge-success' :
-                    selectedExecution.status === 'failed' ? 'badge-danger' :
-                    selectedExecution.status === 'running' ? 'badge-info' : 'badge-warning'
+                  <span className="text-sm font-semibold text-foreground">Execution History</span>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="rounded-lg text-xs gap-1.5"
+                  onClick={loadTestExecutions}
+                  disabled={loadingExecutions}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingExecutions ? 'animate-spin' : ''}`} />
+                  Refresh
+                </Button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+                {loadingExecutions ? (
+                  <div className="flex flex-col items-center justify-center py-24 gap-3">
+                    <div className="animate-spin rounded-full h-9 w-9 border-2 border-transparent border-t-primary border-r-primary/40" />
+                    <p className="text-muted-foreground text-sm">Loading execution history...</p>
+                  </div>
+                ) : executions.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-24 gap-3">
+                    <div className="w-14 h-14 rounded-2xl bg-secondary/40 flex items-center justify-center">
+                      <PlayCircle className="w-7 h-7 text-muted-foreground/40" />
+                    </div>
+                    <p className="text-sm font-medium text-foreground">No executions found</p>
+                    <p className="text-xs text-muted-foreground">Run some tests to see execution history here</p>
+                  </div>
+                ) : (() => {
+                  const totalExec = executions.length;
+                  const passedExec = executions.filter(e => e.status === 'passed').length;
+                  const failedExec = executions.filter(e => e.status === 'failed').length;
+                  const runningExec = executions.filter(e => e.status === 'running').length;
+                  const passRate = totalExec > 0 ? ((passedExec / totalExec) * 100).toFixed(1) : '0.0';
+                  return (
+                    <>
+                      {/* Stat chips row */}
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-6">
+                        <div className="rounded-xl border border-border/40 bg-card p-4 flex items-center justify-between">
+                          <div>
+                            <p className="text-xs text-muted-foreground mb-1">Total Executions</p>
+                            <p className="text-2xl font-bold text-foreground tabular-nums">{totalExec}</p>
+                          </div>
+                          <div className="w-10 h-10 rounded-lg bg-blue-500/10 flex items-center justify-center">
+                            <PlayCircle className="w-5 h-5 text-blue-500" />
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-emerald-200/40 bg-emerald-500/5 p-4 flex items-center justify-between">
+                          <div>
+                            <p className="text-xs text-emerald-600 dark:text-emerald-400 mb-1">Passed</p>
+                            <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">{passedExec}</p>
+                          </div>
+                          <div className="w-10 h-10 rounded-lg bg-emerald-500/10 flex items-center justify-center">
+                            <Check className="w-5 h-5 text-emerald-500" />
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-red-200/40 bg-red-500/5 p-4 flex items-center justify-between">
+                          <div>
+                            <p className="text-xs text-red-500 mb-1">Failed</p>
+                            <p className="text-2xl font-bold text-red-500 tabular-nums">{failedExec}</p>
+                          </div>
+                          <div className="w-10 h-10 rounded-lg bg-red-500/10 flex items-center justify-center">
+                            <XCircle className="w-5 h-5 text-red-500" />
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-amber-200/40 bg-amber-500/5 p-4 flex items-center justify-between">
+                          <div>
+                            <p className="text-xs text-amber-500 mb-1">In Progress</p>
+                            <p className="text-2xl font-bold text-amber-500 tabular-nums">{runningExec}</p>
+                          </div>
+                          <div className="w-10 h-10 rounded-lg bg-amber-500/10 flex items-center justify-center">
+                            <Clock className="w-5 h-5 text-amber-500" />
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-purple-200/40 bg-purple-500/5 p-4 flex items-center justify-between">
+                          <div>
+                            <p className="text-xs text-purple-500 mb-1">Pass Rate</p>
+                            <p className="text-2xl font-bold text-purple-500 tabular-nums">{passRate}%</p>
+                          </div>
+                          <div className="w-10 h-10 rounded-lg bg-purple-500/10 flex items-center justify-center">
+                            <Gauge className="w-5 h-5 text-purple-500" />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Section heading */}
+                      <h2 className="text-lg font-bold text-foreground mb-1">Execution History</h2>
+                      <p className="text-muted-foreground text-sm mb-4">Click on any execution to view detailed log analysis</p>
+
+                      {/* Execution cards */}
+                      <div className="space-y-3">
+                        {executions.map((execution) => {
+                          const passRate = execution.totalTests > 0 ? Math.round((execution.passedTests / execution.totalTests) * 100) : 0;
+                          const isPassed = execution.status === 'passed';
+                          const isFailed = execution.status === 'failed';
+                          const isRunning = execution.status === 'running';
+                          return (
+                            <div
+                              key={execution.id}
+                              className={`group rounded-xl border-l-4 cursor-pointer transition-all hover:shadow-md ${
+                                isPassed
+                                  ? 'border-l-emerald-500 border border-emerald-200/50 bg-emerald-500/[0.03] hover:bg-emerald-500/[0.06] dark:border-emerald-500/40 dark:bg-emerald-500/[0.04]'
+                                  : isFailed
+                                  ? 'border-l-red-500 border border-red-200/50 bg-red-500/[0.03] hover:bg-red-500/[0.06] dark:border-red-500/40 dark:bg-red-500/[0.04]'
+                                  : isRunning
+                                  ? 'border-l-blue-500 border border-blue-200/50 bg-blue-500/[0.03] hover:bg-blue-500/[0.06] dark:border-blue-500/40 dark:bg-blue-500/[0.04]'
+                                  : 'border-l-amber-400 border border-amber-200/50 bg-amber-500/[0.03] hover:bg-amber-500/[0.06] dark:border-amber-400/40 dark:bg-amber-500/[0.04]'
+                              }`}
+                              onClick={() => {
+                                setSelectedExecution(execution);
+                                setCurrentPage('execution-log-analysis');
+                              }}
+                            >
+                              <div className="p-5">
+                                {/* Top row: name + badges */}
+                                <div className="flex items-center gap-2.5 mb-4 flex-wrap">
+                                  <span className="text-base font-bold text-foreground">{execution.testRunId}</span>
+                                  <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                                    isPassed ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400' :
+                                    isFailed ? 'bg-red-100 text-red-600 dark:bg-red-500/20 dark:text-red-400' :
+                                    isRunning ? 'bg-blue-100 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400' :
+                                    'bg-amber-100 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400'
+                                  }`}>
+                                    {execution.status.toUpperCase()}
+                                  </span>
+                                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border border-border/50 text-muted-foreground bg-secondary/30">
+                                    {execution.testSuite.toUpperCase()}
+                                  </span>
+                                </div>
+
+                                {/* Meta grid */}
+                                <div className="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-3 mb-4">
+                                  <div>
+                                    <p className="text-xs text-muted-foreground mb-0.5">Execution Date</p>
+                                    <p className="text-sm text-foreground tabular-nums">
+                                      {new Date(execution.startTime).toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric' })},&nbsp;
+                                      {new Date(execution.startTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <p className="text-xs text-muted-foreground mb-0.5">Duration</p>
+                                    <p className="text-sm text-foreground tabular-nums">{execution.duration ? formatDuration(execution.duration) : '—'}</p>
+                                  </div>
+                                  <div>
+                                    <p className="text-xs text-muted-foreground mb-0.5">Environment</p>
+                                    <p className="text-sm text-foreground">{execution.environment || '—'}</p>
+                                  </div>
+                                  <div>
+                                    <p className="text-xs text-muted-foreground mb-0.5">Step Results</p>
+                                    <p className="text-sm font-medium">
+                                      <span className="text-emerald-600 dark:text-emerald-400">{execution.passedTests} Passed</span>
+                                      <span className="text-muted-foreground"> / {execution.totalTests} Total</span>
+                                    </p>
+                                  </div>
+                                </div>
+
+                                {/* Overall status */}
+                                <div className="mb-3">
+                                  <p className="text-xs text-muted-foreground mb-0.5">Overall Status</p>
+                                  <p className={`text-sm font-bold ${isPassed ? 'text-emerald-600 dark:text-emerald-400' : isFailed ? 'text-red-500' : isRunning ? 'text-blue-500' : 'text-amber-500'}`}>
+                                    {execution.status.toUpperCase()}
+                                  </p>
+                                </div>
+
+                                {/* Pass rate bar */}
+                                <div>
+                                  <p className="text-xs text-muted-foreground mb-1.5">Pass Rate</p>
+                                  <div className={`h-2 w-full rounded-full overflow-hidden ${
+                                    isPassed ? 'bg-emerald-100 dark:bg-emerald-950/40' :
+                                    isFailed ? 'bg-red-100 dark:bg-red-950/40' :
+                                    'bg-secondary'
+                                  }`}>
+                                    <div
+                                      className={`h-full rounded-full transition-all ${
+                                        passRate === 100 ? 'bg-emerald-500' :
+                                        passRate >= 50 ? 'bg-amber-400' : 'bg-red-500'
+                                      }`}
+                                      style={{ width: `${passRate}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+          )}
+          {currentPage === 'execution-log-analysis' && selectedExecution && (() => {
+            const isPassed = selectedExecution.status === 'passed';
+            const isFailed = selectedExecution.status === 'failed';
+            const passRate = selectedExecution.totalTests > 0
+              ? Math.round((selectedExecution.passedTests / selectedExecution.totalTests) * 100)
+              : 0;
+            const criticalCount = analyzedErrors.filter(e => e.severity === 'critical').length;
+            const warnCount = analyzedErrors.filter(e => e.severity === 'warning').length;
+            const filteredLogs = executionLogs.filter(l =>
+              (logLevelFilter === 'ALL' || l.level === logLevelFilter) &&
+              (!logFilter || l.message.toLowerCase().includes(logFilter.toLowerCase()) || l.context?.toLowerCase().includes(logFilter.toLowerCase()))
+            );
+            // Ticker events from logs
+            const tickerEvents = [...executionLogs].reverse().slice(0, 30);
+
+            return (
+            <div className="flex flex-col bg-[#0a0d14] text-white" style={{ height: 'calc(100vh - 130px)' }}>
+
+              {/* ═══════════ COMMAND BAR ═══════════ */}
+              <div className="flex-shrink-0 flex items-center justify-between px-4 py-2 border-b border-white/8 bg-[#0d1018]">
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={() => { setCurrentPage('execution-list'); setAnalyzedErrors([]); setSolutions([]); setSelectedErrorId(null); setImplementStatus(''); setRawLogText(''); setLogFilter(''); setLogLevelFilter('ALL'); setErrorJumpIdx(0); setSpotlightErrorId(null); setLogPanelCollapsed(false); }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-white/50 hover:text-white/80 hover:bg-white/5 transition-colors"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" /> Back
+                  </button>
+                  <div className="h-4 w-px bg-white/10" />
+                  {/* Live dot */}
+                  <div className="flex items-center gap-1.5">
+                    <span className={`w-2 h-2 rounded-full ${selectedExecution.status === 'running' ? 'bg-blue-400 animate-pulse' : isPassed ? 'bg-emerald-400' : 'bg-red-500'} shadow-lg`}
+                      style={{ boxShadow: isPassed ? '0 0 8px #34d399' : isFailed ? '0 0 8px #f87171' : '0 0 8px #60a5fa' }} />
+                    <span className="font-mono text-sm font-bold text-white/90 tracking-tight">{selectedExecution.testRunId}</span>
+                  </div>
+                  <span className={`inline-flex items-center px-2.5 py-0.5 rounded text-[11px] font-bold tracking-widest uppercase ${
+                    isPassed ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' :
+                    isFailed ? 'bg-red-500/20 text-red-400 border border-red-500/30' :
+                    'bg-amber-500/20 text-amber-400 border border-amber-500/30'
                   }`}>
-                    {selectedExecution.status.toUpperCase()}
+                    {selectedExecution.status}
                   </span>
-                  <span className="text-xs text-muted-foreground">{selectedExecution.testSuite}</span>
+                  <span className="text-xs text-white/30 hidden sm:block">{selectedExecution.testSuite}</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="rounded-lg text-xs gap-1.5"
-                    onClick={() => {
-                      setAnalyzedErrors([]);
-                      setSolutions([]);
-                      setSelectedErrorId(null);
-                      setImplementStatus('');
-                      analyzeLogsForErrors(executionLogs, rawLogText);
-                    }}
-                    disabled={isAnalyzing}
+                  <button
+                    onClick={() => setLogPanelCollapsed(v => !v)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-white/40 hover:text-white/70 hover:bg-white/5 transition-colors border border-white/8"
+                    title={logPanelCollapsed ? 'Expand log panel' : 'Collapse log panel'}
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isAnalyzing ? 'animate-spin' : ''}`} />
-                    Re-analyze
-                  </Button>
+                    {logPanelCollapsed ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
+                    <span className="hidden sm:block">{logPanelCollapsed ? 'Expand Logs' : 'Collapse Logs'}</span>
+                  </button>
+                  <button
+                    onClick={downloadLogs}
+                    disabled={executionLogs.length === 0}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-white/40 hover:text-white/70 hover:bg-white/5 transition-colors border border-white/8 disabled:opacity-30"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Export
+                  </button>
+                  <button
+                    onClick={() => { setAnalyzedErrors([]); setSolutions([]); setSelectedErrorId(null); setImplementStatus(''); setErrorJumpIdx(0); setSpotlightErrorId(null); analyzeLogsForErrors(executionLogs, rawLogText); }}
+                    disabled={isAnalyzing}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600/80 hover:bg-blue-500/80 text-white transition-colors disabled:opacity-50 border border-blue-500/30"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isAnalyzing ? 'animate-spin' : ''}`} /> Re-analyze
+                  </button>
                 </div>
               </div>
 
-              {/* Two-Panel Split: Left Raw Logs + Right Error Analysis */}
-              <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-0 min-h-0">
-
-                {/* ===== LEFT PANEL: Raw Execution Logs ===== */}
-                <div className="flex flex-col border-r border-border/40 min-h-0">
-                  <div className="px-4 py-3 border-b border-border/40 flex items-center justify-between flex-shrink-0 bg-[hsl(225,25%,6%)] dark:bg-[hsl(225,25%,4%)]">
-                    <h3 className="text-sm font-semibold text-white/90 flex items-center gap-2">
-                      <FileText className="w-4 h-4 text-blue-400" />
-                      Raw Execution Logs
-                    </h3>
-                    <div className="flex items-center gap-2">
-                      <div className="relative">
-                        <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-white/30" />
-                        <input
-                          type="text"
-                          placeholder="Filter logs..."
-                          value={logFilter}
-                          onChange={(e) => setLogFilter(e.target.value)}
-                          className="pl-8 pr-3 py-1.5 text-xs bg-white/5 border border-white/10 rounded-lg text-white/70 placeholder:text-white/25 focus:outline-none focus:border-blue-500/40 focus:ring-1 focus:ring-blue-500/20 w-44 transition-colors"
-                        />
-                      </div>
-                      <span className="text-xs text-white/30 tabular-nums">{executionLogs.length} entries</span>
+              {/* ═══════════ STATS HUD ═══════════ */}
+              <div className="flex-shrink-0 grid grid-cols-6 gap-px bg-white/5 border-b border-white/8">
+                {[
+                  { label: 'TOTAL STEPS', value: selectedExecution.totalTests, color: 'text-white/80', icon: <Layers className="w-3.5 h-3.5" /> },
+                  { label: 'PASSED', value: selectedExecution.passedTests, color: 'text-emerald-400', icon: <Check className="w-3.5 h-3.5" /> },
+                  { label: 'FAILED', value: selectedExecution.failedTests, color: 'text-red-400', icon: <XCircle className="w-3.5 h-3.5" /> },
+                  { label: 'CRITICAL', value: criticalCount, color: 'text-orange-400', icon: <AlertOctagon className="w-3.5 h-3.5" /> },
+                  { label: 'WARNINGS', value: warnCount, color: 'text-amber-400', icon: <AlertTriangle className="w-3.5 h-3.5" /> },
+                  { label: 'PASS RATE', value: `${passRate}%`, color: passRate === 100 ? 'text-emerald-400' : passRate >= 50 ? 'text-amber-400' : 'text-red-400', icon: <Gauge className="w-3.5 h-3.5" /> },
+                ].map(({ label, value, color, icon }) => (
+                  <div key={label} className="flex flex-col items-center justify-center gap-0.5 py-2.5 px-3 bg-[#0d1018]">
+                    <div className={`flex items-center gap-1 text-[10px] font-semibold tracking-widest uppercase ${color} opacity-50`}>
+                      {icon}{label}
                     </div>
+                    <span className={`text-2xl font-black tabular-nums tracking-tight ${color}`}>{value}</span>
                   </div>
-                  <div ref={rawLogRef} className="flex-1 overflow-y-auto bg-[hsl(225,25%,6%)] dark:bg-[hsl(225,25%,4%)] p-3 scrollbar-thin">
-                    {loadingLogs ? (
-                      <div className="flex items-center justify-center h-full">
-                        <div className="text-center">
-                          <div className="animate-spin rounded-full h-8 w-8 border-2 border-transparent border-t-blue-400 border-r-blue-400/40 mx-auto mb-3"></div>
-                          <p className="text-white/40 text-xs">Loading raw logs from backend...</p>
+                ))}
+              </div>
+
+              {/* ═══════════ PASS RATE BAR ═══════════ */}
+              <div className="flex-shrink-0 h-1.5 bg-white/5 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-1000 ${passRate === 100 ? 'bg-emerald-500' : passRate >= 70 ? 'bg-amber-400' : 'bg-red-500'}`}
+                  style={{ width: `${passRate}%`, boxShadow: passRate === 100 ? '0 0 12px #34d399' : passRate >= 70 ? '0 0 12px #fbbf24' : '0 0 12px #f87171' }}
+                />
+              </div>
+
+              {/* ═══════════ SPOTLIGHT OVERLAY ═══════════ */}
+              {spotlightErrorId && (() => {
+                const err = analyzedErrors.find(e => e.id === spotlightErrorId);
+                const sol = solutions.find(s => s.errorId === spotlightErrorId);
+                if (!err) return null;
+                return (
+                  <div className="absolute inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-8"
+                    style={{ top: 0, left: 0, right: 0, bottom: 0, position: 'fixed' }}
+                    onClick={() => setSpotlightErrorId(null)}
+                  >
+                    <div
+                      className="w-full max-w-2xl rounded-2xl border border-red-500/40 bg-[#110d0d] shadow-2xl overflow-hidden"
+                      style={{ boxShadow: '0 0 60px rgba(239,68,68,0.3)' }}
+                      onClick={e => e.stopPropagation()}
+                    >
+                      {/* Spotlight header */}
+                      <div className="flex items-center justify-between px-5 py-3 border-b border-red-500/20 bg-red-500/8">
+                        <div className="flex items-center gap-2">
+                          <Radio className="w-4 h-4 text-red-400 animate-pulse" />
+                          <span className="text-xs font-bold tracking-widest uppercase text-red-400">SPOTLIGHT — FAILURE ANALYSIS</span>
                         </div>
+                        <button onClick={() => setSpotlightErrorId(null)} className="text-white/30 hover:text-white/80 transition-colors">
+                          <XCircle className="w-4 h-4" />
+                        </button>
                       </div>
-                    ) : (
-                      <div className="space-y-0.5 font-mono text-[13px] leading-relaxed">
-                        {executionLogs
-                          .filter(log => !logFilter || log.message.toLowerCase().includes(logFilter.toLowerCase()) || log.level.toLowerCase().includes(logFilter.toLowerCase()))
-                          .map((log, idx) => (
-                          <div
-                            key={log.id}
-                            id={`log-line-${log.id}`}
-                            className={`flex items-start gap-2 px-2 py-1 rounded transition-colors cursor-default ${
-                              analyzedErrors.some(e => e.logLineRef === log.id)
-                                ? 'bg-red-500/10 border-l-2 border-red-500/60 hover:bg-red-500/15'
-                                : 'hover:bg-white/[0.03] border-l-2 border-transparent'
-                            }`}
-                          >
-                            <span className="text-white/20 text-[11px] mt-0.5 whitespace-nowrap tabular-nums select-none w-6 text-right flex-shrink-0">
-                              {idx + 1}
-                            </span>
-                            <span className="text-white/25 text-[11px] mt-0.5 whitespace-nowrap tabular-nums flex-shrink-0">
-                              {new Date(log.timestamp).toLocaleTimeString()}
-                            </span>
-                            <span className={`px-1.5 py-0 rounded text-[11px] font-semibold shrink-0 ${
-                              log.level === 'ERROR' ? 'text-red-400 bg-red-500/15' :
-                              log.level === 'WARN' ? 'text-amber-400 bg-amber-500/15' :
-                              log.level === 'INFO' ? 'text-emerald-400 bg-emerald-500/12' :
-                              'text-white/30 bg-white/5'
-                            }`}>
-                              {log.level}
-                            </span>
-                            <span className={`break-all ${
-                              log.level === 'ERROR' ? 'text-red-300/80' :
-                              log.level === 'WARN' ? 'text-amber-300/70' :
-                              'text-white/60'
-                            }`}>{log.message}</span>
-                            {log.context && (
-                              <span className="text-white/15 text-[11px] shrink-0">[{log.context}]</span>
-                            )}
+                      <div className="p-5 space-y-4">
+                        {/* Error identity */}
+                        <div className="flex items-start gap-3">
+                          <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${
+                            err.severity === 'critical' ? 'bg-red-500/20 text-red-400' :
+                            err.severity === 'warning' ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400'
+                          }`}>
+                            {getErrorTypeIcon(err.type)}
                           </div>
-                        ))}
-                        {executionLogs.length === 0 && (
-                          <div className="flex items-center justify-center h-40">
-                            <div className="text-center">
-                              <FileText className="w-8 h-8 text-white/10 mx-auto mb-2" />
-                              <p className="text-white/30 text-xs">No execution logs available</p>
+                          <div>
+                            <h3 className="text-base font-bold text-white mb-1">{err.title}</h3>
+                            <p className="text-sm text-white/50 leading-relaxed">{err.description}</p>
+                          </div>
+                        </div>
+                        {/* Meta pills */}
+                        <div className="flex flex-wrap gap-2">
+                          <span className={`px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wide ${
+                            err.severity === 'critical' ? 'bg-red-500/20 text-red-400 border border-red-500/30' :
+                            err.severity === 'warning' ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30' :
+                            'bg-blue-500/20 text-blue-400 border border-blue-500/30'
+                          }`}>{err.severity}</span>
+                          <span className="px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wide bg-purple-500/15 text-purple-400 border border-purple-500/25">{err.type}</span>
+                          {err.stepNumber && <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-white/5 text-white/50 border border-white/10">Step #{err.stepNumber}</span>}
+                        </div>
+                        {/* Solution */}
+                        {sol && (
+                          <div className="rounded-xl bg-black/60 border border-white/8 overflow-hidden">
+                            <div className="flex items-center justify-between px-4 py-2 border-b border-white/5">
+                              <div className="flex items-center gap-2">
+                                <div className="flex gap-1"><span className="w-2.5 h-2.5 rounded-full bg-red-500/70" /><span className="w-2.5 h-2.5 rounded-full bg-amber-500/70" /><span className="w-2.5 h-2.5 rounded-full bg-emerald-500/70" /></div>
+                                <span className="text-xs text-white/40 font-mono">recommended-fix.sh</span>
+                              </div>
+                              <button onClick={() => navigator.clipboard.writeText(sol.command)} className="text-[11px] text-white/30 hover:text-white/70 flex items-center gap-1 transition-colors">
+                                <Copy className="w-3 h-3" /> Copy
+                              </button>
                             </div>
+                            <pre className="p-4 font-mono text-[12px] text-cyan-300/90 whitespace-pre-wrap leading-relaxed overflow-x-auto">{sol.command}</pre>
+                            <div className="px-4 pb-4 pt-1 text-xs text-white/40 leading-relaxed">{sol.description}</div>
                           </div>
                         )}
                       </div>
-                    )}
+                    </div>
                   </div>
-                </div>
+                );
+              })()}
 
-                {/* ===== RIGHT PANEL: Error & Flaw Analysis ===== */}
-                <div className="flex flex-col min-h-0">
-                  <div className="px-4 py-3 border-b border-border/40 flex items-center justify-between flex-shrink-0">
-                    <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
-                      <Bug className="w-4 h-4 text-red-500" />
-                      Errors & Flaw Analysis
-                    </h3>
-                    <div className="flex items-center gap-2">
-                      {analyzedErrors.length > 0 && (
-                        <>
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-red-500/15 text-red-500 border border-red-500/20">
-                            {analyzedErrors.filter(e => e.severity === 'critical').length} Critical
-                          </span>
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-500 border border-amber-500/20">
-                            {analyzedErrors.filter(e => e.severity === 'warning').length} Warnings
-                          </span>
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-500/15 text-blue-500 border border-blue-500/20">
-                            {analyzedErrors.filter(e => e.severity === 'info').length} Info
-                          </span>
-                        </>
+              {/* ═══════════ MAIN PANELS ═══════════ */}
+              <div className="flex-1 min-h-0 flex">
+
+                {/* LEFT — Raw Logs */}
+                {!logPanelCollapsed && (
+                  <div className="flex flex-col border-r border-white/8 min-h-0" style={{ width: '50%' }}>
+                    {/* Log panel header */}
+                    <div className="flex-shrink-0 bg-[#0d1018] border-b border-white/8">
+                      <div className="flex items-center justify-between px-4 pt-3 pb-2">
+                        <div className="flex items-center gap-2">
+                          <Activity className="w-4 h-4 text-blue-400" />
+                          <span className="text-xs font-bold tracking-widest uppercase text-white/70">Raw Execution Logs</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <div className="relative">
+                            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3 h-3 text-white/25" />
+                            <input
+                              type="text"
+                              placeholder="Search…"
+                              value={logFilter}
+                              onChange={e => setLogFilter(e.target.value)}
+                              className="pl-7 pr-3 py-1 text-[11px] bg-white/5 border border-white/8 rounded-lg text-white/60 placeholder:text-white/20 focus:outline-none focus:border-blue-500/40 w-36 transition-colors font-mono"
+                            />
+                          </div>
+                          <span className="text-[11px] text-white/25 tabular-nums font-mono">{filteredLogs.length}/{executionLogs.length}</span>
+                          <button onClick={copyLogs} className="text-[11px] text-white/25 hover:text-white/60 flex items-center gap-1 transition-colors px-1.5 py-0.5 rounded hover:bg-white/5">
+                            <Copy className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                      {/* Level pills */}
+                      <div className="flex items-center gap-1 px-4 pb-2.5">
+                        {(['ALL', 'INFO', 'WARN', 'ERROR', 'DEBUG'] as const).map(lvl => (
+                          <button
+                            key={lvl}
+                            onClick={() => setLogLevelFilter(lvl)}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider transition-all ${
+                              logLevelFilter === lvl
+                                ? lvl === 'ERROR' ? 'bg-red-500/30 text-red-300 border border-red-500/50 shadow-[0_0_8px_rgba(239,68,68,0.3)]'
+                                : lvl === 'WARN'  ? 'bg-amber-500/25 text-amber-300 border border-amber-500/40'
+                                : lvl === 'DEBUG' ? 'bg-purple-500/25 text-purple-300 border border-purple-500/40'
+                                : lvl === 'INFO'  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                                : 'bg-white/12 text-white/80 border border-white/20'
+                                : 'text-white/25 hover:text-white/50 hover:bg-white/5 border border-transparent'
+                            }`}
+                          >
+                            {lvl}
+                            {lvl !== 'ALL' && <span className="ml-1 opacity-50">{executionLogs.filter(l => l.level === lvl).length}</span>}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {/* Log lines */}
+                    <div ref={rawLogRef} className="flex-1 overflow-y-auto bg-[#080b10] p-2 font-mono text-[12px] leading-relaxed scrollbar-thin">
+                      {loadingLogs ? (
+                        <div className="flex flex-col items-center justify-center h-full gap-3">
+                          <div className="w-8 h-8 rounded-full border-2 border-blue-500/40 border-t-blue-400 animate-spin" />
+                          <p className="text-white/30 text-xs">Streaming logs…</p>
+                        </div>
+                      ) : (
+                        <div className="space-y-px">
+                          {filteredLogs.map((log, idx) => {
+                            const hasError = analyzedErrors.some(e => e.logLineRef === log.id);
+                            return (
+                              <div
+                                key={log.id}
+                                id={`log-line-${log.id}`}
+                                className={`group flex items-start gap-2 px-2 py-[3px] rounded cursor-default transition-colors ${
+                                  hasError
+                                    ? 'bg-red-500/12 border-l-2 border-red-500 hover:bg-red-500/18'
+                                    : log.level === 'WARN' ? 'hover:bg-amber-500/5 border-l-2 border-transparent hover:border-amber-400/30'
+                                    : 'hover:bg-white/[0.025] border-l-2 border-transparent'
+                                }`}
+                              >
+                                <span className="text-white/15 text-[10px] mt-0.5 w-5 text-right flex-shrink-0 select-none tabular-nums">{idx + 1}</span>
+                                <span className="text-white/20 text-[10px] mt-0.5 whitespace-nowrap flex-shrink-0 tabular-nums">{new Date(log.timestamp).toLocaleTimeString()}</span>
+                                <span className={`text-[10px] font-black px-1 rounded flex-shrink-0 ${
+                                  log.level === 'ERROR' ? 'text-red-400 bg-red-500/15' :
+                                  log.level === 'WARN'  ? 'text-amber-400 bg-amber-500/12' :
+                                  log.level === 'INFO'  ? 'text-emerald-400 bg-emerald-500/10' :
+                                  'text-white/25 bg-white/5'
+                                }`}>{log.level}</span>
+                                <span className={`break-words flex-1 ${
+                                  log.level === 'ERROR' ? 'text-red-300/85' :
+                                  log.level === 'WARN'  ? 'text-amber-300/70' :
+                                  'text-white/55'
+                                }`}>{log.message}</span>
+                                {log.context && <span className="text-white/12 text-[10px] flex-shrink-0">[{log.context}]</span>}
+                              </div>
+                            );
+                          })}
+                          {filteredLogs.length === 0 && (
+                            <div className="flex flex-col items-center justify-center h-40 gap-2">
+                              <FileText className="w-7 h-7 text-white/8" />
+                              <p className="text-white/20 text-xs">No logs match filter</p>
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
-                  <div className="flex-1 overflow-y-auto p-4 scrollbar-thin">
-                    {isAnalyzing ? (
-                      <div className="flex items-center justify-center h-full">
-                        <div className="text-center">
-                          <div className="relative mx-auto mb-4">
-                            <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-red-500/20 to-amber-500/20 flex items-center justify-center">
-                              <Search className="w-5 h-5 text-red-400 animate-pulse" />
+                )}
+
+                {/* RIGHT — Error Analysis */}
+                <div className="flex flex-col min-h-0" style={{ width: logPanelCollapsed ? '100%' : '50%' }}>
+
+                  {/* Error panel */}
+                  <div className="flex flex-col min-h-0 flex-1">
+                    <div className="flex-shrink-0 flex items-center justify-between px-4 py-2.5 border-b border-white/8 bg-[#0d1018]">
+                      <div className="flex items-center gap-2">
+                        <Bug className="w-4 h-4 text-red-500" />
+                        <span className="text-xs font-bold tracking-widest uppercase text-white/70">Errors & Flaw Analysis</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {analyzedErrors.length > 0 && (
+                          <>
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/20 text-red-400 border border-red-500/30">{criticalCount} CRIT</span>
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-400 border border-amber-500/25">{warnCount} WARN</span>
+                            <button
+                              onClick={jumpToNextError}
+                              className="px-2 py-0.5 rounded text-[10px] font-bold bg-white/8 text-white/50 hover:bg-white/12 hover:text-white/80 border border-white/12 transition-colors flex items-center gap-1"
+                            >
+                              <ChevronRight className="w-3 h-3" /> Jump
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex-1 overflow-y-auto p-3 space-y-2 bg-[#0a0d14] scrollbar-thin">
+                      {isAnalyzing ? (
+                        <div className="flex flex-col items-center justify-center h-full gap-4">
+                          <div className="relative">
+                            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-red-500/20 to-amber-500/20 flex items-center justify-center border border-red-500/20">
+                              <FlaskConical className="w-6 h-6 text-red-400 animate-pulse" />
                             </div>
+                            <div className="absolute -inset-2 rounded-3xl border border-red-500/15 animate-ping" />
                           </div>
-                          <p className="text-sm font-medium text-foreground mb-1">Analyzing Logs...</p>
-                          <p className="text-xs text-muted-foreground">Scanning for XPath errors, action mismatches, timeouts, and more</p>
-                        </div>
-                      </div>
-                    ) : analyzedErrors.length === 0 ? (
-                      <div className="flex items-center justify-center h-full">
-                        <div className="text-center">
-                          <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 flex items-center justify-center mx-auto mb-3">
-                            <Check className="w-7 h-7 text-emerald-500" />
+                          <div className="text-center">
+                            <p className="text-sm font-bold text-white/70 mb-1">Analyzing Logs…</p>
+                            <p className="text-xs text-white/30">Scanning patterns, tracing failures</p>
                           </div>
-                          <p className="text-sm font-medium text-foreground mb-1">No Errors Detected</p>
-                          <p className="text-xs text-muted-foreground">All logs appear clean. Execution completed without issues.</p>
                         </div>
-                      </div>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {analyzedErrors.map((error) => (
+                      ) : analyzedErrors.length === 0 ? (
+                        <div className="flex flex-col items-center justify-center h-full gap-3">
+                          <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center"
+                            style={{ boxShadow: '0 0 24px rgba(52,211,153,0.15)' }}>
+                            <Check className="w-7 h-7 text-emerald-400" />
+                          </div>
+                          <p className="text-sm font-bold text-emerald-400">No Errors Detected</p>
+                          <p className="text-xs text-white/30 text-center">All logs clean. Execution completed without issues.</p>
+                        </div>
+                      ) : (
+                        analyzedErrors.map(error => (
                           <div
                             key={error.id}
-                            className={`rounded-xl border p-4 cursor-pointer transition-all duration-200 ${
+                            className={`rounded-xl border cursor-pointer transition-all duration-200 overflow-hidden ${
                               selectedErrorId === error.id
-                                ? `${getSeverityStyles(error.severity)} ring-1 ring-current/20 shadow-sm`
-                                : 'border-border/40 hover:border-border/60 hover:bg-secondary/20'
+                                ? error.severity === 'critical' ? 'border-red-500/50 bg-red-500/8 shadow-[0_0_20px_rgba(239,68,68,0.15)]'
+                                : error.severity === 'warning' ? 'border-amber-500/40 bg-amber-500/6 shadow-[0_0_16px_rgba(245,158,11,0.12)]'
+                                : 'border-blue-500/40 bg-blue-500/6 shadow-[0_0_16px_rgba(96,165,250,0.12)]'
+                                : 'border-white/8 bg-white/[0.02] hover:border-white/15 hover:bg-white/[0.04]'
                             }`}
                             onClick={() => {
                               setSelectedErrorId(error.id);
-                              // Scroll to the log line in left panel
                               if (error.logLineRef) {
-                                const logEl = document.getElementById(`log-line-${error.logLineRef}`);
-                                if (logEl) {
-                                  logEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                                  logEl.classList.add('ring-1', 'ring-red-500/50');
-                                  setTimeout(() => logEl.classList.remove('ring-1', 'ring-red-500/50'), 2000);
-                                }
+                                const el = document.getElementById(`log-line-${error.logLineRef}`);
+                                if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.add('ring-1', 'ring-red-500/60'); setTimeout(() => el.classList.remove('ring-1', 'ring-red-500/60'), 2000); }
                               }
                             }}
                           >
-                            <div className="flex items-start gap-3">
+                            {/* Severity stripe */}
+                            <div className={`h-0.5 w-full ${error.severity === 'critical' ? 'bg-gradient-to-r from-red-500 to-orange-500' : error.severity === 'warning' ? 'bg-gradient-to-r from-amber-400 to-yellow-400' : 'bg-gradient-to-r from-blue-500 to-cyan-400'}`} />
+                            <div className="p-3 flex items-start gap-3">
                               <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${
-                                error.severity === 'critical' ? 'bg-red-500/15 text-red-500' :
-                                error.severity === 'warning' ? 'bg-amber-500/15 text-amber-500' :
-                                'bg-blue-500/15 text-blue-500'
+                                error.severity === 'critical' ? 'bg-red-500/20 text-red-400' :
+                                error.severity === 'warning' ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400'
                               }`}>
                                 {getErrorTypeIcon(error.type)}
                               </div>
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-2 mb-1">
-                                  <h4 className="text-sm font-semibold text-foreground truncate">{error.title}</h4>
-                                  <span className={`inline-flex items-center px-1.5 py-0 rounded text-[10px] font-semibold uppercase tracking-wide border ${getSeverityBadge(error.severity)}`}>
-                                    {error.severity}
-                                  </span>
-                                  {error.stepNumber && (
-                                    <span className="text-[10px] text-muted-foreground tabular-nums">Step #{error.stepNumber}</span>
-                                  )}
+                                  <h4 className="text-[13px] font-bold text-white/85 truncate">{error.title}</h4>
+                                  <span className={`px-1.5 py-px rounded text-[9px] font-black uppercase tracking-widest flex-shrink-0 ${
+                                    error.severity === 'critical' ? 'bg-red-500/20 text-red-400' :
+                                    error.severity === 'warning'  ? 'bg-amber-500/15 text-amber-400' : 'bg-blue-500/15 text-blue-400'
+                                  }`}>{error.severity}</span>
+                                  {error.stepNumber && <span className="text-[9px] text-white/25 tabular-nums">#{error.stepNumber}</span>}
                                 </div>
-                                <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">{error.description}</p>
+                                <p className="text-[11px] text-white/40 leading-relaxed line-clamp-2">{error.description}</p>
                                 <div className="flex items-center gap-1.5 mt-2">
-                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-secondary/50 text-muted-foreground">
-                                    {error.type.toUpperCase()}
-                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-white/5 text-white/30 border border-white/8">{error.type}</span>
                                   {selectedErrorId === error.id && (
-                                    <span className="text-[10px] text-primary flex items-center gap-1">
-                                      <ChevronRight className="w-3 h-3" /> Solution shown below
-                                    </span>
+                                    <>
+                                      <span className="text-[10px] text-blue-400 flex items-center gap-0.5"><ChevronRight className="w-3 h-3" />fix below</span>
+                                      <button
+                                        onClick={e => { e.stopPropagation(); setSpotlightErrorId(error.id); }}
+                                        className="ml-auto px-2 py-0.5 rounded text-[10px] font-bold bg-purple-500/20 text-purple-400 border border-purple-500/30 hover:bg-purple-500/30 transition-colors flex items-center gap-1"
+                                      >
+                                        <Maximize2 className="w-2.5 h-2.5" /> Spotlight
+                                      </button>
+                                    </>
                                   )}
                                 </div>
                               </div>
                             </div>
                           </div>
-                        ))}
-                      </div>
-                    )}
+                        ))
+                      )}
+                    </div>
                   </div>
+                  {/* end error panel */}
                 </div>
+                {/* end right column */}
               </div>
+              {/* end main panels */}
 
-              {/* ===== BOTTOM TERMINAL: Solutions ===== */}
-              <div className="flex-shrink-0 border-t border-border/40 bg-[hsl(220,20%,7%)] dark:bg-[hsl(220,20%,5%)]">
-                {/* Terminal Header */}
-                <div className="flex items-center justify-between px-4 py-2 border-b border-white/5">
+              {/* ═══════════ FULL-WIDTH SOLUTION TERMINAL ═══════════ */}
+              <div className="flex-shrink-0 border-t border-white/8 bg-[#080b10]">
+                {/* Terminal header */}
+                <div className="flex items-center justify-between px-5 py-2.5 border-b border-white/5">
                   <div className="flex items-center gap-3">
+                    <div className="flex gap-1.5">
+                      <span className="w-3 h-3 rounded-full bg-red-500/70" />
+                      <span className="w-3 h-3 rounded-full bg-amber-500/70" />
+                      <span className="w-3 h-3 rounded-full bg-emerald-500/70" />
+                    </div>
                     <div className="flex items-center gap-1.5">
-                      <div className="w-3 h-3 rounded-full bg-red-500/80"></div>
-                      <div className="w-3 h-3 rounded-full bg-amber-500/80"></div>
-                      <div className="w-3 h-3 rounded-full bg-emerald-500/80"></div>
+                      <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="text-xs font-bold text-white/50 tracking-widest uppercase">Solution Terminal</span>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <Terminal className="w-4 h-4 text-emerald-400" />
-                      <span className="text-xs font-semibold text-white/70">Solution Terminal</span>
-                    </div>
+                    {selectedErrorId && (() => {
+                      const e = analyzedErrors.find(x => x.id === selectedErrorId);
+                      if (!e) return null;
+                      return (
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-widest ml-2 ${
+                          e.severity === 'critical' ? 'bg-red-500/20 text-red-400 border border-red-500/30' :
+                          e.severity === 'warning'  ? 'bg-amber-500/15 text-amber-400 border border-amber-500/25' :
+                          'bg-blue-500/15 text-blue-400 border border-blue-500/25'
+                        }`}>{e.severity}</span>
+                      );
+                    })()}
                   </div>
                   <div className="flex items-center gap-2">
                     {selectedErrorId && solutions.find(s => s.errorId === selectedErrorId) && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 px-2 text-[11px] text-white/50 hover:text-white/80 hover:bg-white/5"
-                        onClick={() => {
-                          const sol = solutions.find(s => s.errorId === selectedErrorId);
-                          if (sol) navigator.clipboard.writeText(sol.command);
-                        }}
+                      <button
+                        onClick={() => { const s = solutions.find(s => s.errorId === selectedErrorId); if (s) navigator.clipboard.writeText(s.command); }}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] text-white/30 hover:text-white/70 hover:bg-white/5 transition-colors border border-white/8"
                       >
-                        <Copy className="w-3 h-3 mr-1" />
-                        Copy
-                      </Button>
+                        <Copy className="w-3 h-3" /> Copy Fix
+                      </button>
                     )}
-                    <Button
-                      size="sm"
-                      className="h-7 px-4 text-xs font-semibold bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-md shadow-emerald-500/25 rounded-lg gap-1.5 disabled:opacity-50"
+                    <button
                       onClick={handleImplementFix}
                       disabled={!selectedErrorId || isImplementing || analyzedErrors.length === 0}
+                      className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-bold bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white disabled:opacity-30 transition-all"
+                      style={{ boxShadow: '0 0 14px rgba(52,211,153,0.3)' }}
                     >
-                      {isImplementing ? (
-                        <><RefreshCw className="w-3 h-3 animate-spin" /> Implementing...</>
-                      ) : (
-                        <><Wrench className="w-3 h-3" /> Implement Fix</>
-                      )}
-                    </Button>
+                      {isImplementing
+                        ? <><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Implementing…</>
+                        : <><Wrench className="w-3.5 h-3.5" /> Implement Fix</>}
+                    </button>
                   </div>
                 </div>
 
-                {/* Terminal Body */}
-                <div ref={terminalRef} className="p-4 font-mono text-[13px] overflow-y-auto max-h-52 min-h-[120px] scrollbar-thin">
+                {/* Terminal body */}
+                <div ref={terminalRef} className="overflow-y-auto scrollbar-thin" style={{ maxHeight: '280px' }}>
                   {!selectedErrorId || analyzedErrors.length === 0 ? (
-                    <div className="space-y-1">
-                      <p className="text-emerald-400/80"><span className="text-white/30">$</span> awaiting-analysis...</p>
-                      <p className="text-white/30">Select an error from the right panel to view the recommended solution.</p>
-                      <p className="text-white/20 text-xs mt-2">Tip: Click on any error card to highlight the corresponding log line and see the fix here.</p>
+                    <div className="flex flex-col items-center justify-center gap-3 py-10">
+                      <div className="w-10 h-10 rounded-xl bg-white/[0.03] border border-white/8 flex items-center justify-center">
+                        <Terminal className="w-5 h-5 text-white/15" />
+                      </div>
+                      <div className="text-center">
+                        <p className="font-mono text-[12px] text-emerald-400/60"><span className="text-white/20">$</span> awaiting-selection…</p>
+                        <p className="text-[11px] text-white/20 mt-1">Select an error card above to view the full recommended fix & explanation.</p>
+                      </div>
                     </div>
-                  ) : (
-                    <div className="space-y-3">
-                      {/* Show solution for selected error */}
-                      {(() => {
-                        const selectedError = analyzedErrors.find(e => e.id === selectedErrorId);
-                        const selectedSolution = solutions.find(s => s.errorId === selectedErrorId);
-                        if (!selectedError || !selectedSolution) return null;
+                  ) : (() => {
+                    const selErr = analyzedErrors.find(e => e.id === selectedErrorId);
+                    const selSol = solutions.find(s => s.errorId === selectedErrorId);
+                    if (!selErr) return null;
+                    return (
+                      <div className="flex gap-0 divide-x divide-white/5">
 
-                        return (
-                          <>
-                            <div className="space-y-1">
-                              <p className="text-white/40 text-xs">{'>'} Error: <span className={`${
-                                selectedError.severity === 'critical' ? 'text-red-400' :
-                                selectedError.severity === 'warning' ? 'text-amber-400' : 'text-blue-400'
-                              }`}>{selectedError.title}</span> {selectedError.stepNumber ? `(Step #${selectedError.stepNumber})` : ''}</p>
-                              <p className="text-white/40 text-xs">{'>'} Type: <span className="text-purple-400">{selectedError.type.toUpperCase()}</span> | Severity: <span className={`${
-                                selectedError.severity === 'critical' ? 'text-red-400' :
-                                selectedError.severity === 'warning' ? 'text-amber-400' : 'text-blue-400'
-                              }`}>{selectedError.severity.toUpperCase()}</span></p>
+                        {/* LEFT column — error context */}
+                        <div className="w-72 flex-shrink-0 p-4 space-y-3">
+                          <p className="text-[10px] font-black tracking-widest uppercase text-white/20">Affected Error</p>
+                          <div className="flex items-start gap-2.5">
+                            <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${
+                              selErr.severity === 'critical' ? 'bg-red-500/20 text-red-400' :
+                              selErr.severity === 'warning'  ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400'
+                            }`}>
+                              {getErrorTypeIcon(selErr.type)}
                             </div>
-
-                            <div className="mt-2 space-y-1">
-                              <p className="text-emerald-400/80"><span className="text-white/30">$</span> solution --type={selectedSolution.type}</p>
-                              <div className="ml-2 p-3 rounded-lg bg-white/[0.03] border border-white/5">
-                                <pre className="text-cyan-300/90 whitespace-pre-wrap text-xs">{selectedSolution.command}</pre>
+                            <div className="min-w-0">
+                              <p className="text-[13px] font-bold text-white/85 leading-tight mb-0.5">{selErr.title}</p>
+                              <p className="text-[11px] text-white/35 leading-relaxed">{selErr.description}</p>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="rounded-lg bg-white/[0.03] border border-white/6 px-2.5 py-2">
+                              <p className="text-[9px] font-black tracking-widest uppercase text-white/20 mb-0.5">Type</p>
+                              <p className="text-[11px] font-bold text-purple-400">{selErr.type.toUpperCase()}</p>
+                            </div>
+                            <div className="rounded-lg bg-white/[0.03] border border-white/6 px-2.5 py-2">
+                              <p className="text-[9px] font-black tracking-widest uppercase text-white/20 mb-0.5">Severity</p>
+                              <p className={`text-[11px] font-bold ${selErr.severity === 'critical' ? 'text-red-400' : selErr.severity === 'warning' ? 'text-amber-400' : 'text-blue-400'}`}>
+                                {selErr.severity.toUpperCase()}
+                              </p>
+                            </div>
+                            {selErr.stepNumber && (
+                              <div className="rounded-lg bg-white/[0.03] border border-white/6 px-2.5 py-2">
+                                <p className="text-[9px] font-black tracking-widest uppercase text-white/20 mb-0.5">Step</p>
+                                <p className="text-[11px] font-bold text-white/60">#{selErr.stepNumber}</p>
                               </div>
+                            )}
+                            {selSol && (
+                              <div className="rounded-lg bg-white/[0.03] border border-white/6 px-2.5 py-2">
+                                <p className="text-[9px] font-black tracking-widest uppercase text-white/20 mb-0.5">Fix Type</p>
+                                <p className="text-[11px] font-bold text-emerald-400">{selSol.type.toUpperCase()}</p>
+                              </div>
+                            )}
+                          </div>
+                          {implementStatus && (
+                            <div className={`rounded-lg px-3 py-2 border text-[11px] font-medium ${
+                              implementStatus.includes('successfully') ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400' :
+                              implementStatus.includes('failed')       ? 'bg-red-500/10 border-red-500/25 text-red-400' :
+                              'bg-amber-500/10 border-amber-500/25 text-amber-400'
+                            }`}>
+                              {'>'} {implementStatus}
                             </div>
-
-                            <div className="mt-2 space-y-1">
-                              <p className="text-amber-400/60 text-xs"><span className="text-white/30">#</span> Explanation:</p>
-                              <p className="text-white/50 text-xs leading-relaxed ml-2">{selectedSolution.description}</p>
-                            </div>
-                          </>
-                        );
-                      })()}
-
-                      {/* Implementation status */}
-                      {implementStatus && (
-                        <div className="mt-3 pt-3 border-t border-white/5">
-                          <p className={`text-xs ${
-                            implementStatus.includes('successfully') ? 'text-emerald-400' :
-                            implementStatus.includes('failed') ? 'text-red-400' :
-                            'text-amber-400/80'
-                          }`}>
-                            <span className="text-white/30">{'>'}</span> {implementStatus}
-                          </p>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  )}
-                  <p className="text-white/15 mt-3 text-xs">{'>'} <span className="animate-pulse">_</span></p>
+
+                        {/* RIGHT column — fix command + explanation */}
+                        <div className="flex-1 min-w-0 p-4 space-y-3">
+                          {selSol ? (
+                            <>
+                              {/* Command block */}
+                              <div>
+                                <div className="flex items-center justify-between mb-1.5">
+                                  <p className="font-mono text-[11px] text-emerald-400/80">
+                                    <span className="text-white/20">$</span> fix --apply --type={selSol.type}
+                                  </p>
+                                </div>
+                                <div className="rounded-xl overflow-hidden border border-white/8 bg-[#040609]">
+                                  <div className="flex items-center justify-between px-3 py-1.5 border-b border-white/5 bg-white/[0.02]">
+                                    <span className="text-[10px] font-mono text-white/25">recommended-fix</span>
+                                    <button
+                                      onClick={() => navigator.clipboard.writeText(selSol.command)}
+                                      className="text-[10px] text-white/25 hover:text-white/60 flex items-center gap-1 transition-colors"
+                                    >
+                                      <Copy className="w-3 h-3" /> copy
+                                    </button>
+                                  </div>
+                                  <pre className="p-4 font-mono text-[12px] text-cyan-300/90 whitespace-pre-wrap leading-relaxed overflow-x-auto">
+                                    {selSol.command}
+                                  </pre>
+                                </div>
+                              </div>
+                              {/* Explanation */}
+                              <div className="rounded-xl bg-white/[0.02] border border-white/6 p-4 space-y-2">
+                                <p className="text-[10px] font-black tracking-widest uppercase text-white/20 flex items-center gap-1.5">
+                                  <HelpCircle className="w-3 h-3" /> Explanation
+                                </p>
+                                <p className="text-[12px] text-white/55 leading-relaxed">{selSol.description}</p>
+                              </div>
+                            </>
+                          ) : (
+                            <div className="flex flex-col items-center justify-center h-full gap-2 py-8">
+                              <p className="font-mono text-[11px] text-white/20">No solution generated yet.</p>
+                              <p className="text-[11px] text-white/15">Click <span className="text-blue-400/70">Re-analyze</span> to generate fixes.</p>
+                            </div>
+                          )}
+                        </div>
+
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
+              {/* end solution terminal */}
+
+              {/* ═══════════ TICKER BAR ═══════════ */}
+              <div className="flex-shrink-0 h-7 bg-[#080b10] border-t border-white/8 flex items-center overflow-hidden relative">
+                {/* Live badge */}
+                <div className="flex-shrink-0 flex items-center gap-1.5 px-3 border-r border-white/8 h-full bg-red-600/20">
+                  <Radio className="w-3 h-3 text-red-400 animate-pulse" />
+                  <span className="text-[10px] font-black text-red-400 tracking-widest">LIVE</span>
+                </div>
+                {/* Scrolling events */}
+                <div className="flex-1 overflow-hidden">
+                  <div className="flex items-center gap-6 h-full animate-[ticker_30s_linear_infinite] whitespace-nowrap px-4"
+                    style={{ animation: 'ticker 30s linear infinite' }}>
+                    {tickerEvents.concat(tickerEvents).map((log, i) => (
+                      <span key={i} className={`text-[10px] font-mono flex-shrink-0 ${
+                        log.level === 'ERROR' ? 'text-red-400' :
+                        log.level === 'WARN'  ? 'text-amber-400' : 'text-white/30'
+                      }`}>
+                        <span className="text-white/15">{new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+                        {' '}
+                        <span className={`font-bold ${log.level === 'ERROR' ? 'text-red-400' : log.level === 'WARN' ? 'text-amber-400' : 'text-emerald-400/60'}`}>[{log.level}]</span>
+                        {' '}{log.message.substring(0, 60)}{log.message.length > 60 ? '…' : ''}
+                        <span className="mx-3 text-white/10">◆</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Ticker keyframe injected via style tag */}
+              <style>{`
+                @keyframes ticker {
+                  0%   { transform: translateX(0); }
+                  100% { transform: translateX(-50%); }
+                }
+              `}</style>
+
             </div>
-          )}
+            );
+          })()}
         </div>
       </div>
     </div>

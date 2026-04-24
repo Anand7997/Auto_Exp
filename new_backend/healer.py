@@ -28,6 +28,7 @@ import time
 import logging
 import re
 from typing import Union, Optional, Callable, Any
+from datetime import datetime
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.common.keys import Keys
@@ -51,7 +52,7 @@ class WebHealer:
     Supports both Selenium WebDriver and Playwright.
     """
 
-    def __init__(self, driver=None, page=None, framework='selenium', max_retries=3, healing_enabled=True):
+    def __init__(self, driver=None, page=None, framework='selenium', max_retries=3, healing_enabled=True, enable_ai_healing=False, testcase_id=None, step_no=None):
         """
         Initialize the healer.
 
@@ -61,12 +62,18 @@ class WebHealer:
             framework: 'selenium' or 'playwright'
             max_retries: Maximum number of healing attempts
             healing_enabled: Whether healing is enabled
+            enable_ai_healing: Whether AI-based healing is enabled
+            testcase_id: Test case ID for logging healing attempts
+            step_no: Step number for logging healing attempts
         """
         self.driver = driver
         self.page = page
         self.framework = framework.lower()
         self.max_retries = max_retries
         self.healing_enabled = healing_enabled
+        self.enable_ai_healing = enable_ai_healing
+        self.testcase_id = testcase_id
+        self.step_no = step_no
 
         # Validate framework
         if self.framework not in ['selenium', 'playwright']:
@@ -78,7 +85,7 @@ class WebHealer:
         if self.framework == 'playwright' and not self.page:
             raise ValueError("Playwright framework requires a page instance")
 
-        logger.info(f"WebHealer initialized for {framework} with healing {'enabled' if healing_enabled else 'disabled'}")
+        logger.info(f"WebHealer initialized for {framework} with healing {'enabled' if healing_enabled else 'disabled'}, AI healing {'enabled' if enable_ai_healing else 'disabled'}")
 
     def find_element_with_healing(self, by: str, selector: str, timeout: int = 10) -> Any:
         """
@@ -785,8 +792,8 @@ class WebHealer:
 
     def heal_with_fallback_selectors(self, primary_selector: str, timeout: int = 10):
         """
-        Try to find element using primary selector, then fallbacks.
-        This implements the Selector Fallback Healer.
+        Try to find element using primary selector, then fallbacks, then AI healing.
+        This implements the Selector Fallback Healer with AI enhancement.
         """
         # Try primary selector
         try:
@@ -803,7 +810,145 @@ class WebHealer:
             except:
                 continue
 
-        raise NoSuchElementException(f"Element not found with primary selector or fallbacks: {primary_selector}")
+        # All fallback selectors failed, try AI healing if enabled
+        if self.enable_ai_healing:
+            try:
+                logger.info(f"All fallback selectors failed, attempting AI healing for: {primary_selector}")
+                healed_element = self._try_ai_healing(primary_selector, timeout)
+                if healed_element:
+                    logger.info(f"AI healing successful for: {primary_selector}")
+                    return healed_element
+            except Exception as e:
+                logger.warning(f"AI healing attempt failed: {str(e)}")
+
+        raise NoSuchElementException(f"Element not found with primary selector, fallbacks, or AI healing: {primary_selector}")
+
+    def _try_ai_healing(self, broken_xpath: str, timeout: int = 10):
+        """
+        Attempt to heal a broken XPath using AI.
+        
+        Args:
+            broken_xpath: The XPath that failed
+            timeout: Timeout for finding the element
+            
+        Returns:
+            The healed element if successful, None otherwise
+        """
+        try:
+            from ai.service import ai_heal_locator
+            from common.db import get_db_connection
+            
+            # Get page source for AI analysis
+            if self.framework == 'selenium':
+                page_source = self.driver.page_source
+            else:  # playwright
+                page_source = self.page.content()
+            
+            # Call AI healing service
+            start_time = time.time()
+            healed_xpath = ai_heal_locator(broken_xpath, page_source)
+            execution_time_ms = int((time.time() - start_time) * 1000)
+            
+            if healed_xpath:
+                # Try to find element with healed XPath
+                try:
+                    healed_element = self.find_element_with_healing(By.XPATH, healed_xpath, timeout)
+                    
+                    # Log successful healing
+                    self._log_healing_attempt(
+                        broken_xpath=broken_xpath,
+                        healed_xpath=healed_xpath,
+                        success=True,
+                        execution_time_ms=execution_time_ms
+                    )
+                    
+                    logger.info(f"AI healing successful: {broken_xpath} -> {healed_xpath}")
+                    return healed_element
+                    
+                except Exception as e:
+                    # Log failed healing attempt
+                    self._log_healing_attempt(
+                        broken_xpath=broken_xpath,
+                        healed_xpath=healed_xpath,
+                        success=False,
+                        error_message=str(e),
+                        execution_time_ms=execution_time_ms
+                    )
+                    logger.warning(f"Healed XPath still failed: {healed_xpath} - {str(e)}")
+                    return None
+            else:
+                logger.info(f"AI could not find a suitable healing for: {broken_xpath}")
+                return None
+                
+        except Exception as e:
+            logger.error(f"AI healing service error: {str(e)}")
+            return None
+
+    def _log_healing_attempt(self, broken_xpath: str, healed_xpath: str = None, success: bool = False, error_message: str = None, execution_time_ms: int = None):
+        """
+        Log healing attempt to database for audit trail.
+        
+        Args:
+            broken_xpath: The original broken XPath
+            healed_xpath: The healed XPath (if any)
+            success: Whether the healing was successful
+            error_message: Error message if healing failed
+            execution_time_ms: Time taken for healing in milliseconds
+        """
+        try:
+            from common.db import get_db_connection
+            
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            
+            # Ensure HealingLog table exists
+            cursor.execute("""
+                IF NOT EXISTS (
+                    SELECT 1 FROM INFORMATION_SCHEMA.TABLES
+                    WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'HealingLog'
+                )
+                BEGIN
+                    CREATE TABLE [dbo].[HealingLog] (
+                        id INT IDENTITY(1,1) PRIMARY KEY,
+                        testcase_id INT,
+                        step_no INT,
+                        broken_xpath NVARCHAR(MAX),
+                        healed_xpath NVARCHAR(MAX),
+                        healed_at DATETIME DEFAULT GETDATE(),
+                        success BIT DEFAULT 0,
+                        error_message NVARCHAR(MAX) NULL,
+                        ai_model NVARCHAR(100) NULL,
+                        execution_time_ms INT NULL
+                    );
+                    CREATE INDEX IX_HealingLog_testcase_id ON [dbo].[HealingLog](testcase_id);
+                    CREATE INDEX IX_HealingLog_healed_at ON [dbo].[HealingLog](healed_at);
+                END
+            """)
+            
+            # Insert healing log entry
+            cursor.execute("""
+                INSERT INTO [dbo].[HealingLog] (
+                    testcase_id, step_no, broken_xpath, healed_xpath,
+                    success, error_message, execution_time_ms
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (
+                self.testcase_id,
+                self.step_no,
+                broken_xpath,
+                healed_xpath,
+                1 if success else 0,
+                error_message,
+                execution_time_ms
+            ))
+            
+            conn.commit()
+            conn.close()
+            
+            logger.debug(f"Healing attempt logged: {broken_xpath} -> {healed_xpath} (success={success})")
+            
+        except Exception as e:
+            logger.warning(f"Failed to log healing attempt: {str(e)}")
 
 
 # ============================================================================
@@ -848,9 +993,10 @@ def with_healing(healer_instance: WebHealer):
 class SeleniumHealer(WebHealer):
     """Selenium-specific healer with additional Selenium utilities."""
 
-    def __init__(self, driver, max_retries=3, healing_enabled=True):
+    def __init__(self, driver, max_retries=3, healing_enabled=True, enable_ai_healing=False, testcase_id=None, step_no=None):
         super().__init__(driver=driver, framework='selenium',
-                        max_retries=max_retries, healing_enabled=healing_enabled)
+                        max_retries=max_retries, healing_enabled=healing_enabled,
+                        enable_ai_healing=enable_ai_healing, testcase_id=testcase_id, step_no=step_no)
 
     def find_element_healed(self, by, selector, timeout=10):
         """Convenience method for Selenium element finding with healing."""
@@ -872,9 +1018,10 @@ class SeleniumHealer(WebHealer):
 class PlaywrightHealer(WebHealer):
     """Playwright-specific healer with additional Playwright utilities."""
 
-    def __init__(self, page, max_retries=3, healing_enabled=True):
+    def __init__(self, page, max_retries=3, healing_enabled=True, enable_ai_healing=False, testcase_id=None, step_no=None):
         super().__init__(page=page, framework='playwright',
-                        max_retries=max_retries, healing_enabled=healing_enabled)
+                        max_retries=max_retries, healing_enabled=healing_enabled,
+                        enable_ai_healing=enable_ai_healing, testcase_id=testcase_id, step_no=step_no)
 
     def find_locator_healed(self, selector, timeout=10):
         """Convenience method for Playwright locator finding with healing."""

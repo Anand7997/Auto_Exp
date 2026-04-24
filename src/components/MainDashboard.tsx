@@ -12,6 +12,7 @@ import {
   Shield,
   Lightbulb,
   Code2,
+  Bug,
   Play,
   BarChart3,
   Settings,
@@ -28,6 +29,7 @@ import {
   Globe,
   Rocket,
   ChevronRight,
+  Wand2,
 } from 'lucide-react';
 
 // Import existing components that will be used in each tab
@@ -37,6 +39,8 @@ import TestExecutionDashboard from './TestExecutionDashboard';
 import ReportingDashboard from './ReportingDashboard';
 import RequirementsAnalysisDashboard from './RequirementsAnalysisDashboard';
 import AuthDashboard from './AuthDashboard';
+import AIWorkflowGeneration from './AIWorkflowGeneration';
+import ExecutionDebugger from './ExecutionDebugger';
 import { MaintenanceDashboard } from './MaintenanceDashboard';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { getStoredUser } from '@/auth/session';
@@ -55,7 +59,17 @@ interface MainDashboardProps {
   onFunctionSelect?: (func: any) => void;
 }
 
-type TabType = 'Home' | 'auth' | 'requirements' | 'planning' | 'development' | 'execution' | 'reporting' | 'maintenance';
+type TabType =
+  | 'Home'
+  | 'auth'
+  | 'requirements'
+  | 'planning'
+  | 'development'
+  | 'ai-workflow'
+  | 'execution'
+  | 'debugging'
+  | 'reporting'
+  | 'maintenance';
 
 const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
   const [activeTab, setActiveTab] = useState<TabType>('Home');
@@ -126,11 +140,15 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
           return renderUnauthorizedContent('Test Lab');
         }
         return <TestExecutionDashboard />;
+      case 'debugging':
+        return <ExecutionDebugger onBack={() => setActiveTab('Home')} />;
       case 'reporting':
         if (!reportingAuth.authorized && !reportingAuth.loading) {
           return renderUnauthorizedContent('Reporting');
         }
         return <ReportingDashboard />;
+      case 'ai-workflow':
+        return <AIWorkflowGeneration onBack={() => setActiveTab('Home')} />;
       case 'maintenance':
         if (!maintenanceAuth.authorized && !maintenanceAuth.loading) {
           return renderUnauthorizedContent('Maintenance');
@@ -194,6 +212,16 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
         authorized: testLabAuth.authorized, loading: testLabAuth.loading
       },
       {
+        key: 'debugging', label: 'Debug Analysis', icon: Bug,
+        gradient: 'from-slate-900 via-slate-700 to-slate-500',
+        glow: 'shadow-slate-500/20 hover:shadow-slate-500/40',
+        borderColor: 'border-slate-500/30',
+        iconBg: 'bg-slate-800',
+        badge: 'Debugger', badgeColor: 'bg-slate-500/15 text-slate-700 border-slate-500/30',
+        desc: 'Inspect raw logs, trace failures, preview code fixes, apply patches, and rerun failed steps',
+        authorized: true, loading: false
+      },
+      {
         key: 'reporting', label: 'Reporting', icon: BarChart3,
         gradient: 'from-cyan-600 via-sky-600 to-blue-600',
         glow: 'shadow-sky-500/20 hover:shadow-sky-500/40',
@@ -202,6 +230,16 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
         badge: 'Phase 5', badgeColor: 'bg-sky-500/15 text-sky-700 border-sky-500/30',
         desc: 'View results, generate reports, and analyze outcomes',
         authorized: reportingAuth.authorized, loading: reportingAuth.loading
+      },
+      {
+        key: 'ai-workflow', label: 'AI Workflow Generation', icon: Wand2,
+        gradient: 'from-pink-600 via-fuchsia-600 to-purple-600',
+        glow: 'shadow-fuchsia-500/20 hover:shadow-fuchsia-500/40',
+        borderColor: 'border-fuchsia-500/30',
+        iconBg: 'bg-fuchsia-600',
+        badge: 'AI', badgeColor: 'bg-fuchsia-500/15 text-fuchsia-700 border-fuchsia-500/30',
+        desc: 'AI-powered test case and step generation from natural language or BRD documents',
+        authorized: true, loading: false
       },
       {
         key: 'maintenance', label: 'Maintenance', icon: Settings,
@@ -406,7 +444,9 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
               { key: 'planning', label: 'Planning', icon: Lightbulb },
               { key: 'development', label: 'Development', icon: Code2 },
               { key: 'execution', label: 'Test Lab', icon: Play },
+              { key: 'debugging', label: 'Debug Analysis', icon: Bug },
               { key: 'reporting', label: 'Reports', icon: BarChart3 },
+              { key: 'ai-workflow', label: 'AI Workflow', icon: Wand2 },
               { key: 'maintenance', label: 'Maintenance', icon: Settings }
             ].map(({ key, label, icon: Icon }) => {
               // Check authorization for each tab
@@ -428,9 +468,15 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
               } else if (key === 'execution') {
                 isAuthorized = testLabAuth.authorized;
                 isLoading = testLabAuth.loading;
+              } else if (key === 'debugging') {
+                isAuthorized = true;
+                isLoading = false;
               } else if (key === 'reporting') {
                 isAuthorized = reportingAuth.authorized;
                 isLoading = reportingAuth.loading;
+              } else if (key === 'ai-workflow') {
+                isAuthorized = true;
+                isLoading = false;
               } else if (key === 'maintenance') {
                 isAuthorized = maintenanceAuth.authorized;
                 isLoading = maintenanceAuth.loading;

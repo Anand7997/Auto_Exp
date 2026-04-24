@@ -22,7 +22,12 @@ if ROOT_ENV.exists():
     load_dotenv(ROOT_ENV, override=False)
 
 
-OPENAI_API_KEY = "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"
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY") or os.getenv("AI_OPENAI_API_KEY")
+if not OPENAI_API_KEY:
+    raise EnvironmentError(
+        "OpenAI API key not found. Set OPENAI_API_KEY (or AI_OPENAI_API_KEY) "
+        "in your .env file or environment before using AI features."
+    )
 OPENAI_DEFAULT_MODEL = "gpt-5.2"
 
 class EnhancedAIEngine:

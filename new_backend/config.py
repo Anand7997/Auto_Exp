@@ -78,10 +78,11 @@ class JWTConfig:
 class AIProviderConfig:
     provider: str
     timeout_seconds: int
-    groq_api_key: str
-    groq_model_brd: str
     openai_api_key: str
     openai_model_brd: str
+    anthropic_api_key: str
+    anthropic_model_brd: str
+    anthropic_version: str
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,14 @@ class AppConfig:
         }
 
 
+def _resolve_ai_provider_label(openai_api_key: str, anthropic_api_key: str) -> str:
+    if openai_api_key and anthropic_api_key:
+        return "openai+anthropic"
+    if anthropic_api_key:
+        return "anthropic"
+    return "openai"
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> AppConfig:
     _load_environment()
@@ -139,13 +148,19 @@ def get_settings() -> AppConfig:
         access_ttl_minutes=int(_env("JWT_ACCESS_TTL_MINUTES", "30", required=True)),
         refresh_ttl_days=int(_env("JWT_REFRESH_TTL_DAYS", "7", required=True)),
     )
+    openai_api_key = _env("AI_OPENAI_API_KEY", _env("OPENAI_API_KEY", ""))
+    anthropic_api_key = _env("AI_ANTHROPIC_API_KEY", _env("ANTHROPIC_API_KEY", ""))
     ai = AIProviderConfig(
-        provider=_env("AI_PROVIDER", "openai", required=True),
+        provider=_resolve_ai_provider_label(openai_api_key, anthropic_api_key),
         timeout_seconds=int(_env("AI_REQUEST_TIMEOUT_SECONDS", "60", required=True)),
-        groq_api_key=_env("AI_GROQ_API_KEY", ""),
-        groq_model_brd=_env("AI_GROQ_MODEL_BRD", "llama-3.3-70b-versatile", required=True),
-        openai_api_key=_env("AI_OPENAI_API_KEY", ""),
+        openai_api_key=openai_api_key,
         openai_model_brd=_env("AI_OPENAI_MODEL_BRD", "gpt-5.4", required=True),
+        anthropic_api_key=anthropic_api_key,
+        anthropic_model_brd=_env(
+            "AI_ANTHROPIC_MODEL_BRD",
+            _env("ANTHROPIC_MODEL", "claude-sonnet-4-20250514"),
+        ),
+        anthropic_version=_env("AI_ANTHROPIC_VERSION", "2023-06-01"),
     )
 
     return AppConfig(

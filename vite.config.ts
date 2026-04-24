@@ -5,12 +5,6 @@ import path from "path";
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
-  
-  console.log('🔧 Vite Config - Loading environment variables:', {
-    mode,
-    VITE_API_BASE_URL: env.VITE_API_BASE_URL,
-    VITE_ENV: env.VITE_ENV
-  });
 
   return {
     server: {

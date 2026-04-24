@@ -11,12 +11,15 @@ import tempfile
 import shutil
 import sys
 from time import localtime, strftime
+import logging
 from execution.executors.shared import (
     clean_xpath as shared_clean_xpath,
     normalize_action_type as shared_normalize_action_type,
     parse_locator as shared_parse_locator,
     to_cypress_key,
 )
+
+logger = logging.getLogger(__name__)
 
 class CypressTestExecutor:
     def __init__(self, enable_isolation=True, server_execution=False, vnc_session=None, display_id=None, headless=False):
@@ -68,8 +71,8 @@ class CypressTestExecutor:
             with open(env_file, 'w') as f:
                 f.write("Browser=Chrome\n")
                 f.write("Platform=Windows\n")
-                f.write("Base_URL=https://www.ixigo.com\n")
-                f.write("Database=Ixigo_TestAutomation\n")
+                f.write(f"Base_URL={os.getenv('BASE_URL', 'http://localhost')}\n")
+                f.write("Database=TestAutomation\n")
                 f.write("Framework=Cypress\n")
                 f.write(f"Test_Environment=Development\n")
                 f.write(f"Execution_Date=\n")
@@ -2131,7 +2134,7 @@ describe('{testcase_name}', () => {{
                 return int(matches[0])
             return None
         except Exception as e:
-            print(f"[DEBUG] Could not extract failed step number: {str(e)}")
+            logger.debug(f"[DEBUG] Could not extract failed step number: {str(e)}")
             return None
 
     def cleanup_test_directory(self):
@@ -2179,7 +2182,7 @@ describe('{testcase_name}', () => {{
             self.update_execution_date()
             
             # Debug: Print test steps
-            print("[DEBUG] Test steps received:")
+            logger.debug("[DEBUG] Test steps received:")
             for i, step in enumerate(test_steps, 1):
                 print(f"  Step {i}: action_type='{step.get('action_type', 'N/A')}', description='{step.get('test_step_description', 'N/A')}'")
                 print(f"    xpath='{step.get('xpath', '')}', element='{step.get('element_name', '')}', values='{step.get('values', '')}'")

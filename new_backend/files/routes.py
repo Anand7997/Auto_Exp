@@ -22,6 +22,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 
 from common.auth_context import get_current_user, get_current_user_email
+from common.db import fetch_legacy_teststeps_table, fetch_teststeps_for_testcase
 
 
 VALID_BRD_UPLOAD_MODES = {"brd-generation", "direct-implementation"}
@@ -1039,13 +1040,14 @@ def create_files_blueprint(**deps):
                     if meta:
                         proj_name = meta[0]
                         mod_name = meta[1]
-                        table_name = generate_unique_table_name(proj_name, mod_name, actual_testcase_name)
                         try:
-                            cursor_meta.execute(f"SELECT [values] FROM [{table_name}] WHERE [values] IS NOT NULL AND LTRIM(RTRIM([values])) <> '' ORDER BY step_no")
-                            step_rows = cursor_meta.fetchall()
+                            step_rows = fetch_teststeps_for_testcase(cursor_meta, int(testcase_id))
+                            if not step_rows:
+                                table_name = generate_unique_table_name(proj_name, mod_name, actual_testcase_name)
+                                step_rows = fetch_legacy_teststeps_table(cursor_meta, table_name)
                             # If there are literal values (without placeholders) assume at least one configured dataset
                             for r in step_rows:
-                                val = r[0] or ''
+                                val = (r.get('values') if isinstance(r, dict) else None) or ''
                                 if isinstance(val, str) and ('{{' not in val and '}}' not in val):
                                     configured_values_list = ['configured']
                                     break

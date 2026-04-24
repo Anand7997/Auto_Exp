@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from flask import Blueprint, Response, jsonify, request, send_from_directory
+from flask import Blueprint, Response, jsonify, redirect, request, send_from_directory
 from flask_socketio import emit, join_room, leave_room
 import io
 import json
@@ -22,6 +22,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 
 from common.auth_context import get_current_user, get_current_user_email, is_preflight_request
+from common.security import TokenError, decode_token
 
 
 def create_reporting_blueprint(**deps):
@@ -149,6 +150,8 @@ def create_reporting_blueprint(**deps):
     @bp.before_request
     def _enforce_auth():
         if is_preflight_request():
+            return None
+        if request.method == 'GET' and request.path.endswith('/api/allure/open'):
             return None
         if not get_current_user():
             return jsonify({"error": "Authentication required"}), 401
@@ -591,10 +594,31 @@ def create_reporting_blueprint(**deps):
                 'error': str(e)
             }), 500
     
-    @bp.route('/api/allure/open', methods=['POST'])
+    @bp.route('/api/allure/open', methods=['GET', 'POST'])
     def allure_open():
         """Generate and open Allure report in browser"""
         try:
+            if request.method == 'GET':
+                access_token = (request.args.get('access_token') or '').strip()
+                if not access_token:
+                    return jsonify({"error": "Authentication required"}), 401
+
+                try:
+                    decode_token(access_token, expected_type="access")
+                except TokenError as exc:
+                    return jsonify({"error": str(exc)}), 401
+
+                response = redirect('/allure-report/index.html')
+                response.set_cookie(
+                    'qfast_access_token',
+                    access_token,
+                    httponly=True,
+                    samesite='Lax',
+                    secure=request.is_secure,
+                    path='/',
+                )
+                return response
+
             # Generate report first
             generate_response = allure_generate()
     

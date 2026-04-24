@@ -42,6 +42,22 @@ def test_normalize_action_type_handles_shared_aliases(raw_action, expected):
     assert normalize_action_type(raw_action) == expected
 
 
+def test_normalize_action_type_leaves_legacy_select_actions_untouched_by_default():
+    assert normalize_action_type("CLICK_BUS_QUICK_DATE") == "CLICK_BUS_QUICK_DATE"
+
+
+def test_normalize_action_type_uses_plugin_legacy_select_actions():
+    legacy_actions = {
+        "CLICK_AND_SELECT_DATE",
+        "CLICK_QUICK_DATE",
+        "CLICK_BUS_QUICK_DATE",
+        "CLICK_AND_SELECT_AGE",
+    }
+
+    assert normalize_action_type("CLICK_BUS_QUICK_DATE", legacy_actions) == "CLICK_AND_SELECT"
+    assert normalize_action_type("click and select age", legacy_actions) == "CLICK_AND_SELECT"
+
+
 @pytest.mark.parametrize(
     ("locator", "strategy", "value"),
     [

@@ -22,8 +22,8 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 import json
 import allure
 import base64
+import logging
 
-import os
 from config import get_settings
 from execution.executors.shared import (
     clean_xpath as shared_clean_xpath,
@@ -32,6 +32,8 @@ from execution.executors.shared import (
     parse_key_sequence,
     parse_locator as shared_parse_locator,
 )
+
+logger = logging.getLogger(__name__)
 
 try:
     from vnc_session_manager import EXECUTION_DISPLAY
@@ -62,44 +64,19 @@ class SeleniumTestExecutor:
         COUNT_TYPE_INFANT: ["infant", "infantscount", "infantcount"],
     }
 
-    # UI label/text constants used by popup/city/date handling.
-    UI_LABEL_ADULTS = "Adults"
-    UI_LABEL_CHILDREN = "Children"
-    UI_LABEL_INFANTS = "Infants"
+    # Generic UI label constants (site-specific labels loaded from plugin in __init__).
     UI_LABEL_DONE = "Done"
-    UI_LABEL_ROOMS_AND_GUESTS = "Rooms & Guests"
     UI_LABEL_FROM = "From"
     UI_LABEL_TO = "To"
     UI_LABEL_CITY = "City"
     UI_LABEL_TODAY = "Today"
     UI_LABEL_TOMORROW = "Tomorrow"
     UI_LABEL_DAY_AFTER_TOMORROW = "Day After Tomorrow"
-    UI_TOKEN_BUS = "bus"
 
     QUICK_DATE_TODAY = "today"
     QUICK_DATE_TOMORROW = "tomorrow"
     QUICK_DATE_DAY_AFTER = "day-after-tomorrow"
     QUICK_DATE_DAY_AFTER_ALIASES = ["day-after-tomorrow", "day after tomorrow", "dayaftertomorrow"]
-
-    BUS_QUICK_DATE_SKIP_OPTIONS = ["false", "skip", "", "n/a", "0"]
-    BUS_QUICK_DATE_EXECUTE_OPTIONS = ["true", "1"]
-
-    COUNT_CONTROL_XPATHS = {
-        COUNT_TYPE_ROOM: ("//p[contains(@data-testid,'room-increment')]", "//p[@data-testid='room-decrement']"),
-        COUNT_TYPE_ADULT: ("//p[@data-testid='adult-increment']", "//p[contains(@data-testid,'adult-decrement')]"),
-        COUNT_TYPE_CHILDREN: ("//p[@data-testid='counter-increment-children']", "//p[@data-testid='counter-decrement-children']"),
-        COUNT_TYPE_INFANT: ("//p[contains(@data-testid,'infant-increment')]", "//p[contains(@data-testid,'infant-decrement')]"),
-    }
-
-    CITY_INPUT_SELECTORS = [
-        "//input[contains(@placeholder,'From') or contains(@placeholder,'from')]",
-        "//input[contains(@placeholder,'To') or contains(@placeholder,'to')]",
-        "//input[contains(@placeholder,'City') or contains(@placeholder,'city')]",
-        "//input[@type='text' and contains(@name,'from')]",
-        "//input[@type='text' and contains(@name,'to')]",
-        "//input[@type='text' and contains(@id,'from')]",
-        "//input[@type='text' and contains(@id,'to')]",
-    ]
 
     CITY_PLACEHOLDER_BLOCKLIST = {"From", "To", "City"}
     DATE_QUICK_OPTIONS = ["tomorrow", "today", "day-after-tomorrow"]
@@ -126,7 +103,7 @@ class SeleniumTestExecutor:
         "//div[@data-testid='day-after-tomorrow']",
     ]
 
-    def __init__(self, enable_isolation=True, enable_remote_viewing=False, headless=None, server_execution=False, grid_url=None, vnc_session=None, display_id=None):
+    def __init__(self, enable_isolation=True, enable_remote_viewing=False, headless=None, server_execution=False, grid_url=None, vnc_session=None, display_id=None, site_plugin="base", enable_ai_healing=False):
         settings = get_settings()
         self.driver = None
         self.wait = None
@@ -141,6 +118,7 @@ class SeleniumTestExecutor:
         self.grid_url = grid_url or settings.selenium_grid_url
         self.vnc_session = vnc_session  # VNC session information for streaming
         self.display_id = display_id  # VNC-assigned display ID
+        self.enable_ai_healing = enable_ai_healing  # Flag to enable/disable AI-based healing
 
         # Derive numeric display_number and set DISPLAY env var
         # Accept display_id in forms like ":16" or "16"
@@ -198,6 +176,18 @@ class SeleniumTestExecutor:
 
         print(f"[INIT] Selenium Test Executor initialized with isolation mode: {'ENABLED' if enable_isolation else 'DISABLED'}")
         print(f"[INIT] Remote viewing mode: {'ENABLED' if enable_remote_viewing else 'DISABLED'}")
+
+        self._explicit_site_plugin = str(site_plugin or "").strip()
+        self.site_plugin_name = "base"
+        self.plugin = None
+        self.site_action_plugins = {}
+        self.site_ui_labels = {}
+        self.site_count_control_xpaths = {}
+        self.site_city_input_selectors = []
+        self.site_bus_quick_date_skip_options = []
+        self.site_bus_quick_date_execute_options = []
+        self.legacy_select_actions = set()
+        self._configure_site_plugin(site_plugin=site_plugin)
         print(f"[INIT] Server execution mode: {'ENABLED' if server_execution else 'DISABLED'}")
         print(f"[INIT] Grid URL: {self.grid_url}")
         effective_headless = self.headless
@@ -209,6 +199,82 @@ class SeleniumTestExecutor:
         print(f"[INIT] Default step timeout: {self.default_step_timeout}s")
         print(f"[INIT] Fast wait timeout: {self.fast_wait_timeout}s")
         print(f"[INIT] Autocomplete wait timeout: {self.autocomplete_wait_timeout}s")
+
+    def _configure_site_plugin(self, test_metadata=None, site_plugin=None):
+        """Resolve and load the active site plugin for the current testcase."""
+        from execution.plugins import get_plugin as _get_site_plugin, resolve_site_plugin
+
+        metadata = test_metadata or {}
+        metadata_site_plugin = str(metadata.get("site_plugin") or "").strip()
+        explicit_site_plugin = (
+            site_plugin
+            or metadata_site_plugin
+            or (self._explicit_site_plugin if self._explicit_site_plugin.lower() != "base" else "")
+        )
+        project_name = metadata.get("project_name")
+        if metadata_site_plugin.lower() == "base":
+            resolved_name = "base"
+        else:
+            resolved_name = resolve_site_plugin(
+                project_id=metadata.get("project_id"),
+                project_name=project_name,
+                explicit_site_plugin=explicit_site_plugin,
+            )
+
+        if self.plugin is not None and resolved_name == self.site_plugin_name:
+            return
+
+        self.site_plugin_name = resolved_name
+        self.plugin = _get_site_plugin(resolved_name)
+        self.site_action_plugins = self.plugin.get_action_handlers()
+        self.site_ui_labels = self.plugin.get_ui_labels()
+        self.site_count_control_xpaths = self.plugin.get_count_control_xpaths()
+        self.site_city_input_selectors = self.plugin.get_city_input_selectors()
+        self.site_bus_quick_date_skip_options = self.plugin.get_bus_quick_date_skip_options()
+        self.site_bus_quick_date_execute_options = self.plugin.get_bus_quick_date_execute_options()
+        self.legacy_select_actions = set(self.plugin.get_legacy_select_actions())
+        print(
+            f"[PLUGIN] Site plugin loaded: {self.plugin.name} "
+            f"(project={project_name or 'default'})"
+        )
+
+    def _site_ui_label(self, key, default=""):
+        return self.site_ui_labels.get(key, default)
+
+    def _site_bus_token(self):
+        return str(self._site_ui_label("bus_token", "bus")).strip().lower()
+
+    def _invoke_site_action(self, action_name, **kwargs):
+        handler = self.site_action_plugins.get(action_name)
+        if not handler:
+            return None
+        return handler(self, **kwargs)
+
+    def _close_popup_fallback(self):
+        try:
+            self.driver.switch_to.active_element.send_keys(Keys.ESCAPE)
+            time.sleep(0.2)
+            return True
+        except Exception:
+            return False
+
+    def _validate_popup_closed_fallback(self):
+        try:
+            time.sleep(1)
+            popup_selectors = [
+                "//div[contains(@class,'modal') and contains(@style,'display: block')]",
+                "//div[contains(@class,'popup') and not(contains(@style,'display: none'))]",
+            ]
+            for selector in popup_selectors:
+                try:
+                    elements = self.driver.find_elements(By.XPATH, selector)
+                    if any(elem.is_displayed() for elem in elements):
+                        return {'success': False, 'message': 'Popup is still visible - not closed properly'}
+                except Exception:
+                    continue
+            return {'success': True, 'message': 'Popup closed successfully'}
+        except Exception as exc:
+            return {'success': False, 'message': f'Popup validation error: {exc}'}
 
     def _normalize_chromedriver_path(self, driver_path):
         """Ensure the selected path points to an executable chromedriver binary."""
@@ -856,8 +922,8 @@ class SeleniumTestExecutor:
             with open(env_file, 'w') as f:
                 f.write("Browser=Chrome\n")
                 f.write("Platform=Windows\n")
-                f.write("Base_URL=https://www.ixigo.com\n")
-                f.write("Database=Ixigo_TestAutomation\n")
+                f.write(f"Base_URL={os.getenv('BASE_URL', 'http://localhost')}\n")
+                f.write("Database=TestAutomation\n")
                 f.write("Framework=Selenium WebDriver\n")
                 f.write(f"Test_Environment=Development\n")
                 f.write(f"Execution_Date={datetime.now(pytz.timezone('Asia/Kolkata')).strftime('%Y-%m-%d %H:%M:%S')}\n")
@@ -1158,16 +1224,16 @@ class SeleniumTestExecutor:
                     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
                 ]
                 chrome_binary = None
-                print("[DEBUG] Searching for Chrome on Windows...")
+                logger.debug("[DEBUG] Searching for Chrome on Windows...")
                 for path in chrome_paths:
                     if path:
                         exists = os.path.exists(path)
-                        print(f"[DEBUG] Checking: {path} - {'Found' if exists else 'Not found'}")
+                        logger.debug(f"[DEBUG] Checking: {path} - {'Found' if exists else 'Not found'}")
                         if exists:
                             chrome_binary = path
                             break
                     else:
-                        print(f"[DEBUG] PATH check returned None")
+                        logger.debug(f"[DEBUG] PATH check returned None")
 
             if not chrome_binary:
                 print("[ERROR] Chrome not found at any location")
@@ -1376,7 +1442,8 @@ class SeleniumTestExecutor:
         # Add metadata to result if provided
         if test_metadata:
             result.update(test_metadata)
-        
+        self._configure_site_plugin(test_metadata=test_metadata)
+
         # Start Allure test
         with allure.step(f"Execute test case: {testcase_name}"):
             allure.dynamic.title(testcase_name)
@@ -1387,7 +1454,7 @@ class SeleniumTestExecutor:
                 print(f"[CLIPBOARD] Total steps: {len(test_steps)}")
                 
                 # Debug: Print test steps
-                print("[DEBUG] Test steps received:")
+                logger.debug("[DEBUG] Test steps received:")
                 for i, step in enumerate(test_steps, 1):
                     print(f"  Step {i}: {step.get('action_type', 'N/A')} - {step.get('test_step_description', 'N/A')}")
                 
@@ -1646,7 +1713,7 @@ class SeleniumTestExecutor:
         step_description = step.get('test_step_description', 'Unknown step')
         
         print(f"[STEP] Step {step_number}: {step_description}")
-        print(f"[DEBUG] Step data: action_type='{step.get('action_type', 'N/A')}', xpath='{step.get('xpath', 'N/A')}', values='{step.get('values', 'N/A')}'")
+        logger.debug(f"[DEBUG] Step data: action_type='{step.get('action_type', 'N/A')}', xpath='{step.get('xpath', 'N/A')}', values='{step.get('values', 'N/A')}'")
         
         # Execute step with Allure integration
         with allure.step(f"Step {step_number}: {step_description}"):
@@ -1708,9 +1775,9 @@ class SeleniumTestExecutor:
                     xpath = step.get('xpath', '')
                     element_name = step.get('element_name', '')
                     
-                    print(f"[DEBUG] Preparing to capture failure screenshot without moving the page")
-                    print(f"[DEBUG] XPath: {xpath}")
-                    print(f"[DEBUG] Element name: {element_name}")
+                    logger.debug(f"[DEBUG] Preparing to capture failure screenshot without moving the page")
+                    logger.debug(f"[DEBUG] XPath: {xpath}")
+                    logger.debug(f"[DEBUG] Element name: {element_name}")
 
                     # Heuristic: if failure is due to locator/xpath, avoid any scrolling/highlighting
                     locator_keywords = ['no such element', 'unable to locate', 'invalid selector', 'stale element reference', 'timeout']
@@ -1722,7 +1789,7 @@ class SeleniumTestExecutor:
                         error_screenshot = self.save_screenshot(f"After_Step_{step_number}_FAILED", step_number, "error")
                         step_result['after_screenshot'] = error_screenshot['source'] if error_screenshot else None
                         step_result['screenshot_status'] = 'error_locator' if error_screenshot else 'error_no_screenshot'
-                        print(f"[DEBUG] Captured failure screenshot without scrolling (locator issue)")
+                        logger.debug(f"[DEBUG] Captured failure screenshot without scrolling (locator issue)")
                     else:
                         # Otherwise try enhanced highlighting flow
                         failed_screenshot_path = self.take_screenshot_with_element_highlighting(
@@ -1737,7 +1804,7 @@ class SeleniumTestExecutor:
                             import os
                             step_result['after_screenshot'] = os.path.basename(failed_screenshot_path)
                             step_result['screenshot_status'] = 'error_highlighted'
-                            print(f"[DEBUG] Failed element properly positioned and highlighted in screenshot")
+                            logger.debug(f"[DEBUG] Failed element properly positioned and highlighted in screenshot")
                         else:
                             # Fallback to regular screenshot if highlighting fails
                             error_screenshot = self.save_screenshot(f"After_Step_{step_number}_FAILED", step_number, "error")
@@ -1903,11 +1970,11 @@ class SeleniumTestExecutor:
         return step_result
     
     def save_allure_results(self, result):
-        print(f"[DEBUG] Entering save_allure_results for execution_id: {result.get('execution_id')}")
+        logger.debug(f"[DEBUG] Entering save_allure_results for execution_id: {result.get('execution_id')}")
         """Save test results to Allure format"""
         try:
             # Get UI information from result
-            project_name = result.get('project_name', 'Ixigo Test Automation')
+            project_name = result.get('project_name', 'Test Automation')
             module_name = result.get('module_name', 'Web UI Tests')
             suite_type = result.get('suite_type', 'unknown')
             testcase_id = result.get('testcase_id', result['testcase_name'])
@@ -2062,8 +2129,8 @@ class SeleniumTestExecutor:
             
             
             
-            print(f"[DEBUG] About to write JSON to: {result_file}")
-            print(f"[DEBUG] Test result data: execution_id={result['execution_id']}, status={result['status']}")
+            logger.debug(f"[DEBUG] About to write JSON to: {result_file}")
+            logger.debug(f"[DEBUG] Test result data: execution_id={result['execution_id']}, status={result['status']}")
             
             # Write the JSON file only once
             with open(result_file, 'w', encoding='utf-8') as f:
@@ -2191,6 +2258,7 @@ class SeleniumTestExecutor:
         """Execute specific action with enhanced isolation mode error handling"""
         try:
             print(f"[ISOLATION_ACTION] Executing action: {action_type} with data: '{test_data}' for element: {element_name}")
+            raw_action_type = action_type
             action_type = self.normalize_action_type(action_type)
             element_name = element_name or ""
             test_data_text = str(test_data or "")
@@ -2215,7 +2283,15 @@ class SeleniumTestExecutor:
             elif action_type == "CLICK_AND_SELECT":
                 # Primary specialized flow + generic fallback for cross-site compatibility.
                 try:
-                    self.handle_unified_click_and_select(test_data, xpath, element_name)
+                    handled = self._invoke_site_action(
+                        "legacy_click_and_select",
+                        raw_action_type=raw_action_type,
+                        test_data=test_data,
+                        xpath=xpath,
+                        element_name=element_name,
+                    )
+                    if not handled:
+                        self.handle_unified_click_and_select(test_data, xpath, element_name)
                 except Exception as unified_error:
                     print(f"[ISOLATION] Unified click/select failed, using generic fallback: {unified_error}")
                     self._generic_click_and_select(xpath, test_data)
@@ -2248,11 +2324,29 @@ class SeleniumTestExecutor:
                     if element_name.upper() == self.ELEMENT_NAME_TRAVEL_CLASS:
                         self.handle_travel_class_selection_fast(test_data, xpath, element_name)
                     elif element_name.upper() in self.ELEMENT_NAME_DONE_ALIASES:
-                        self.close_travellers_popup_fast(xpath, element_name)
+                        handled = self._invoke_site_action(
+                            "close_travellers_popup",
+                            xpath=xpath,
+                            element_name=element_name,
+                        )
+                        if handled is not True:
+                            self._close_popup_fallback()
                     elif test_data_text.upper() == self.QUICK_DATE_TODAY.upper():
                         self.handle_today_selection(element_name)
-                    elif test_data_text.upper() == self.QUICK_DATE_TOMORROW.upper() and self.UI_TOKEN_BUS in element_name.lower():
-                        self.handle_tomorrow_selection_bus(element_name)
+                    elif (
+                        test_data_text.upper() == self.QUICK_DATE_TOMORROW.upper()
+                        and self._site_bus_token()
+                        and self._site_bus_token() in element_name.lower()
+                    ):
+                        handled = self._invoke_site_action(
+                            "legacy_click_and_select",
+                            raw_action_type="CLICK_BUS_QUICK_DATE",
+                            test_data=test_data_text,
+                            xpath=xpath,
+                            element_name=element_name,
+                        )
+                        if not handled:
+                            self.handle_tomorrow_selection_bus(element_name)
                     elif test_data_text.upper() == self.QUICK_DATE_TOMORROW.upper():
                         self.handle_tomorrow_selection(element_name)
                     elif "day after" in test_data_text.lower() or test_data_text.upper() == self.QUICK_DATE_DAY_AFTER.upper():
@@ -2571,7 +2665,7 @@ class SeleniumTestExecutor:
 
     def normalize_action_type(self, action_type):
         """Normalize legacy action names to the shared supported action set."""
-        return shared_normalize_action_type(action_type)
+        return shared_normalize_action_type(action_type, self.legacy_select_actions)
 
     def _parse_smart_wait(self, test_data):
         raw = str(test_data or "").strip()
@@ -2729,7 +2823,7 @@ class SeleniumTestExecutor:
     def _get_count_control_xpaths(self, element_type):
         """Return increment/decrement control locators for known count widgets."""
         normalized = (element_type or "").lower()
-        return self.COUNT_CONTROL_XPATHS.get(normalized, (None, None))
+        return self.site_count_control_xpaths.get(normalized, (None, None))
 
     def _parse_step_count(self, test_data, default_value=1):
         """Parse count steps from test data with a safe default."""
@@ -2868,7 +2962,12 @@ class SeleniumTestExecutor:
             # 1) City/autocomplete fields such as From, To, Destination.
             if self._looks_like_city_selection_field(element_name, xpath, data_text):
                 print(f"[UNIFIED_SELECT] Applying city autocomplete strategy")
-                success = self.handle_city_selection_fast_safe(data_text, xpath, element_name)
+                success = self._invoke_site_action(
+                    "city_input",
+                    city_name=data_text,
+                    xpath=xpath,
+                    element_name=element_name,
+                )
                 if not success:
                     raise Exception(f"City selection failed for {element_name}")
                 return
@@ -2965,86 +3064,6 @@ class SeleniumTestExecutor:
             return any(keyword in normalized_data for keyword in date_keywords)
             
         except Exception:
-            return False
-
-    def handle_city_selection_fast_safe(self, city_name, xpath, element_name):
-        """Safe city selection using xpath from Excel with independent error handling"""
-        try:
-            print(f"Attempting to select city: {city_name} for {element_name}")
-            print(f"Using xpath from Excel: {xpath}")
-            
-            # Use only the xpath provided from Excel
-            city_input = None
-            
-            try:
-                city_input = self.find_element_with_advanced_wait(xpath)
-                if city_input and city_input.is_displayed():
-                    print(f"Successfully found element with provided xpath")
-                else:
-                    print(f"Element found but not displayed for {element_name}")
-                    return False
-            except Exception as e:
-                print(f"Failed to find element with provided xpath for {element_name}: {str(e)}")
-                return False
-            
-            if not city_input:
-                print(f"Could not find {element_name} input field with provided xpath")
-                return False
-            
-            # Perform the city selection
-            try:
-                self.perform_robust_click(city_input)
-                time.sleep(0.3)
-                
-                self.perform_robust_text_input(city_input, city_name)
-                time.sleep(0.8)
-                
-                # Try autocomplete selection
-                suggestion_clicked = self.try_autocomplete_selection(city_name)
-
-                if not suggestion_clicked:
-                    print(f"[CITY_SELECTION] No confirmed autocomplete suggestion clicked for {city_name}")
-                    return False
-
-                # Brief wait for city selection UI to settle.
-                time.sleep(0.5)
-
-                # Wait for any interfering modals to disappear before considering selection complete
-                try:
-                    modal_selectors = [
-                        "//div[@data-testid='bpg-home-modal']",
-                        "//div[contains(@class,'modal') and contains(@class,'bg-black')]",
-                        "//div[contains(@class,'fixed') and contains(@class,'z-[9999]')]"
-                    ]
-                    for selector in modal_selectors:
-                        modal_elements = self.driver.find_elements(By.XPATH, selector)
-                        for modal in modal_elements:
-                            if modal.is_displayed():
-                                print(f"[AUTOCOMPLETE] Waiting for modal to disappear: {selector}")
-                                # Wait up to 3 seconds for modal to disappear
-                                WebDriverWait(self.driver, 3).until(
-                                    EC.invisibility_of_element(modal)
-                                )
-                                print(f"[AUTOCOMPLETE] Modal disappeared")
-                                break
-                except Exception as modal_error:
-                    print(f"[AUTOCOMPLETE] Modal wait failed (may not be present): {str(modal_error)}")
-
-                print(f"Successfully selected city: {city_name} for {element_name}")
-                self._last_city_selection_state = {
-                    "expected_city": city_name,
-                    "element_name": element_name,
-                    "timestamp": time.time(),
-                }
-                self._blur_active_element("city selection")
-                return True
-                
-            except Exception as e:
-                print(f"Error during city selection process for {element_name}: {str(e)}")
-                return False
-
-        except Exception as e:
-            print(f"Failed to select city {city_name} for {element_name}: {str(e)}")
             return False
 
     def try_autocomplete_selection(self, city_name):
@@ -3253,7 +3272,7 @@ class SeleniumTestExecutor:
                     time.sleep(0.05)
                 return False
 
-            # Phase 1: Calendar may already be open (ixigo auto-opens after city pick).
+            # Phase 1: Calendar may already be open after an upstream selection.
             # Poll every 50ms for up to 0.5s — returns instantly if calendar is open.
             if click_matching_calendar_date(0.35):
                 return
@@ -3416,42 +3435,6 @@ class SeleniumTestExecutor:
             except Exception:
                 print("[WARNING] Scroll failed, attempting click without scroll")
 
-    def handle_bus_quick_date_selection(self, quick_date_option, element_name):
-        """FIXED: Optimized method to handle quick date selection for bus bookings"""
-        try:
-            print(f"[LAUNCH] Bus quick date selection: {quick_date_option} (type: {type(quick_date_option)}) for {element_name}")
-            # Convert input to string first to handle numeric inputs from Excel
-            option_str = str(quick_date_option).lower().strip()
-            normalized_element_name = element_name.lower().strip()
-            print(f"[CONFIG] Normalized option: '{option_str}' for element: '{normalized_element_name}'")
-            # Handle SKIP cases - Skip execution completely
-            if option_str in self.BUS_QUICK_DATE_SKIP_OPTIONS:
-                print(f"[SKIP] SKIPPING {element_name} - Excel value indicates skip ({quick_date_option})")
-                return  # Exit method without performing any action
-            # Handle EXECUTE cases - Execute the button click based on element name
-            if option_str in self.BUS_QUICK_DATE_EXECUTE_OPTIONS:
-                print(f"[SUCCESS] Executing button click for: {element_name} (Excel value: {quick_date_option})")
-                # Determine which date to select based on element name
-                if self.QUICK_DATE_TODAY in normalized_element_name:
-                    self.handle_today_selection(element_name)
-                elif self.QUICK_DATE_TOMORROW in normalized_element_name:
-                    self.handle_tomorrow_selection_bus(element_name)
-                else:
-                    print(f"[WARNING] Cannot determine date type from element name: {element_name}")
-                    raise ValueError(f"Cannot determine date selection type for element: {element_name}")
-            # Handle specific date options (legacy support - direct string values)
-            elif option_str == self.QUICK_DATE_TODAY:
-                self.handle_today_selection(element_name)
-            elif option_str == self.QUICK_DATE_TOMORROW:
-                self.handle_tomorrow_selection_bus(element_name)
-            else:
-                raise ValueError(f"Unsupported option: {quick_date_option}. "
-                               "Supported: true, false, today, tomorrow, skip, n/a, 1, 0")
-            print(f"[SUCCESS] Bus quick date selection completed for: {element_name}")
-        except Exception as e:
-            print(f"[ERROR] Bus quick date selection failed: {e}")
-            raise e
-
     def handle_today_selection(self, element_name):
         """Optimized Today selection with most effective XPaths only"""
         try:
@@ -3589,7 +3572,7 @@ class SeleniumTestExecutor:
 
     def find_checkbox_element(self, xpath, element_name):
         """
-        Simplified checkbox finder - focuses on what works for ixigo
+        Simplified checkbox finder for common checkbox implementations
         
         Args:
             xpath (str): XPath locator for the checkbox
@@ -3713,11 +3696,11 @@ class SeleniumTestExecutor:
             # Determine section type
             section_text = ""
             if self.COUNT_TYPE_ADULT in element_name.lower():
-                section_text = self.UI_LABEL_ADULTS
+                section_text = self._site_ui_label("adults", "Adults")
             elif "child" in element_name.lower():
-                section_text = self.UI_LABEL_CHILDREN
+                section_text = self._site_ui_label("children", "Children")
             elif self.COUNT_TYPE_INFANT in element_name.lower():
-                section_text = self.UI_LABEL_INFANTS
+                section_text = self._site_ui_label("infants", "Infants")
             
             # Direct selection approach
             direct_selector = f"//p[contains(text(),'{section_text}')]/parent::*/following-sibling::*//button[@data-testid='{target_count}']"
@@ -3762,7 +3745,13 @@ class SeleniumTestExecutor:
                     
                     # Quick popup close
                     time.sleep(0.3)
-                    self.close_travellers_popup_fast(xpath, element_name)
+                    handled = self._invoke_site_action(
+                        "close_travellers_popup",
+                        xpath=xpath,
+                        element_name=element_name,
+                    )
+                    if handled is not True:
+                        self._close_popup_fallback()
             except Exception as e:
                 print(f"[WARNING] Could not select travel class: {actual_class_name}")
                 
@@ -3786,94 +3775,6 @@ class SeleniumTestExecutor:
         }
         
         return mapping.get(value, excel_value)
-
-    def close_travellers_popup_fast(self, xpath, element_name):
-        """Fast popup close"""
-        try:
-            print("[CLOSE] Closing travellers popup")
-            
-            # Quick check if popup is open
-            try:
-                popup_elements = self.driver.find_elements(By.XPATH, f"//p[contains(text(),'{self.UI_LABEL_ADULTS}')]")
-                if not popup_elements or not popup_elements[0].is_displayed():
-                    print("[SUCCESS] Popup already closed")
-                    return
-            except Exception:
-                return  # Assume closed
-            
-            # Try Done button first (most reliable)
-            try:
-                short_wait = WebDriverWait(self.driver, 1)
-                done_button = short_wait.until(
-                    EC.element_to_be_clickable((By.XPATH, f"//button[contains(text(),'{self.UI_LABEL_DONE}')]"))
-                )
-                done_button.click()
-                print("[SUCCESS] Popup closed using Done button")
-                time.sleep(0.2)
-                return
-            except Exception:
-                # Fallback to Escape key
-                try:
-                    self.driver.switch_to.active_element.send_keys(Keys.ESCAPE)
-                    print("[SUCCESS] Popup closed using Escape key")
-                    time.sleep(0.2)
-                except Exception:
-                    print("[WARNING] Could not close popup, continuing...")
-                    
-        except Exception as e:
-            print("[WARNING] Error closing popup, continuing with test")
-
-    def select_rooms_and_guests(self, desired_rooms, desired_adults, desired_children):
-        """Select rooms and guests"""
-        try:
-            # Click on Rooms & Guests section to open the popup
-            rooms_guests_section = self.wait.until(EC.element_to_be_clickable((
-                By.XPATH, f"//p[@class='body-xs text-secondary'][contains(text(),'{self.UI_LABEL_ROOMS_AND_GUESTS}')] | //input[@placeholder='{self.UI_LABEL_ROOMS_AND_GUESTS}']"
-            )))
-            rooms_guests_section.click()
-            
-            # Wait for the popup to be visible
-            time.sleep(1)
-            
-            # Set counts
-            self.set_count_by_increment(self.COUNT_TYPE_ROOM, desired_rooms)
-            self.set_count_by_increment(self.COUNT_TYPE_ADULT, desired_adults)
-            self.set_count_by_increment(self.COUNT_TYPE_CHILDREN, desired_children)
-            
-            print(f"Successfully set Rooms: {desired_rooms}, Adults: {desired_adults}, Children: {desired_children}")
-            
-        except Exception as e:
-            print(f"Error in select_rooms_and_guests: {str(e)}")
-            raise e
-
-    def select_rooms_and_guests_with_ages(self, desired_rooms, desired_adults, desired_children, children_ages):
-        """Select rooms and guests with children ages"""
-        try:
-            # Click on Rooms & Guests section to open the popup
-            rooms_guests_section = self.wait.until(EC.element_to_be_clickable((
-                By.XPATH, f"//p[@class='body-xs text-secondary'][contains(text(),'{self.UI_LABEL_ROOMS_AND_GUESTS}')] | //input[@placeholder='{self.UI_LABEL_ROOMS_AND_GUESTS}']"
-            )))
-            rooms_guests_section.click()
-            
-            # Wait for the popup to be visible
-            time.sleep(1)
-            
-            # Set counts
-            self.set_count_by_increment(self.COUNT_TYPE_ROOM, desired_rooms)
-            self.set_count_by_increment(self.COUNT_TYPE_ADULT, desired_adults)
-            self.set_count_by_increment(self.COUNT_TYPE_CHILDREN, desired_children)
-            
-            # Set children ages if children count > 0
-            if desired_children > 0 and children_ages and len(children_ages) > 0:
-                self.select_children_ages(children_ages)
-            
-            print(f"Successfully set Rooms: {desired_rooms}, Adults: {desired_adults}, Children: {desired_children}")
-            if children_ages and len(children_ages) > 0:
-                print(f"Children ages set: {children_ages}")
-                
-        except Exception as e:
-            print(f"Error in select_rooms_and_guests_with_ages: {str(e)}")
-            raise e
 
     def select_child_age(self, child_index, age):
         """Select age for a specific child"""
@@ -3995,7 +3896,7 @@ class SeleniumTestExecutor:
             decrement_xpath = ""
             
             # Define XPaths based on element type - target parent clickable elements instead of child SVG/path elements
-            if element_type.lower() in self.COUNT_CONTROL_XPATHS:
+            if element_type.lower() in self.site_count_control_xpaths:
                 increment_xpath, decrement_xpath = self._get_count_control_xpaths(element_type)
             else:
                 raise ValueError(f"Invalid element type: {element_type}")
@@ -4322,7 +4223,8 @@ class SeleniumTestExecutor:
                     return self.validate_travel_class_selection(test_data, element_name)
                 elif element_name.upper() in self.ELEMENT_NAME_DONE_ALIASES:
                     # Validate popup was closed
-                    return self.validate_popup_closed()
+                    handled = self._invoke_site_action("validate_popup_closed")
+                    return handled or self._validate_popup_closed_fallback()
                 else:
                     # Validate general click action
                     return self.validate_click_action(xpath, element_name)
@@ -4897,117 +4799,6 @@ class SeleniumTestExecutor:
             print(f"[VALIDATION_ERROR] Element accessibility validation failed: {str(e)}")
             return {'success': False, 'message': f'Element accessibility validation failed for "{element_name}": {str(e)}'}
 
-    def validate_city_selection(self, expected_city, xpath, element_name):
-        """Validate that the correct city was selected"""
-        try:
-            # Wait longer for the selection to take effect and any modals to disappear
-            time.sleep(3)  # Increased from 2 to 3 seconds
-
-            # Wait for any interfering modals to disappear
-            try:
-                modal_selectors = [
-                    "//div[@data-testid='bpg-home-modal']",
-                    "//div[contains(@class,'modal') and contains(@class,'bg-black')]",
-                    "//div[contains(@class,'fixed') and contains(@class,'z-[9999]')]"
-                ]
-                for selector in modal_selectors:
-                    modal_elements = self.driver.find_elements(By.XPATH, selector)
-                    for modal in modal_elements:
-                        if modal.is_displayed():
-                            print(f"[VALIDATION] Waiting for modal to disappear: {selector}")
-                            # Wait up to 5 seconds for modal to disappear
-                            WebDriverWait(self.driver, 5).until(
-                                EC.invisibility_of_element(modal)
-                            )
-                            print(f"[VALIDATION] Modal disappeared")
-                            break
-            except Exception as modal_error:
-                print(f"[VALIDATION] Modal wait failed (may not be present): {str(modal_error)}")
-            
-            # Try multiple strategies to find the actual city input field
-            input_selectors = [
-                # Common input field patterns for city selection
-                *self.CITY_INPUT_SELECTORS,
-                # Generic text inputs near From/To labels
-                f"//label[contains(text(),'{element_name}')]//following::input[1]",
-                f"//span[contains(text(),'{element_name}')]//following::input[1]",
-                f"//*[contains(text(),'{element_name}')]//parent::*//input[@type='text']",
-                # Look for inputs with city values
-                f"//input[@value and contains(@value,'{expected_city}')]"
-            ]
-            
-            print(f"[VALIDATION] Searching for city input field for {element_name}")
-            
-            # Try each selector to find the actual input field
-            current_value = None
-            for selector in input_selectors:
-                try:
-                    elements = self.driver.find_elements(By.XPATH, selector)
-                    for elem in elements:
-                        if elem.is_displayed():
-                            value = elem.get_attribute('value') or elem.get_attribute('placeholder') or elem.text
-                            if value and value.strip() and value.strip() not in self.CITY_PLACEHOLDER_BLOCKLIST:
-                                current_value = value.strip()
-                                print(f"[VALIDATION] Found city value: '{current_value}' using selector: {selector}")
-                                break
-                    if current_value:
-                        break
-                except Exception:
-                    continue
-            
-            # If no specific value found, try to check if city appears anywhere in the form
-            if not current_value:
-                print(f"[VALIDATION] No input value found, checking if city appears in page content")
-                try:
-                    # Look for the expected city name anywhere in the visible page content
-                    city_elements = self.driver.find_elements(By.XPATH, f"//*[contains(text(),'{expected_city}')]")
-                    visible_city_elements = [elem for elem in city_elements if elem.is_displayed()]
-                    
-                    if visible_city_elements:
-                        current_value = expected_city
-                        print(f"[VALIDATION] Found city '{expected_city}' displayed on page")
-                    else:
-                        current_value = "No city value found"
-                except Exception:
-                    current_value = "Validation error"
-            
-            # Validate the city selection with retry mechanism
-            max_retries = 3
-            for attempt in range(max_retries):
-                if attempt > 0:
-                    print(f"[VALIDATION] Retry attempt {attempt + 1} for city validation")
-                    time.sleep(1)  # Wait before retry
-
-                # Re-check the value on retry attempts
-                if attempt > 0:
-                    current_value = None
-                    for selector in input_selectors:
-                        try:
-                            elements = self.driver.find_elements(By.XPATH, selector)
-                            for elem in elements:
-                                if elem.is_displayed():
-                                    value = elem.get_attribute('value') or elem.get_attribute('placeholder') or elem.text
-                                    if value and value.strip() and value.strip() not in self.CITY_PLACEHOLDER_BLOCKLIST:
-                                        current_value = value.strip()
-                                        print(f"[VALIDATION] Found city value on retry: '{current_value}' using selector: {selector}")
-                                        break
-                            if current_value:
-                                break
-                        except Exception:
-                            continue
-
-                if current_value and expected_city.lower() in current_value.lower():
-                    print(f"[VALIDATION_PASS] City selection validated: {current_value}")
-                    return {'success': True, 'message': f'City "{expected_city}" selected correctly'}
-                elif attempt == max_retries - 1:
-                    # Last attempt failed
-                    print(f"[VALIDATION_FAIL] City validation failed after {max_retries} attempts. Expected: '{expected_city}', Found: '{current_value}'")
-                    return {'success': False, 'message': f'Expected city "{expected_city}", but found "{current_value}"'}
-                
-        except Exception as e:
-            print(f"[VALIDATION_ERROR] City validation exception: {str(e)}")
-            return {'success': False, 'message': f'City validation error: {str(e)}'}
-
     def validate_date_selection(self, expected_date, xpath, element_name):
         """Validate that the correct date was selected"""
         try:
@@ -5086,33 +4877,6 @@ class SeleniumTestExecutor:
             
         except Exception as e:
             return {'success': False, 'message': f'Travel class validation error: {str(e)}'}
-
-    def validate_popup_closed(self):
-        """Validate that popup/modal was closed"""
-        try:
-            time.sleep(1)
-            
-            # Check for common popup indicators
-            popup_selectors = [
-                "//div[contains(@class,'modal') and contains(@style,'display: block')]",
-                "//div[contains(@class,'popup') and not(contains(@style,'display: none'))]",
-                f"//div[contains(text(),'{self.UI_LABEL_ADULTS}') or contains(text(),'{self.UI_LABEL_CHILDREN}')]//ancestor::div[contains(@class,'visible')]"
-            ]
-            
-            for selector in popup_selectors:
-                try:
-                    elements = self.driver.find_elements(By.XPATH, selector)
-                    visible_popups = [elem for elem in elements if elem.is_displayed()]
-                    if visible_popups:
-                        return {'success': False, 'message': 'Popup is still visible - not closed properly'}
-                except Exception:
-                    continue
-            
-            print(f"[VALIDATION_PASS] Popup closed successfully")
-            return {'success': True, 'message': 'Popup closed successfully'}
-            
-        except Exception as e:
-            return {'success': False, 'message': f'Popup validation error: {str(e)}'}
 
     def validate_click_action(self, xpath, element_name):
         """Validate that click action was successful"""

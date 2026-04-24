@@ -299,7 +299,7 @@ const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
                 <FolderOpen className="w-6 h-6 text-blue-600" />
                 <span>Project Management</span>
               </CardTitle>
-              <p className="text-gray-600 mt-2">Create and manage your test automation projects</p>
+              <p className="text-gray-600 mt-2">Create and manage automation projects for any web application</p>
             </div>
             <Dialog open={isCreateModalOpen} onOpenChange={setIsCreateModalOpen}>
               {!readOnlyMode && (

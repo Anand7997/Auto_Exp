@@ -17,9 +17,11 @@ from execution.executors.shared import (
 )
 
 import os
+import logging
+logger = logging.getLogger(__name__)
 
 class PlaywrightTestExecutor:
-    def __init__(self, enable_isolation=True, safe_field_interaction=True, server_execution=False, vnc_session=None, display_id=None):
+    def __init__(self, enable_isolation=True, safe_field_interaction=True, server_execution=False, vnc_session=None, display_id=None, site_plugin="base", enable_ai_healing=False):
         self.playwright: Playwright = None
         self.browser: Browser = None
         self.context: BrowserContext = None
@@ -33,6 +35,7 @@ class PlaywrightTestExecutor:
         self.server_execution = server_execution
         self.vnc_session = vnc_session
         self.display_id = display_id  # VNC-assigned display ID
+        self.enable_ai_healing = enable_ai_healing  # Flag to enable/disable AI-based healing
         
         # Set DISPLAY environment variable using VNC-assigned display
         if self.display_id:
@@ -53,6 +56,43 @@ class PlaywrightTestExecutor:
         print(f"[INIT] VNC session: {'AVAILABLE' if vnc_session else 'NONE'}")
         print(f"[INIT] Default wait timeout: {self.default_wait_timeout}s")
         print(f"[INIT] Default step timeout: {self.default_step_timeout}s")
+
+        self._explicit_site_plugin = str(site_plugin or "").strip()
+        self.site_plugin_name = "base"
+        self.plugin = None
+        self.legacy_select_actions = set()
+        self._configure_site_plugin(site_plugin=site_plugin)
+
+    def _configure_site_plugin(self, test_metadata=None, site_plugin=None):
+        from execution.plugins import get_plugin as _get_site_plugin, resolve_site_plugin
+
+        metadata = test_metadata or {}
+        metadata_site_plugin = str(metadata.get("site_plugin") or "").strip()
+        explicit_site_plugin = (
+            site_plugin
+            or metadata_site_plugin
+            or (self._explicit_site_plugin if self._explicit_site_plugin.lower() != "base" else "")
+        )
+        project_name = metadata.get("project_name")
+        if metadata_site_plugin.lower() == "base":
+            resolved_name = "base"
+        else:
+            resolved_name = resolve_site_plugin(
+                project_id=metadata.get("project_id"),
+                project_name=project_name,
+                explicit_site_plugin=explicit_site_plugin,
+            )
+
+        if self.plugin is not None and resolved_name == self.site_plugin_name:
+            return
+
+        self.site_plugin_name = resolved_name
+        self.plugin = _get_site_plugin(resolved_name)
+        self.legacy_select_actions = set(self.plugin.get_legacy_select_actions())
+        print(
+            f"[PLUGIN] Site plugin loaded: {self.plugin.name} "
+            f"(project={project_name or 'default'})"
+        )
 
     def clean_xpath(self, xpath):
         """Clean XPath to fix common syntax issues."""
@@ -96,7 +136,7 @@ class PlaywrightTestExecutor:
             with open(env_file, 'w') as f:
                 f.write("Browser=Chromium\n")
                 f.write("Platform=Windows\n")
-                f.write("Base_URL=https://www.ixigo.com\n")
+                f.write(f"Base_URL={os.getenv('BASE_URL', 'http://localhost')}\n")
                 f.write("Database=Quinnox_TestAutomation\n")
                 f.write("Framework=Playwright\n")
                 f.write(f"Test_Environment=Development\n")
@@ -316,6 +356,7 @@ class PlaywrightTestExecutor:
         
         if test_metadata:
             result.update(test_metadata)
+        self._configure_site_plugin(test_metadata=test_metadata)
         
         with allure.step(f"Execute test case: {testcase_name}"):
             allure.dynamic.title(testcase_name)
@@ -715,7 +756,7 @@ class PlaywrightTestExecutor:
 
     def normalize_action_type(self, action_type):
         """Normalize legacy action names to the shared supported action set."""
-        return shared_normalize_action_type(action_type)
+        return shared_normalize_action_type(action_type, self.legacy_select_actions)
 
     def _parse_smart_wait(self, test_data):
         raw = str(test_data or "").strip()
@@ -1379,70 +1420,70 @@ class PlaywrightTestExecutor:
     def debug_element_state(self, locator, element_name):
         """Debug method to check element state and properties"""
         try:
-            print(f"[DEBUG] Checking state of element '{element_name}'")
+            logger.debug(f"[DEBUG] Checking state of element '{element_name}'")
             
             # Check if element exists and is visible
             is_visible = locator.is_visible(timeout=2000)
-            print(f"[DEBUG] Element visible: {is_visible}")
+            logger.debug(f"[DEBUG] Element visible: {is_visible}")
             
             if is_visible:
                 # Check element properties
                 try:
                     is_enabled = locator.is_enabled(timeout=1000)
-                    print(f"[DEBUG] Element enabled: {is_enabled}")
+                    logger.debug(f"[DEBUG] Element enabled: {is_enabled}")
                 except:
-                    print(f"[DEBUG] Could not check if element is enabled")
+                    logger.debug(f"[DEBUG] Could not check if element is enabled")
                 
                 try:
                     is_editable = locator.is_editable(timeout=1000)
-                    print(f"[DEBUG] Element editable: {is_editable}")
+                    logger.debug(f"[DEBUG] Element editable: {is_editable}")
                 except:
-                    print(f"[DEBUG] Could not check if element is editable")
+                    logger.debug(f"[DEBUG] Could not check if element is editable")
                 
                 # Get element attributes
                 try:
                     tag_name = locator.evaluate("el => el.tagName")
-                    print(f"[DEBUG] Element tag: {tag_name}")
+                    logger.debug(f"[DEBUG] Element tag: {tag_name}")
                 except:
-                    print(f"[DEBUG] Could not get element tag")
+                    logger.debug(f"[DEBUG] Could not get element tag")
                 
                 try:
                     element_type = locator.evaluate("el => el.type")
-                    print(f"[DEBUG] Element type: {element_type}")
+                    logger.debug(f"[DEBUG] Element type: {element_type}")
                     
                     # Warn if we found a non-text input for city fields
                     if element_type in ['checkbox', 'radio', 'hidden', 'submit', 'button']:
                         print(f"[WARNING] Found non-text input type '{element_type}' for city field '{element_name}' - this may cause issues!")
                         
                 except:
-                    print(f"[DEBUG] Could not get element type")
+                    logger.debug(f"[DEBUG] Could not get element type")
                 
                 try:
                     placeholder = locator.evaluate("el => el.placeholder")
-                    print(f"[DEBUG] Element placeholder: {placeholder}")
+                    logger.debug(f"[DEBUG] Element placeholder: {placeholder}")
                 except:
-                    print(f"[DEBUG] Could not get element placeholder")
+                    logger.debug(f"[DEBUG] Could not get element placeholder")
                 
                 try:
                     readonly = locator.evaluate("el => el.readOnly")
-                    print(f"[DEBUG] Element readonly: {readonly}")
+                    logger.debug(f"[DEBUG] Element readonly: {readonly}")
                 except:
-                    print(f"[DEBUG] Could not check readonly status")
+                    logger.debug(f"[DEBUG] Could not check readonly status")
                 
                 try:
                     disabled = locator.evaluate("el => el.disabled")
-                    print(f"[DEBUG] Element disabled: {disabled}")
+                    logger.debug(f"[DEBUG] Element disabled: {disabled}")
                 except:
-                    print(f"[DEBUG] Could not check disabled status")
+                    logger.debug(f"[DEBUG] Could not check disabled status")
                 
                 try:
                     current_value = locator.evaluate("el => el.value")
-                    print(f"[DEBUG] Current value: '{current_value}'")
+                    logger.debug(f"[DEBUG] Current value: '{current_value}'")
                 except:
-                    print(f"[DEBUG] Could not get current value")
+                    logger.debug(f"[DEBUG] Could not get current value")
                     
         except Exception as e:
-            print(f"[DEBUG] Error during element state check: {str(e)}")
+            logger.debug(f"[DEBUG] Error during element state check: {str(e)}")
 
     def find_active_input_field(self, input_placeholder, element_name):
         """Find the active input field after clicking on a city selection element"""
@@ -1507,7 +1548,7 @@ class PlaywrightTestExecutor:
                             continue
                             
                 except Exception as e:
-                    print(f"[DEBUG] Input selector '{input_selector}' failed: {str(e)}")
+                    logger.debug(f"[DEBUG] Input selector '{input_selector}' failed: {str(e)}")
                     continue
             
             print(f"[INPUT_SEARCH] No active input field found for '{element_name}'")
@@ -1565,7 +1606,7 @@ class PlaywrightTestExecutor:
                             continue
                             
                 except Exception as e:
-                    print(f"[DEBUG] Near selector '{selector}' failed: {str(e)}")
+                    logger.debug(f"[DEBUG] Near selector '{selector}' failed: {str(e)}")
                     continue
             
             print(f"[NEAR_INPUT] No input field found near clicked element")
@@ -1611,7 +1652,7 @@ class PlaywrightTestExecutor:
                             continue
                             
                 except Exception as e:
-                    print(f"[DEBUG] Fallback selector '{selector}' failed: {str(e)}")
+                    logger.debug(f"[DEBUG] Fallback selector '{selector}' failed: {str(e)}")
                     continue
             
             print(f"[FALLBACK_INPUT] No visible input field found")
@@ -1729,7 +1770,7 @@ class PlaywrightTestExecutor:
                         print(f"[SUCCESS] Clicked exact match suggestion using: {selector}")
                         return True
                 except Exception as e:
-                    print(f"[DEBUG] Exact match selector '{selector}' failed: {str(e)}")
+                    logger.debug(f"[DEBUG] Exact match selector '{selector}' failed: {str(e)}")
                     continue
             
             # Strategy 2: Try partial match with first few characters
@@ -1749,7 +1790,7 @@ class PlaywrightTestExecutor:
                         print(f"[SUCCESS] Clicked partial match suggestion using: {selector}")
                         return True
                 except Exception as e:
-                    print(f"[DEBUG] Partial match selector '{selector}' failed: {str(e)}")
+                    logger.debug(f"[DEBUG] Partial match selector '{selector}' failed: {str(e)}")
                     continue
             
             # Strategy 3: Keyboard navigation (Arrow Down + Enter)
@@ -1761,7 +1802,7 @@ class PlaywrightTestExecutor:
                 print(f"[SUCCESS] Used keyboard navigation for city selection")
                 return True
             except Exception as e:
-                print(f"[DEBUG] Keyboard navigation failed: {str(e)}")
+                logger.debug(f"[DEBUG] Keyboard navigation failed: {str(e)}")
             
             # Strategy 4: Try clicking first visible suggestion
             try:
@@ -1784,7 +1825,7 @@ class PlaywrightTestExecutor:
                         continue
                         
             except Exception as e:
-                print(f"[DEBUG] First suggestion click failed: {str(e)}")
+                logger.debug(f"[DEBUG] First suggestion click failed: {str(e)}")
             
             # Strategy 5: Final fallback - just press Enter
             try:
@@ -1793,7 +1834,7 @@ class PlaywrightTestExecutor:
                 print(f"[FALLBACK] Pressed Enter as final fallback")
                 return True
             except Exception as e:
-                print(f"[DEBUG] Final Enter fallback failed: {str(e)}")
+                logger.debug(f"[DEBUG] Final Enter fallback failed: {str(e)}")
             
             return False
             
@@ -1872,7 +1913,7 @@ class PlaywrightTestExecutor:
                     try:
                         element_type = clickable_locator.evaluate("el => el.type")
                         if element_type in ['checkbox', 'radio']:
-                            print(f"[DEBUG] Skipping clickable element with type '{element_type}' from selector: {selector}")
+                            logger.debug(f"[DEBUG] Skipping clickable element with type '{element_type}' from selector: {selector}")
                             continue
                     except:
                         pass  # If we can't check type, proceed anyway
@@ -1880,22 +1921,22 @@ class PlaywrightTestExecutor:
                     print(f"[INFO] Found clickable element using selector: {selector}")
                     break
             except Exception as e:
-                print(f"[DEBUG] Selector '{selector}' failed: {str(e)}")
+                logger.debug(f"[DEBUG] Selector '{selector}' failed: {str(e)}")
                 continue
         
         if not clickable_locator:
             # Debug: Print page title and URL for troubleshooting
-            print(f"[DEBUG] Current page title: {self.page.title()}")
-            print(f"[DEBUG] Current page URL: {self.page.url}")
+            logger.debug(f"[DEBUG] Current page title: {self.page.title()}")
+            logger.debug(f"[DEBUG] Current page URL: {self.page.url}")
             
             # Try to find any input elements on the page for debugging
             all_inputs = self._locator('xpath=//input').all()
-            print(f"[DEBUG] Found {len(all_inputs)} input elements on the page")
+            logger.debug(f"[DEBUG] Found {len(all_inputs)} input elements on the page")
             for i, input_elem in enumerate(all_inputs[:5]):  # Show first 5 inputs
                 try:
                     placeholder = input_elem.get_attribute('placeholder')
                     class_name = input_elem.get_attribute('class')
-                    print(f"[DEBUG] Input {i+1}: placeholder='{placeholder}', class='{class_name}'")
+                    logger.debug(f"[DEBUG] Input {i+1}: placeholder='{placeholder}', class='{class_name}'")
                 except:
                     pass
             

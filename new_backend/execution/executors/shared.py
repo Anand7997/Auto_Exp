@@ -11,13 +11,6 @@ from typing import List, Optional
 _XPATH_CONCATENATED_WITH_INDEX = re.compile(r"^//[^(\s]+\s+\((//[^)]+)\)\[(\d+)\]$")
 _XPATH_CONCATENATED_SIMPLE = re.compile(r"^//[^(\s]+\s+\((//[^)]+)\)$")
 
-_LEGACY_SELECT_ACTIONS = {
-    "CLICK_AND_SELECT_DATE",
-    "CLICK_QUICK_DATE",
-    "CLICK_BUS_QUICK_DATE",
-    "CLICK_AND_SELECT_AGE",
-}
-
 _ACTION_ALIAS_MAP = {
     "DOUBLECLICK": "DOUBLE_CLICK",
     "RIGHTCLICK": "RIGHT_CLICK",
@@ -195,14 +188,17 @@ def clean_xpath(xpath: Optional[str]) -> Optional[str]:
         return xpath
 
 
-def normalize_action_type(action_type: Optional[str]) -> str:
+def normalize_action_type(
+    action_type: Optional[str],
+    legacy_select_actions: Optional[set[str]] = None,
+) -> str:
     """Normalize legacy action names to the current shared action set."""
     raw = (action_type or "").upper().strip()
     normalized = re.sub(r"[\s\-/]+", "_", raw)
     normalized = normalized.replace("&", "_&_")
     normalized = re.sub(r"_+", "_", normalized).strip("_")
 
-    if normalized in _LEGACY_SELECT_ACTIONS:
+    if normalized in (legacy_select_actions or set()):
         return "CLICK_AND_SELECT"
 
     return _ACTION_ALIAS_MAP.get(normalized, normalized)

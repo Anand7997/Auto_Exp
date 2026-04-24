@@ -5,6 +5,7 @@ Phase 4 – AI-assisted authoring & maintenance.
 2. AI locator healing with confidence scoring
 3. AI failure triage (root-cause classification)
 4. AI suggestions for impacted tests after UI changes
+5. AI test case generation from requirement text, optionally enriched by screenshot OCR
 """
 
 from __future__ import annotations
@@ -18,12 +19,41 @@ from typing import Any
 from ai.service import (
     AIServiceError,
     create_chat_completion,
+    generate_test_value,
     get_brd_runtime_config,
 )
 from common.db import get_db_connection
 from common.runtime_helpers import format_timestamp
 
 logger = logging.getLogger(__name__)
+_vision_service = None
+_STEP_ACTIONS = {"NAVIGATE", "CLICK", "TYPE", "SELECT", "VERIFY", "WAIT", "SCROLL"}
+_POSITIONAL_INDEXES = {
+    "first": 1,
+    "1st": 1,
+    "one": 1,
+    "second": 2,
+    "2nd": 2,
+    "two": 2,
+    "third": 3,
+    "3rd": 3,
+    "three": 3,
+    "fourth": 4,
+    "4th": 4,
+    "four": 4,
+    "fifth": 5,
+    "5th": 5,
+    "five": 5,
+}
+
+
+def _get_vision_service():
+    global _vision_service
+    if _vision_service is None:
+        from ai.vision_service import VisionService
+
+        _vision_service = VisionService()
+    return _vision_service
 
 
 # ---------------------------------------------------------------------------
@@ -128,7 +158,263 @@ RULES:
 
 
 # ---------------------------------------------------------------------------
-# 1b. AI Requirement & Feasibility Analysis
+# 1a. Vision-enhanced Test Case Generation
+# ---------------------------------------------------------------------------
+
+def ai_generate_test_case(
+    *,
+    requirement: str,
+    screenshot: str | None = None,
+    selected_model: str | None = None,
+) -> dict[str, Any]:
+    """Generate a structured test case from requirement text and optional screenshot OCR."""
+    requirement = str(requirement or "").strip()
+    if not requirement:
+        raise AIServiceError("Requirement is required")
+
+    runtime_config = get_brd_runtime_config(selected_model)
+    vision_analysis: dict[str, Any] | None = None
+    vision_warning = ""
+
+    if screenshot:
+        try:
+            vision_analysis = _get_vision_service().analyze_screenshot_base64(str(screenshot))
+        except Exception as exc:
+            vision_warning = str(exc)
+            logger.warning("Screenshot analysis skipped: %s", exc)
+
+    system_prompt = (
+        "You are a senior QA test designer. Generate one practical, automation-ready "
+        "test case from a requirement. If screenshot observations are provided, use them "
+        "to improve page names, UI elements, validation points, and expected results. "
+        "Return valid JSON only."
+    )
+
+    screenshot_context = (
+        json.dumps(vision_analysis, ensure_ascii=True, default=str)[:4000]
+        if vision_analysis
+        else "No usable screenshot analysis was provided."
+    )
+
+    user_prompt = f"""
+Requirement:
+{requirement[:6000]}
+
+Screenshot observations:
+{screenshot_context}
+
+OUTPUT JSON SHAPE:
+{{
+  "name": "Short test case name",
+  "description": "What this test validates",
+  "priority": "High|Medium|Low",
+  "type": "positive|negative|boundary|validation|regression",
+  "preconditions": ["Required setup or state"],
+  "test_steps": [
+    {{
+      "step_no": 1,
+      "step_description": "Clear human-readable step",
+      "page": "Page or screen name",
+      "element_name": "UI element if applicable",
+      "action_type": "NAVIGATE|CLICK|TYPE|SELECT|VERIFY|WAIT|SCROLL",
+      "test_data": "Input value if applicable",
+      "expected_result": "Observable pass/fail outcome"
+    }}
+  ],
+  "expected_result": "Overall expected outcome",
+  "automation_notes": ["Selector, data, timing, or assertion guidance"]
+}}
+
+RULES:
+1. Return valid JSON only.
+2. Produce exactly one test case.
+3. Include 3 to 8 meaningful steps.
+4. Use screenshot text only as supporting evidence; do not invent credentials, URLs, or hidden business rules.
+5. Keep every expected result observable and testable.
+"""
+
+    try:
+        raw = create_chat_completion(
+            system_prompt,
+            user_prompt,
+            max_tokens=2200,
+            selected_model=selected_model,
+        )
+        parsed = _extract_json(raw)
+        steps = parsed.get("test_steps")
+        if not isinstance(steps, list):
+            steps = []
+
+        normalized_steps: list[dict[str, Any]] = []
+        for idx, step in enumerate(steps[:8], start=1):
+            if not isinstance(step, dict):
+                continue
+            normalized_steps.append({
+                "step_no": int(step.get("step_no") or idx),
+                "step_description": str(step.get("step_description") or "").strip(),
+                "page": str(step.get("page") or "").strip(),
+                "element_name": str(step.get("element_name") or "").strip(),
+                "action_type": _normalize_choice(
+                    step.get("action_type"),
+                    {"navigate", "click", "type", "select", "verify", "wait", "scroll"},
+                    "verify",
+                ).upper(),
+                "test_data": str(step.get("test_data") or "").strip(),
+                "expected_result": str(step.get("expected_result") or "").strip(),
+            })
+
+        if not normalized_steps:
+            raise AIServiceError("AI did not return any test steps")
+
+        return {
+            "test_case": {
+                "name": str(parsed.get("name") or "Generated Test Case").strip(),
+                "description": str(parsed.get("description") or "").strip(),
+                "priority": _normalize_choice(parsed.get("priority"), {"high", "medium", "low"}, "medium").title(),
+                "type": _normalize_choice(
+                    parsed.get("type"),
+                    {"positive", "negative", "boundary", "validation", "regression"},
+                    "positive",
+                ),
+                "preconditions": _string_list(parsed.get("preconditions")),
+                "test_steps": normalized_steps,
+                "expected_result": str(parsed.get("expected_result") or "").strip(),
+                "automation_notes": _string_list(parsed.get("automation_notes")),
+            },
+            "used_vision": bool(vision_analysis),
+            "vision_warning": vision_warning,
+            "vision_analysis": vision_analysis,
+            "model_used": runtime_config.model,
+        }
+    except AIServiceError:
+        raise
+    except Exception as exc:
+        logger.exception("AI test case generation failed")
+        raise AIServiceError(f"Test case generation failed: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# 1b. AI Test Step Generation for Workflow Orchestration
+# ---------------------------------------------------------------------------
+
+def ai_generate_test_steps(
+    *,
+    prompt: str,
+    project_name: str = "",
+    module_name: str = "",
+    testcase_name: str = "",
+    known_page_objects: list[dict[str, Any]] | None = None,
+    selected_model: str | None = None,
+    source_label: str = "Natural language prompt",
+) -> dict[str, Any]:
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        raise AIServiceError("Prompt is required to generate test steps")
+
+    runtime_config = get_brd_runtime_config(selected_model)
+    catalog = known_page_objects or []
+    catalog_summary = _summarize_page_object_catalog(catalog)
+
+    system_prompt = (
+        "You are a senior QA automation architect. Convert requirements into automation-ready "
+        "test steps that can be persisted directly into a test-step repository. Reuse the supplied "
+        "page and object names whenever possible. Return valid JSON only."
+    )
+
+    user_prompt = f"""
+Project: {project_name or "Unknown"}
+Module: {module_name or "Unknown"}
+Test Case: {testcase_name or "Unknown"}
+Input Source: {source_label}
+
+KNOWN PAGE OBJECT REPOSITORY:
+{catalog_summary}
+
+REQUIREMENT / INSTRUCTIONS:
+{_compact_requirement_text(prompt, limit=9000)}
+
+OUTPUT JSON:
+{{
+  "steps": [
+    {{
+      "step_no": 1,
+      "test_step_description": "Human-readable action",
+      "page": "Page name from repository when possible",
+      "element_name": "Object name from repository when possible",
+      "action_type": "NAVIGATE|CLICK|TYPE|SELECT|VERIFY|WAIT|SCROLL",
+      "values": "Input or selection value when applicable",
+      "expected_result": "Observable result",
+      "assertion_type": "Optional assertion label",
+      "secondary_action": "Optional follow-up action",
+      "secondary_value": "Optional follow-up value",
+      "positional_hint": "first|second|third|4th|5th or empty",
+      "confidence": 0.84
+    }}
+  ],
+  "warnings": ["Optional warning"],
+  "confidence_score": 0.81
+}}
+
+RULES:
+1. Return valid JSON only.
+2. Generate 3 to 10 steps.
+3. Prefer page and object names from the KNOWN PAGE OBJECT REPOSITORY.
+4. When the step refers to repeated UI elements, set positional_hint.
+5. Keep expected_result observable and concise.
+6. Do not invent hidden credentials or business rules.
+7. action_type must be one of: NAVIGATE, CLICK, TYPE, SELECT, VERIFY, WAIT, SCROLL.
+"""
+
+    try:
+        raw = create_chat_completion(
+            system_prompt,
+            user_prompt,
+            max_tokens=2800,
+            selected_model=selected_model,
+        )
+        parsed = _extract_json(raw)
+        raw_steps = parsed.get("steps", [])
+        if not isinstance(raw_steps, list):
+            raw_steps = []
+
+        normalized_steps = _normalize_generated_steps(
+            raw_steps,
+            known_page_objects=catalog,
+            selected_model=selected_model,
+        )
+        if not normalized_steps:
+            raise AIServiceError("AI did not return any usable test steps")
+
+        warnings = _string_list(parsed.get("warnings"))
+        if not catalog:
+            warnings.append("No page-object repository entries were available, so locator enrichment was limited.")
+        elif any(not str(step.get("xpath") or "").strip() for step in normalized_steps):
+            warnings.append("Some steps could not be matched to a stored page object and may need locator review.")
+
+        raw_confidence = parsed.get("confidence_score")
+        if isinstance(raw_confidence, (int, float)):
+            confidence_score = max(0.0, min(1.0, float(raw_confidence)))
+        else:
+            confidence_score = round(
+                sum(float(step.get("confidence") or 0.0) for step in normalized_steps) / len(normalized_steps),
+                4,
+            )
+
+        return {
+            "steps": normalized_steps,
+            "warnings": list(dict.fromkeys(warnings)),
+            "confidence_score": confidence_score,
+            "model_used": runtime_config.model,
+        }
+    except AIServiceError:
+        raise
+    except Exception as exc:
+        logger.exception("AI test step generation failed")
+        raise AIServiceError(f"Test step generation failed: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# 1c. AI Requirement & Feasibility Analysis
 # ---------------------------------------------------------------------------
 
 def ai_analyze_requirement_feasibility(
@@ -633,6 +919,366 @@ RULES:
 # ---------------------------------------------------------------------------
 # Utility
 # ---------------------------------------------------------------------------
+
+def _normalize_generated_steps(
+    raw_steps: list[Any],
+    *,
+    known_page_objects: list[dict[str, Any]],
+    selected_model: str | None = None,
+) -> list[dict[str, Any]]:
+    normalized_steps: list[dict[str, Any]] = []
+    for idx, step in enumerate(raw_steps[:12], start=1):
+        if not isinstance(step, dict):
+            continue
+
+        description = str(step.get("test_step_description") or step.get("description") or "").strip()
+        if not description:
+            continue
+
+        page = str(step.get("page") or "").strip()
+        element_name = str(step.get("element_name") or "").strip()
+        action_type = _infer_action_type(step.get("action_type"), description)
+        positional_hint = _normalize_positional_hint(
+            step.get("positional_hint") or _infer_positional_hint(description, element_name)
+        )
+        match = _match_page_object(
+            known_page_objects,
+            page_name=page,
+            element_name=element_name,
+            step_description=description,
+            action_type=action_type,
+        )
+
+        browser_url = ""
+        xpath = str(step.get("xpath") or "").strip()
+        if match:
+            page = str(match.get("page_name") or page).strip()
+            browser_url = str(match.get("browser_url") or "").strip()
+            if not element_name and not bool(match.get("is_browser")):
+                element_name = str(match.get("object_name") or "").strip()
+            if bool(match.get("is_browser")) and action_type == "NAVIGATE":
+                element_name = "BROWSER"
+            if not xpath:
+                xpath = str(match.get("xpath") or "").strip()
+
+        if positional_hint and xpath:
+            xpath = _apply_positional_hint_to_xpath(xpath, positional_hint)
+
+        values = str(step.get("values") or step.get("value") or "").strip()
+        if not values:
+            values = _derive_step_value(
+                description=description,
+                element_name=element_name,
+                action_type=action_type,
+                page=page,
+                browser_url=browser_url,
+                selected_model=selected_model,
+            )
+
+        expected_result = str(step.get("expected_result") or "").strip()
+        if not expected_result:
+            expected_result = _derive_expected_result(
+                description=description,
+                action_type=action_type,
+                page=page,
+                element_name=element_name,
+                values=values,
+            )
+
+        assertion_type = str(step.get("assertion_type") or "").strip()
+        if not assertion_type and action_type == "VERIFY":
+            assertion_type = "VISIBLE"
+
+        confidence = _derive_step_confidence(
+            raw_confidence=step.get("confidence"),
+            page=page,
+            element_name=element_name,
+            xpath=xpath,
+            action_type=action_type,
+            values=values,
+        )
+
+        normalized_steps.append({
+            "step_no": int(step.get("step_no") or idx),
+            "test_step_description": description,
+            "page": page,
+            "element_name": element_name,
+            "action_type": action_type,
+            "assertion_type": assertion_type,
+            "secondary_action": str(step.get("secondary_action") or "").strip() or None,
+            "secondary_value": str(step.get("secondary_value") or "").strip() or None,
+            "xpath": xpath,
+            "values": values,
+            "expected_result": expected_result,
+            "confidence": confidence,
+            "positional_hint": positional_hint,
+        })
+
+    return normalized_steps
+
+
+def _summarize_page_object_catalog(page_objects: list[dict[str, Any]]) -> str:
+    if not page_objects:
+        return "No saved pages or objects were provided."
+
+    grouped: dict[str, list[str]] = {}
+    browser_pages: dict[str, str] = {}
+    for item in page_objects[:250]:
+        page_name = str(item.get("page_name") or "").strip()
+        object_name = str(item.get("object_name") or "").strip()
+        if not page_name:
+            continue
+        if str(item.get("browser_url") or "").strip():
+            browser_pages[page_name] = str(item.get("browser_url") or "").strip()
+        if object_name and object_name != "BROWSER":
+            grouped.setdefault(page_name, [])
+            if object_name not in grouped[page_name]:
+                grouped[page_name].append(object_name)
+
+    parts: list[str] = []
+    for page_name in sorted(set(grouped) | set(browser_pages)):
+        objects = grouped.get(page_name, [])
+        browser_url = browser_pages.get(page_name)
+        browser_text = f" Browser URL: {browser_url}." if browser_url else ""
+        object_text = ", ".join(objects[:10]) if objects else "No named objects"
+        parts.append(f"- {page_name}:{browser_text} Objects: {object_text}")
+    return "\n".join(parts[:60])
+
+
+def _match_page_object(
+    known_page_objects: list[dict[str, Any]],
+    *,
+    page_name: str,
+    element_name: str,
+    step_description: str,
+    action_type: str,
+) -> dict[str, Any] | None:
+    if not known_page_objects:
+        return None
+
+    normalized_page = _normalize_lookup_key(page_name)
+    normalized_element = _normalize_lookup_key(element_name)
+    description_tokens = _tokenize_for_lookup(f"{element_name} {step_description}")
+
+    candidates: list[tuple[int, dict[str, Any]]] = []
+    for item in known_page_objects:
+        candidate_page = str(item.get("page_name") or "").strip()
+        candidate_object = str(item.get("object_name") or "").strip()
+        is_browser = bool(item.get("is_browser"))
+        if action_type == "NAVIGATE" and not is_browser:
+            continue
+        if action_type != "NAVIGATE" and is_browser:
+            continue
+
+        score = 0
+        page_key = _normalize_lookup_key(candidate_page)
+        object_key = _normalize_lookup_key(candidate_object)
+        object_tokens = _tokenize_for_lookup(candidate_object)
+
+        if normalized_page and page_key == normalized_page:
+            score += 9
+        elif normalized_page and normalized_page in page_key:
+            score += 6
+        elif not normalized_page and any(token in _tokenize_for_lookup(candidate_page) for token in description_tokens):
+            score += 3
+
+        if normalized_element and object_key == normalized_element:
+            score += 12
+        elif normalized_element and (normalized_element in object_key or object_key in normalized_element):
+            score += 8
+
+        overlap = len(description_tokens & object_tokens)
+        score += min(overlap * 2, 6)
+
+        if action_type == "NAVIGATE" and score >= 3:
+            score += 4
+
+        if score > 0:
+            candidates.append((score, item))
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    best_score, best_match = candidates[0]
+    return best_match if best_score >= 5 else None
+
+
+def _infer_action_type(raw_action: Any, description: str) -> str:
+    normalized = str(raw_action or "").strip().upper()
+    if normalized in _STEP_ACTIONS:
+        return normalized
+
+    lowered = description.lower()
+    if any(keyword in lowered for keyword in ["open ", "launch ", "navigate", "go to", "visit "]):
+        return "NAVIGATE"
+    if any(keyword in lowered for keyword in ["enter ", "type ", "input ", "fill "]):
+        return "TYPE"
+    if any(keyword in lowered for keyword in ["select ", "choose ", "pick "]):
+        return "SELECT"
+    if any(keyword in lowered for keyword in ["verify", "validate", "assert", "check", "ensure"]):
+        return "VERIFY"
+    if "wait" in lowered:
+        return "WAIT"
+    if "scroll" in lowered:
+        return "SCROLL"
+    return "CLICK"
+
+
+def _infer_positional_hint(description: str, element_name: str) -> str:
+    text = f"{description} {element_name}".lower()
+    for token, index in _POSITIONAL_INDEXES.items():
+        if re.search(rf"\b{re.escape(token)}\b", text):
+            return token if index > 3 else {1: "first", 2: "second", 3: "third"}[index]
+
+    match = re.search(r"\b(\d+)(?:st|nd|rd|th)\b", text)
+    if match:
+        return match.group(0)
+    return ""
+
+
+def _normalize_positional_hint(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    if text in _POSITIONAL_INDEXES:
+        index = _POSITIONAL_INDEXES[text]
+        return {1: "first", 2: "second", 3: "third"}.get(index, text)
+    return text
+
+
+def _positional_hint_to_index(positional_hint: str) -> int | None:
+    if not positional_hint:
+        return None
+    lowered = positional_hint.lower().strip()
+    if lowered in _POSITIONAL_INDEXES:
+        return _POSITIONAL_INDEXES[lowered]
+    match = re.search(r"(\d+)", lowered)
+    if match:
+        return max(1, int(match.group(1)))
+    return None
+
+
+def _apply_positional_hint_to_xpath(xpath: str, positional_hint: str) -> str:
+    index = _positional_hint_to_index(positional_hint)
+    cleaned = str(xpath or "").strip()
+    if not index or not cleaned or cleaned.upper() == "N/A":
+        return cleaned
+    if re.search(r"\)\[\d+\]$", cleaned):
+        return cleaned
+    return f"({cleaned})[{index}]"
+
+
+def _derive_step_value(
+    *,
+    description: str,
+    element_name: str,
+    action_type: str,
+    page: str,
+    browser_url: str,
+    selected_model: str | None = None,
+) -> str:
+    if action_type == "NAVIGATE":
+        extracted_url = re.search(r"https?://\S+", description)
+        if extracted_url:
+            return extracted_url.group(0).rstrip(".,)")
+        return browser_url
+
+    if action_type not in {"TYPE", "SELECT"}:
+        return ""
+
+    hint = f"{element_name} {description}".lower()
+    heuristic_pairs = [
+        (["email"], "qa.talyst@example.com"),
+        (["password", "passcode"], "P@ssw0rd!"),
+        (["otp", "one time password"], "123456"),
+        (["phone", "mobile"], "9876543210"),
+        (["pin", "zipcode", "postal"], "560001"),
+        (["date"], "2026-05-15"),
+        (["origin", "from city", "departure"], "Bengaluru"),
+        (["destination", "to city", "arrival"], "Mumbai"),
+        (["search"], "automation sample"),
+        (["name", "full name"], "QA Talyst User"),
+        (["username", "user id"], "qa.talyst.user"),
+        (["count", "quantity", "traveller", "passenger", "adult"], "2"),
+        (["amount", "price", "fare"], "1000"),
+        (["code"], "AUTO123"),
+    ]
+    for keywords, value in heuristic_pairs:
+        if any(keyword in hint for keyword in keywords):
+            return value
+
+    try:
+        value, _model = generate_test_value(
+            element_name=element_name,
+            test_step_description=description,
+            action_type=action_type,
+            page=page,
+            selected_model=selected_model,
+        )
+        return value
+    except Exception:
+        return ""
+
+
+def _derive_expected_result(
+    *,
+    description: str,
+    action_type: str,
+    page: str,
+    element_name: str,
+    values: str,
+) -> str:
+    target = element_name or page or "the application"
+    if action_type == "NAVIGATE":
+        return f"{page or 'The target page'} opens successfully."
+    if action_type == "TYPE":
+        value_text = f'"{values}" ' if values else ""
+        return f"{value_text}is entered into {target}."
+    if action_type == "SELECT":
+        value_text = f'"{values}" ' if values else ""
+        return f"{value_text}is selected for {target}."
+    if action_type == "VERIFY":
+        return f"The expected state for {target} is visible and matches the requirement."
+    if action_type == "WAIT":
+        return f"{target} is ready for the next automation step."
+    if action_type == "SCROLL":
+        return f"The relevant section containing {target} is visible."
+    if description:
+        return f"{target} responds correctly after the action is performed."
+    return "The step completes successfully."
+
+
+def _derive_step_confidence(
+    *,
+    raw_confidence: Any,
+    page: str,
+    element_name: str,
+    xpath: str,
+    action_type: str,
+    values: str,
+) -> float:
+    if isinstance(raw_confidence, (int, float)):
+        return round(max(0.0, min(1.0, float(raw_confidence))), 4)
+
+    confidence = 0.52
+    if page:
+        confidence += 0.12
+    if element_name:
+        confidence += 0.14
+    if xpath:
+        confidence += 0.14
+    if action_type in {"TYPE", "SELECT", "NAVIGATE"} and values:
+        confidence += 0.08
+    return round(min(confidence, 0.97), 4)
+
+
+def _normalize_lookup_key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
+
+
+def _tokenize_for_lookup(value: Any) -> set[str]:
+    return {token for token in _normalize_lookup_key(value).split() if token}
 
 def _extract_json(raw_text: str) -> dict[str, Any]:
     cleaned = str(raw_text or "").strip()

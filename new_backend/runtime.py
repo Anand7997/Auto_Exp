@@ -25,11 +25,21 @@ from ai.service import AIServiceError, create_chat_completion, get_brd_runtime_c
 from auth import repository as auth_repository
 from auth import service as auth_service
 from common.auth_context import get_current_user, get_current_user_email
-from common.db import check_db_connection, get_db_connection as shared_get_db_connection
+from common.db import (
+    check_db_connection,
+    ensure_teststeps_table,
+    fetch_legacy_teststeps_table,
+    fetch_teststeps_for_testcase,
+    get_db_connection as shared_get_db_connection,
+    insert_teststep,
+    replace_teststeps_for_testcase,
+)
 from common.types import ExecutionRequest
 from config import get_settings
 from execution.orchestrator import ExecutionOrchestrator
 from extensions import socketio
+import logging
+logger = logging.getLogger(__name__)
 try:
     from execution_log_analysis import analyzer as execution_log_analyzer
 except Exception as execution_analyzer_import_error:
@@ -184,12 +194,12 @@ def generate_testcase_id(project_name: str, module_name: str, testcase_name: str
     tc_part = sanitize_id_component(testcase_name)
     
     # Debug: Print the sanitized parts
-    print(f"[DEBUG] Generating ID for: {project_name} -> {proj_part}, {module_name} -> {mod_part}, {testcase_name} -> {tc_part}")
+    logger.debug(f"[DEBUG] Generating ID for: {project_name} -> {proj_part}, {module_name} -> {mod_part}, {testcase_name} -> {tc_part}")
     
     # Get the next sequence number for this PROJECT-MODULE combination (regardless of test case name)
     # Use exact prefix matching to avoid false matches like IRCTC_Trains matching IRCTC_Train
     exact_prefix = f"{proj_part}_{mod_part}_"
-    print(f"[DEBUG] Looking for existing IDs with exact prefix: {exact_prefix}")
+    logger.debug(f"[DEBUG] Looking for existing IDs with exact prefix: {exact_prefix}")
     
     cursor.execute("""
         SELECT testcase_id FROM [dbo].[TestCases]
@@ -211,7 +221,7 @@ def generate_testcase_id(project_name: str, module_name: str, testcase_name: str
             if re.match(r'^.+_TC\d+$', remaining):
                 existing_ids.append(row)
     
-    print(f"[DEBUG] Found {len(all_matching_ids)} potential matches, {len(existing_ids)} exact matches")
+    logger.debug(f"[DEBUG] Found {len(all_matching_ids)} potential matches, {len(existing_ids)} exact matches")
     
     if existing_ids:
         # Extract all TC numbers from existing test cases in this project-module
@@ -238,21 +248,21 @@ def generate_testcase_id(project_name: str, module_name: str, testcase_name: str
                     # Found a gap, use this number
                     break
             
-            print(f"[DEBUG] Found {len(existing_ids)} existing test cases in {proj_part}_{mod_part}")
-            print(f"[DEBUG] Existing TC numbers: {existing_numbers}")
-            print(f"[DEBUG] Next available TC number: TC{next_num:03d}")
+            logger.debug(f"[DEBUG] Found {len(existing_ids)} existing test cases in {proj_part}_{mod_part}")
+            logger.debug(f"[DEBUG] Existing TC numbers: {existing_numbers}")
+            logger.debug(f"[DEBUG] Next available TC number: TC{next_num:03d}")
         else:
             next_num = 1
         
-        print(f"[DEBUG] Generating TC{next_num:03d}")
+        logger.debug(f"[DEBUG] Generating TC{next_num:03d}")
     else:
         # No existing test cases in this project-module, start with TC001
         next_num = 1
-        print(f"[DEBUG] No existing test cases found in {proj_part}_{mod_part}, generating TC{next_num:03d}")
+        logger.debug(f"[DEBUG] No existing test cases found in {proj_part}_{mod_part}, generating TC{next_num:03d}")
     
     # Generate the ID in format: projectname_modulename_testcasename_TC001
     testcase_id = f"{proj_part}_{mod_part}_{tc_part}_TC{next_num:03d}"
-    print(f"[DEBUG] Generated testcase_id: {testcase_id}")
+    logger.debug(f"[DEBUG] Generated testcase_id: {testcase_id}")
     return testcase_id
 
 def generate_testrun_id(suite_type: str, testcase_name: str, conn=None) -> str:
@@ -292,13 +302,12 @@ def generate_result_id(testcase_id: str, testrun_id: str) -> str:
 
 
 def migrate_test_steps(source_testcase_name: str, target_testcase_name: str, conn) -> bool:
-    """Migrate test steps from source test case to target test case"""
+    """Copy test steps into the consolidated TestSteps table."""
     try:
         cursor = conn.cursor()
-        
-        # Get project and module info for both source and target test cases
+
         cursor.execute("""
-            SELECT tc.name, COALESCE(p1.name, p2.name, 'Unknown') as project_name,
+            SELECT tc.id, tc.name, COALESCE(p1.name, p2.name, 'Unknown') as project_name,
                    COALESCE(m.module_name, 'Unknown') as module_name
             FROM TestCases tc
             LEFT JOIN Modules m ON tc.module_id = m.id
@@ -308,71 +317,36 @@ def migrate_test_steps(source_testcase_name: str, target_testcase_name: str, con
         """, (source_testcase_name, target_testcase_name))
 
         testcase_metadata = cursor.fetchall()
-        metadata_dict = {row[0]: (row[1], row[2]) for row in testcase_metadata}
+        metadata_dict = {
+            row[1]: {
+                "id": row[0],
+                "project_name": row[2],
+                "module_name": row[3],
+            }
+            for row in testcase_metadata
+        }
 
-        # Generate table names using project/module info
-        if source_testcase_name in metadata_dict:
-            source_proj, source_mod = metadata_dict[source_testcase_name]
-            source_table = generate_unique_table_name(source_proj, source_mod, source_testcase_name)
-        else:
-            source_table = sanitize_table_name(source_testcase_name)
-
-        if target_testcase_name in metadata_dict:
-            target_proj, target_mod = metadata_dict[target_testcase_name]
-            target_table = generate_unique_table_name(target_proj, target_mod, target_testcase_name)
-        else:
-            target_table = sanitize_table_name(target_testcase_name)
-        
-        print(f"[MIGRATE] Copying test steps from {source_table} to {target_table}")
-        
-        # Check if source table exists
-        cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'", (source_table,))
-        if cursor.fetchone()[0] == 0:
-            print(f"[ERROR] Source table '{source_table}' does not exist")
+        source_meta = metadata_dict.get(source_testcase_name)
+        target_meta = metadata_dict.get(target_testcase_name)
+        if not source_meta or not target_meta:
+            print(f"[ERROR] Missing source/target testcase metadata for migration")
             return False
-        
-        # Create target table if it doesn't exist
-        cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'", (target_table,))
-        if cursor.fetchone()[0] == 0:
-            cursor.execute(f"""
-                CREATE TABLE [{target_table}] (
-                    id INT IDENTITY(1,1) PRIMARY KEY,
-                    tc_id NVARCHAR(MAX),
-                    step_no INT,
-                    test_step_description NVARCHAR(MAX),
-                    element_name NVARCHAR(MAX),
-                    action_type NVARCHAR(MAX),
-                    xpath NVARCHAR(MAX),
-                    [values] NVARCHAR(MAX),
-                    expected_result NVARCHAR(MAX),
-                    actual_result NVARCHAR(MAX),
-                    status NVARCHAR(20) DEFAULT 'Not Executed',
-                    page NVARCHAR(MAX) NULL
-                )
-            """)
-        ensure_test_steps_columns_unlimited(cursor, target_table)
-        
-        # Get the proper testcase_id for the target test case
-        cursor.execute("SELECT testcase_id FROM TestCases WHERE name = ?", (target_testcase_name,))
-        testcase_result = cursor.fetchone()
-        target_testcase_id = testcase_result[0] if testcase_result else target_testcase_name
-        print(f"[MIGRATE] Using target testcase_id: {target_testcase_id}")
-        
-        # Clear existing data in target table
-        cursor.execute(f"DELETE FROM [{target_table}]")
-        
-        # Copy all test steps from source to target with proper testcase_id
-        cursor.execute(f"""
-            INSERT INTO [{target_table}] (tc_id, step_no, test_step_description, element_name, action_type, xpath, [values])
-            SELECT ?, step_no, test_step_description, element_name, action_type, xpath, [values]
-            FROM [{source_table}]
-            ORDER BY step_no
-        """, (target_testcase_id,))
-        
-        # Get count of copied steps
-        cursor.execute(f"SELECT COUNT(*) FROM [{target_table}]")
-        copied_count = cursor.fetchone()[0]
-        
+
+        steps = fetch_teststeps_for_testcase(cursor, int(source_meta["id"]))
+        if not steps:
+            source_table = generate_unique_table_name(
+                source_meta["project_name"],
+                source_meta["module_name"],
+                source_testcase_name,
+            )
+            steps = fetch_legacy_teststeps_table(cursor, source_table)
+
+        if not steps:
+            print(f"[ERROR] No test steps found for source testcase '{source_testcase_name}'")
+            return False
+
+        ensure_teststeps_table(cursor)
+        copied_count = replace_teststeps_for_testcase(cursor, testcase_id=int(target_meta["id"]), steps=steps)
         print(f"[SUCCESS] Copied {copied_count} test steps from {source_testcase_name} to {target_testcase_name}")
         return True
         
@@ -470,37 +444,6 @@ def renumber_testcases_after_deletion(cursor, project_name: str, module_name: st
                     WHERE id = ?
                 """, (new_testcase_id, testcase['id']))
                 
-                # Update test steps table (tc_id column)
-                # Get project and module info for generating unique table name
-                cursor.execute("""
-                    SELECT COALESCE(p1.name, p2.name, 'Unknown') as project_name,
-                           COALESCE(m.module_name, 'Unknown') as module_name
-                    FROM TestCases tc
-                    LEFT JOIN Modules m ON tc.module_id = m.id
-                    LEFT JOIN Projects p1 ON tc.project_id = p1.id
-                    LEFT JOIN Projects p2 ON m.project_id = p2.id
-                    WHERE tc.id = ?
-                """, (testcase['id'],))
-
-                metadata = cursor.fetchone()
-                if metadata:
-                    project_name = metadata[0]
-                    module_name = metadata[1]
-                    old_table_name = generate_unique_table_name(project_name, module_name, testcase['name'])
-                else:
-                    # Fallback to old naming
-                    old_table_name = sanitize_table_name(testcase['name'])
-
-                try:
-                    cursor.execute(f"""
-                        UPDATE [{old_table_name}]
-                        SET tc_id = ?
-                        WHERE tc_id = ?
-                    """, (new_testcase_id, old_testcase_id))
-                    print(f"[RENUMBER] Updated test steps table: {old_table_name}")
-                except Exception as e:
-                    print(f"[WARNING] Could not update test steps table {old_table_name}: {str(e)}")
-                
                 # Update selenium_results table
                 cursor.execute("""
                     UPDATE selenium_results 
@@ -529,17 +472,11 @@ def cascade_delete_testcase(cursor, testcase_id: int, testcase_name: str, testca
     deletion_info = {
         'testcase_name': testcase_name,
         'test_steps_table_deleted': False,
+        'legacy_test_steps_table_preserved': True,
         'execution_results_preserved': 0
     }
-    
-    try:
-        # Delete test steps table for this test case
-        table_name = sanitize_table_name(testcase_name)
-        cursor.execute(f"DROP TABLE IF EXISTS [{table_name}]")
-        deletion_info['test_steps_table_deleted'] = True
-        print(f"[CASCADE DELETE] Dropped test steps table: {table_name}")
-    except Exception as e:
-        print(f"[WARNING] Could not drop table {table_name}: {str(e)}")
+    table_name = sanitize_table_name(testcase_name)
+    print(f"[CASCADE DELETE] Preserving legacy test steps table: {table_name}")
     
     # Count execution results but DON'T delete them (preserve reports)
     cursor.execute("SELECT COUNT(*) FROM selenium_results WHERE testcase_name = ?", (testcase_name,))
@@ -1661,6 +1598,7 @@ from reporting.traceability_service import ensure_requirement_traceability_schem
 from files.routes import create_files_blueprint
 from ai.routes import create_ai_blueprint
 from ai.ai_authoring_routes import create_ai_authoring_blueprint
+from ai.debugging_analysis_routes import create_debugging_analysis_blueprint
 
 def get_route_dependencies():
     return {
@@ -1722,6 +1660,7 @@ def register_domain_blueprints(app):
     app.register_blueprint(create_ai_blueprint(**route_dependencies))
     app.register_blueprint(create_traceability_blueprint())
     app.register_blueprint(create_ai_authoring_blueprint())
+    app.register_blueprint(create_debugging_analysis_blueprint())
     setup_system_monitor_routes(app)
     app.config['QFAST_DOMAIN_BLUEPRINTS_REGISTERED'] = True
 

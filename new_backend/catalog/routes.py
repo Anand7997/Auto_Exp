@@ -29,7 +29,14 @@ from catalog.design_service import (
 from ai.ai_authoring_service import ai_suggest_impacted_tests
 from ai.service import AIServiceError
 from common.auth_context import get_current_user, get_current_user_email, is_preflight_request, require_auth
-from common.db import get_db_connection as shared_get_db_connection
+from common.db import (
+    ensure_teststeps_table,
+    fetch_legacy_teststeps_table,
+    fetch_teststeps_for_testcase,
+    insert_teststep,
+    replace_teststeps_for_testcase,
+    get_db_connection as shared_get_db_connection,
+)
 from common.runtime_helpers import resolve_testcase_storage_metadata
 
 
@@ -1151,8 +1158,9 @@ def create_catalog_blueprint(**deps):
     
                     try:
                         # Get all test cases and their table names
+                        ensure_teststeps_table(cursor)
                         testcase_query = """
-                            SELECT tc.name, tc.testcase_id,
+                            SELECT tc.id, tc.name, tc.testcase_id,
                                    COALESCE(p1.name, p2.name, 'Unknown') as project_name,
                                    COALESCE(m.module_name, 'Unknown') as module_name
                             FROM TestCases tc
@@ -1169,36 +1177,33 @@ def create_catalog_blueprint(**deps):
                         testcases = cursor.fetchall()
     
                         for tc_row in testcases:
-                            tc_name = tc_row[0]
-                            tc_id = tc_row[1]
-                            project_name = tc_row[2]
-                            module_name = tc_row[3]
-    
-                            # Generate table name for this test case
-                            table_name = generate_unique_table_name(project_name, module_name, tc_name)
+                            testcase_db_id = tc_row[0]
+                            tc_name = tc_row[1]
     
                             try:
-                                # Check if table exists and has steps with this element name
-                                cursor.execute(f"""
-                                    SELECT COUNT(*) FROM [{table_name}]
-                                    WHERE element_name = ?
-                                """, (object_name,))
+                                cursor.execute(
+                                    """
+                                    SELECT COUNT(*)
+                                    FROM [dbo].[TestSteps]
+                                    WHERE testcase_id = ? AND element_name = ?
+                                    """,
+                                    (int(testcase_db_id), object_name),
+                                )
     
                                 count_result = cursor.fetchone()
                                 if count_result and count_result[0] > 0:
                                     steps_count = count_result[0]
     
-                                    # Update XPath + element_name for all matching steps
-                                    cursor.execute(f"""
-                                        UPDATE [{table_name}]
+                                    cursor.execute("""
+                                        UPDATE [dbo].[TestSteps]
                                         SET xpath = ?, element_name = ?
-                                        WHERE element_name = ?
-                                    """, (new_xpath, object_name, object_name))
+                                        WHERE testcase_id = ? AND element_name = ?
+                                    """, (new_xpath, object_name, int(testcase_db_id), object_name))
     
                                     total_updated_steps += steps_count
                                     affected_testcases.append({
                                         'testcase_name': tc_name,
-                                        'table_name': table_name,
+                                        'table_name': 'TestSteps',
                                         'steps_updated': steps_count,
                                         'object_name': object_name
                                     })
@@ -1206,7 +1211,7 @@ def create_catalog_blueprint(**deps):
                                     print(f"[AUTO-UPDATE] Updated {steps_count} steps in {tc_name} for object {object_name}")
     
                             except Exception as table_error:
-                                print(f"[WARNING] Could not update test steps in table {table_name}: {str(table_error)}")
+                                print(f"[WARNING] Could not update TestSteps for {tc_name}: {str(table_error)}")
                                 continue
     
                     except Exception as query_error:
@@ -1311,8 +1316,9 @@ def create_catalog_blueprint(**deps):
     
             try:
                 # Get all test cases and their table names
+                ensure_teststeps_table(cursor)
                 testcase_query = """
-                    SELECT tc.name, tc.testcase_id,
+                    SELECT tc.id, tc.name, tc.testcase_id,
                            COALESCE(p1.name, p2.name, 'Unknown') as project_name,
                            COALESCE(m.module_name, 'Unknown') as module_name
                     FROM TestCases tc
@@ -1330,45 +1336,40 @@ def create_catalog_blueprint(**deps):
                 print(f"[AUTO-UPDATE] Found {len(testcases)} test cases to check for updates")
     
                 for tc_row in testcases:
-                    tc_name = tc_row[0]
-                    tc_id = tc_row[1]
-                    project_name = tc_row[2]
-                    module_name = tc_row[3]
-    
-                    # Generate table name for this test case
-                    table_name = generate_unique_table_name(project_name, module_name, tc_name)
+                    testcase_db_id = tc_row[0]
+                    tc_name = tc_row[1]
     
                     try:
-                        # Check if table exists and has steps with the old element name
-                        cursor.execute(f"""
-                            SELECT COUNT(*) FROM [{table_name}]
-                            WHERE element_name = ?
-                        """, (old_object_name,))
+                        cursor.execute(
+                            """
+                            SELECT COUNT(*)
+                            FROM [dbo].[TestSteps]
+                            WHERE testcase_id = ? AND element_name = ?
+                            """,
+                            (int(testcase_db_id), old_object_name),
+                        )
     
                         count_result = cursor.fetchone()
                         if count_result and count_result[0] > 0:
                             steps_count = count_result[0]
     
-                            # Update XPath + element_name for all matching steps.
-                            # element_name update is required when object names are edited.
-                            ensure_xpath_column_max(cursor, table_name, nullable=True)
-                            cursor.execute(f"""
-                                UPDATE [{table_name}]
+                            cursor.execute("""
+                                UPDATE [dbo].[TestSteps]
                                 SET xpath = ?, element_name = ?
-                                WHERE element_name = ?
-                            """, (xpath, object_name, old_object_name))
+                                WHERE testcase_id = ? AND element_name = ?
+                            """, (xpath, object_name, int(testcase_db_id), old_object_name))
     
                             updated_steps_count += steps_count
                             updated_testcases.append({
                                 'testcase_name': tc_name,
-                                'table_name': table_name,
+                                'table_name': 'TestSteps',
                                 'steps_updated': steps_count
                             })
     
-                            print(f"[AUTO-UPDATE] Updated {steps_count} steps in {tc_name} (table: {table_name})")
+                            print(f"[AUTO-UPDATE] Updated {steps_count} steps in {tc_name} (table: TestSteps)")
     
                     except Exception as table_error:
-                        print(f"[WARNING] Could not update test steps in table {table_name}: {str(table_error)}")
+                        print(f"[WARNING] Could not update TestSteps for {tc_name}: {str(table_error)}")
                         continue
     
             except Exception as query_error:
@@ -1707,16 +1708,16 @@ def create_catalog_blueprint(**deps):
             data = request.get_json()
             if not data or not data.get('name'):
                 return jsonify({'error': 'Project name is required'}), 400
-            
+
             conn = get_db_connection()
             cursor = conn.cursor()
-            
+
             # Check if project with same name already exists
             cursor.execute("SELECT COUNT(*) FROM Projects WHERE name = ?", (data['name'],))
             if cursor.fetchone()[0] > 0:
                 conn.close()
                 return jsonify({'error': 'Project with this name already exists'}), 409
-            
+
             cursor.execute("""
                 INSERT INTO Projects (name, description, status, owner_email)
                 VALUES (?, ?, ?, ?)
@@ -1726,10 +1727,10 @@ def create_catalog_blueprint(**deps):
                 data.get('status', 'Active'),
                 actor.email,
             ))
-            
+
             project_id = cursor.execute("SELECT @@IDENTITY").fetchone()[0]
             conn.commit()
-            
+
             # Return the created project
             cursor.execute("SELECT id, name, description, status, created_date FROM Projects WHERE id = ?", (project_id,))
             row = cursor.fetchone()
@@ -1740,7 +1741,7 @@ def create_catalog_blueprint(**deps):
                 'status': row[3],
                 'created_date': format_timestamp(row[4]) if row[4] else None
             }
-            
+
             conn.close()
             return jsonify(project), 201
         except Exception as e:
@@ -1752,21 +1753,21 @@ def create_catalog_blueprint(**deps):
             data = request.get_json()
             if not data or not data.get('name'):
                 return jsonify({'error': 'Project name is required'}), 400
-            
+
             conn = get_db_connection()
             cursor = conn.cursor()
-            
+
             # Check if project exists
             if not _owned_row(cursor, "Projects", "id", project_id, "id"):
                 conn.close()
                 return jsonify({'error': 'Project not found'}), 404
-            
+
             # Check if another project with same name exists (excluding current)
             cursor.execute("SELECT COUNT(*) FROM Projects WHERE name = ? AND id != ?", (data['name'], project_id))
             if cursor.fetchone()[0] > 0:
                 conn.close()
                 return jsonify({'error': 'Another project with this name already exists'}), 409
-            
+
             cursor.execute("""
                 UPDATE Projects 
                 SET name = ?, description = ?
@@ -1776,9 +1777,9 @@ def create_catalog_blueprint(**deps):
                 data.get('description', ''),
                 project_id
             ))
-            
+
             conn.commit()
-            
+
             # Return the updated project
             cursor.execute("SELECT id, name, description, status, created_date FROM Projects WHERE id = ?", (project_id,))
             row = cursor.fetchone()
@@ -1789,7 +1790,7 @@ def create_catalog_blueprint(**deps):
                 'status': row[3],
                 'created_date': format_timestamp(row[4]) if row[4] else None
             }
-            
+
             conn.close()
             return jsonify(project)
         except Exception as e:
@@ -1816,6 +1817,7 @@ def create_catalog_blueprint(**deps):
                 'test_suites_deleted': 0,
                 'test_cases_deleted': 0,
                 'test_steps_tables_deleted': 0,
+                'legacy_test_steps_tables_preserved': 0,
                 'execution_results_preserved': 0
             }
             
@@ -1865,33 +1867,8 @@ def create_catalog_blueprint(**deps):
                 for testcase_id, testcase_name, testcase_id_string in test_cases:
                     print(f"[CASCADE DELETE] Processing test case: {testcase_name} (ID: {testcase_id})")
                     
-                    # Delete test steps table for this test case
-                    # Get project and module info for generating unique table name
-                    cursor.execute("""
-                        SELECT COALESCE(p1.name, p2.name, 'Unknown') as project_name,
-                               COALESCE(m.module_name, 'Unknown') as module_name
-                        FROM TestCases tc
-                        LEFT JOIN Modules m ON tc.module_id = m.id
-                        LEFT JOIN Projects p1 ON tc.project_id = p1.id
-                        LEFT JOIN Projects p2 ON m.project_id = p2.id
-                        WHERE tc.id = ?
-                    """, (testcase_id,))
-    
-                    metadata = cursor.fetchone()
-                    if metadata:
-                        project_name = metadata[0]
-                        module_name = metadata[1]
-                        table_name = generate_unique_table_name(project_name, module_name, testcase_name)
-                    else:
-                        # Fallback to old naming
-                        table_name = sanitize_table_name(testcase_name)
-    
-                    try:
-                        cursor.execute(f"DROP TABLE IF EXISTS [{table_name}]")
-                        deletion_summary['test_steps_tables_deleted'] += 1
-                        print(f"[CASCADE DELETE] Dropped test steps table: {table_name}")
-                    except Exception as e:
-                        print(f"[WARNING] Could not drop table {table_name}: {str(e)}")
+                    # Legacy per-testcase step tables are intentionally preserved.
+                    deletion_summary['legacy_test_steps_tables_preserved'] += 1
                     
                     # Count execution results but DON'T delete them (preserve reports)
                     try:
@@ -1931,6 +1908,7 @@ def create_catalog_blueprint(**deps):
             print(f"  - Test Suites: {deletion_summary['test_suites_deleted']} deleted")
             print(f"  - Test Cases: {deletion_summary['test_cases_deleted']} deleted")
             print(f"  - Test Steps Tables: {deletion_summary['test_steps_tables_deleted']} deleted")
+            print(f"  - Legacy Test Steps Tables Preserved: {deletion_summary['legacy_test_steps_tables_preserved']}")
             print(f"  - Execution Results: {deletion_summary['execution_results_preserved']} preserved (reports kept)")
             
             return jsonify({
@@ -2118,6 +2096,7 @@ def create_catalog_blueprint(**deps):
                 'test_suites_deleted': 0,
                 'test_cases_deleted': 0,
                 'test_steps_tables_deleted': 0,
+                'legacy_test_steps_tables_preserved': 0,
                 'execution_results_preserved': 0
             }
             
@@ -2164,33 +2143,8 @@ def create_catalog_blueprint(**deps):
                 for testcase_id, testcase_name, testcase_id_string in test_cases:
                     print(f"[CASCADE DELETE] Processing test case: {testcase_name} (ID: {testcase_id})")
                     
-                    # Delete test steps table for this test case
-                    # Get project and module info to generate correct table name
-                    cursor.execute("""
-                        SELECT COALESCE(p1.name, p2.name, 'Unknown') as project_name,
-                               COALESCE(m.module_name, 'Unknown') as module_name
-                        FROM TestCases tc
-                        LEFT JOIN Modules m ON tc.module_id = m.id
-                        LEFT JOIN Projects p1 ON tc.project_id = p1.id
-                        LEFT JOIN Projects p2 ON m.project_id = p2.id
-                        WHERE tc.id = ?
-                    """, (testcase_id,))
-    
-                    metadata = cursor.fetchone()
-                    if metadata:
-                        project_name = metadata[0]
-                        module_name = metadata[1]
-                        table_name = generate_unique_table_name(project_name, module_name, testcase_name)
-                    else:
-                        # Fallback to old naming
-                        table_name = sanitize_table_name(testcase_name)
-    
-                    try:
-                        cursor.execute(f"DROP TABLE IF EXISTS [{table_name}]")
-                        deletion_summary['test_steps_tables_deleted'] += 1
-                        print(f"[CASCADE DELETE] Dropped test steps table: {table_name}")
-                    except Exception as e:
-                        print(f"[WARNING] Could not drop table {table_name}: {str(e)}")
+                    # Legacy per-testcase step tables are intentionally preserved.
+                    deletion_summary['legacy_test_steps_tables_preserved'] += 1
                     
                     # Count execution results but DON'T delete them (preserve reports)
                     try:
@@ -2229,6 +2183,7 @@ def create_catalog_blueprint(**deps):
             print(f"  - Test Suites: {deletion_summary['test_suites_deleted']} deleted")
             print(f"  - Test Cases: {deletion_summary['test_cases_deleted']} deleted")
             print(f"  - Test Steps Tables: {deletion_summary['test_steps_tables_deleted']} deleted")
+            print(f"  - Legacy Test Steps Tables Preserved: {deletion_summary['legacy_test_steps_tables_preserved']}")
             print(f"  - Execution Results: {deletion_summary['execution_results_preserved']} preserved (reports kept)")
             
             return jsonify({
@@ -3020,52 +2975,38 @@ def create_catalog_blueprint(**deps):
             testcase_id = cursor.execute("SELECT CAST(SCOPE_IDENTITY() AS INT)").fetchone()[0]
             conn.commit()
             
-            # Best effort: create test steps table if DB user has DDL permissions.
-            # A failure here should not block test case metadata creation.
+            # Best effort: ensure the consolidated test steps table exists.
             test_steps_table_created = False
-            table_name = generate_unique_table_name(project_name, module_name, data['name'])
-            print(f"Creating table: {table_name}")
-            escaped_table_name = table_name.replace(']', ']]')
+            table_name = "TestSteps"
+            print("Ensuring consolidated TestSteps table exists")
             try:
-                cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name = ? AND xtype = 'U'", (table_name,))
-                table_already_exists = cursor.fetchone()[0] > 0
-                if table_already_exists:
-                    cursor.execute(f"DELETE FROM [dbo].[{escaped_table_name}]")
-                    print(f"[CREATE] Cleared stale test steps table before reuse: {table_name}")
-                else:
-                    cursor.execute(f"""
-                        CREATE TABLE [dbo].[{escaped_table_name}] (
-                            id INT IDENTITY(1,1) PRIMARY KEY,
-                            tc_id NVARCHAR(MAX),
-                            step_no INT,
-                            test_step_description NVARCHAR(MAX),
-                            element_name NVARCHAR(MAX),
-                            action_type NVARCHAR(MAX),
-                            xpath NVARCHAR(MAX),
-                            [values] NVARCHAR(MAX),
-                            expected_result NVARCHAR(MAX),
-                            actual_result NVARCHAR(MAX),
-                            status NVARCHAR(20) DEFAULT 'Not Executed',
-                            page NVARCHAR(MAX) NULL
-                        )
-                    """)
+                ensure_teststeps_table(cursor)
                 conn.commit()
                 test_steps_table_created = True
             except Exception as table_err:
-                print(f"[WARNING] Could not create test steps table '{table_name}': {table_err}")
-            ensure_test_steps_columns_unlimited(cursor, table_name)
+                print(f"[WARNING] Could not ensure consolidated TestSteps table: {table_err}")
     
             conn.close()
             
-            print(f"[SUCCESS] Created test case '{data['name']}' with table: {table_name}")
+            print(f"[SUCCESS] Created test case '{data['name']}' with consolidated table: {table_name}")
             response_payload = {
                 'id': testcase_id,
+                'testcase_id': generated_testcase_id,
+                'name': data['name'],
+                'description': data.get('description', ''),
+                'priority': data.get('priority', 'Medium'),
+                'status': data.get('status', 'Active'),
+                'suite_type': data.get('suite_type'),
+                'project_id': project_id,
+                'module_id': module_id,
+                'project_name': project_name,
+                'module_name': module_name,
                 'message': 'Test case created successfully',
                 'test_steps_table': table_name,
                 'test_steps_table_created': test_steps_table_created
             }
             if not test_steps_table_created:
-                response_payload['warning'] = 'Test case created, but test steps table was not created due to insufficient DB permissions.'
+                response_payload['warning'] = 'Test case created, but the consolidated TestSteps table was not created due to insufficient DB permissions.'
             return jsonify(response_payload), 201
         except Exception as e:
             print(f"[ERROR] Error creating test case: {str(e)}")
@@ -3111,28 +3052,7 @@ def create_catalog_blueprint(**deps):
                 
                 new_testcase_id = generate_testcase_id(project_name, module_name, new_name, conn)
             else:
-                # Ensure the 'page' column exists in the test case table
-                # Get project and module info for generating unique table name
-                cursor.execute("""
-                    SELECT COALESCE(p1.name, p2.name, 'Unknown') as project_name,
-                           COALESCE(m.module_name, 'Unknown') as module_name
-                    FROM TestCases tc
-                    LEFT JOIN Modules m ON tc.module_id = m.id
-                    LEFT JOIN Projects p1 ON tc.project_id = p1.id
-                    LEFT JOIN Projects p2 ON m.project_id = p2.id
-                    WHERE tc.id = ?
-                """, (testcase_id,))
-    
-                metadata = cursor.fetchone()
-                if metadata:
-                    project_name = metadata[0]
-                    module_name = metadata[1]
-                    table_name = generate_unique_table_name(project_name, module_name, old_name)
-                else:
-                    # Fallback to old naming for backward compatibility
-                    table_name = sanitize_table_name(old_name)
-    
-                ensure_page_column_exists(cursor, table_name)
+                ensure_teststeps_table(cursor)
             
             # Update the test case
             cursor.execute("""
@@ -3141,59 +3061,8 @@ def create_catalog_blueprint(**deps):
                 WHERE id = ?
             """, (new_testcase_id, new_name, data['description'], data.get('priority', 'Medium'), data.get('suite_type'), testcase_id))
             
-            # If name changed, rename the table
-            if old_name != new_name:
-                # Get project and module info for generating unique table names
-                project_name = None
-                module_name = None
-    
-                # Get project and module info from the testcase
-                cursor.execute("""
-                    SELECT COALESCE(p1.name, p2.name, 'Unknown') as project_name,
-                           COALESCE(m.module_name, 'Unknown') as module_name
-                    FROM TestCases tc
-                    LEFT JOIN Modules m ON tc.module_id = m.id
-                    LEFT JOIN Projects p1 ON tc.project_id = p1.id
-                    LEFT JOIN Projects p2 ON m.project_id = p2.id
-                    WHERE tc.id = ?
-                """, (testcase_id,))
-    
-                metadata = cursor.fetchone()
-                if metadata:
-                    project_name = metadata[0]
-                    module_name = metadata[1]
-    
-                if project_name and module_name:
-                    old_table_name = generate_unique_table_name(project_name, module_name, old_name)
-                    new_table_name = generate_unique_table_name(project_name, module_name, new_name)
-    
-                    print(f"Renaming table from {old_table_name} to {new_table_name}")
-    
-                    # Check if old table exists
-                    cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'", (old_table_name,))
-                    if cursor.fetchone()[0] > 0:
-                        # Check if new table name already exists
-                        cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'", (new_table_name,))
-                        if cursor.fetchone()[0] > 0:
-                            # If new table name exists, generate a unique name
-                            counter = 1
-                            unique_table_name = f"{new_table_name}_{counter}"
-                            while True:
-                                cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'", (unique_table_name,))
-                                if cursor.fetchone()[0] == 0:
-                                    new_table_name = unique_table_name
-                                    break
-                                counter += 1
-                                unique_table_name = f"{new_table_name}_{counter}"
-                            print(f"New table name already exists, using unique name: {new_table_name}")
-
-                        # Rename the table
-                        cursor.execute("EXEC sp_rename ?, ?", (old_table_name, new_table_name))
-                        print(f"[SUCCESS] Renamed table from {old_table_name} to {new_table_name}")
-                    else:
-                        print(f"[WARNING] Old table {old_table_name} does not exist, skipping rename")
-                else:
-                    print(f"[WARNING] Could not get project/module info for table rename")
+            # Test steps are keyed by TestCases.id in TestSteps, so renames no longer
+            # require touching legacy per-testcase tables.
             
             conn.commit()
             conn.close()
@@ -3231,9 +3100,9 @@ def create_catalog_blueprint(**deps):
             print(f"[DELETE] Starting deletion of test case: {testcase_name} (ID: {testcase_id_string})")
             print(f"[DELETE] Project: {project_name}, Module: {module_name}")
             
-            # 1. Drop the test case table (test steps)
-            cursor.execute(f"DROP TABLE IF EXISTS [{table_name}]")
-            print(f"[DELETE] Dropped test steps table: {table_name}")
+            # 1. Preserve the legacy per-testcase table. Consolidated TestSteps rows
+            # are removed by the FK cascade when the TestCases row is deleted.
+            print(f"[DELETE] Preserved legacy test steps table: {table_name}")
 
             # 2. Delete Excel mapping metadata tied to this testcase.
             excel_mappings_deleted = 0
@@ -3283,7 +3152,7 @@ def create_catalog_blueprint(**deps):
             total_execution_results_deleted = selenium_results_deleted + additional_deleted
             
             print(f"[SUCCESS] Completely deleted test case '{testcase_name}' and all related data:")
-            print(f"  - Test steps table: {table_name}")
+            print(f"  - Legacy test steps table preserved: {table_name}")
             print(f"  - Execution results: {total_execution_results_deleted} records")
             print(f"  - Main record: TestCases table")
             print(f"  - Renumbered test cases: {renumber_info['total_renumbered']}")
@@ -3315,6 +3184,8 @@ def create_catalog_blueprint(**deps):
             # Handle multiple testcases with same name by checking query parameters
             project_name_param = request.args.get('project_name')
             module_name_param = request.args.get('module_name')
+            testcase_db_id = None
+            table_name = None
     
             if project_name_param and module_name_param:
                 # Specific project/module requested
@@ -3330,13 +3201,15 @@ def create_catalog_blueprint(**deps):
     
                 metadata = cursor.fetchone()
                 if metadata:
+                    testcase_db_id = metadata[0]
                     table_name = generate_unique_table_name(project_name_param, module_name_param, testcase_name)
                 else:
                     return jsonify({'error': f'Test case "{testcase_name}" not found in project "{project_name_param}" and module "{module_name_param}"'}), 404
             else:
                 # No specific project/module - check if multiple exist
                 cursor.execute("""
-                    SELECT COALESCE(p1.name, p2.name, 'Unknown') as project_name,
+                    SELECT tc.id,
+                           COALESCE(p1.name, p2.name, 'Unknown') as project_name,
                            COALESCE(m.module_name, 'Unknown') as module_name
                     FROM TestCases tc
                     LEFT JOIN Modules m ON tc.module_id = m.id
@@ -3353,34 +3226,19 @@ def create_catalog_blueprint(**deps):
                     # Multiple testcases with same name - return error asking for clarification
                     return jsonify({
                         'error': f'Multiple test cases found with name "{testcase_name}". Please specify project_name and module_name as query parameters.',
-                        'available_options': [{'project': row[0], 'module': row[1]} for row in metadata_list]
+                        'available_options': [{'project': row[1], 'module': row[2]} for row in metadata_list]
                     }), 400
     
                 # Single testcase found
                 metadata = metadata_list[0]
-                project_name = metadata[0]
-                module_name = metadata[1]
+                testcase_db_id = metadata[0]
+                project_name = metadata[1]
+                module_name = metadata[2]
                 table_name = generate_unique_table_name(project_name, module_name, testcase_name)
     
-            ensure_test_step_metadata_columns(cursor, table_name)
-            cursor.execute(f"SELECT id, tc_id, step_no, test_step_description, element_name, action_type, xpath, [values], page, assertion_type, secondary_action, secondary_value FROM [{table_name}] ORDER BY step_no")
-    
-            steps = []
-            for row in cursor.fetchall():
-                steps.append({
-                    'id': row[0],
-                    'tc_id': row[1],
-                    'step_no': row[2],
-                    'test_step_description': row[3],
-                    'element_name': row[4],
-                    'action_type': row[5],
-                    'xpath': row[6],
-                    'values': row[7],
-                    'page': row[8],
-                    'assertion_type': row[9],
-                    'secondary_action': row[10],
-                    'secondary_value': row[11]
-                })
+            steps = fetch_teststeps_for_testcase(cursor, int(testcase_db_id))
+            if not steps and table_name:
+                steps = fetch_legacy_teststeps_table(cursor, table_name)
     
             conn.close()
             return jsonify(steps)
@@ -3399,6 +3257,7 @@ def create_catalog_blueprint(**deps):
             # Handle multiple testcases with same name by checking request data
             project_name_param = data.get('project_name')
             module_name_param = data.get('module_name')
+            testcase_db_id = None
     
             if project_name_param and module_name_param:
                 # Specific project/module provided
@@ -3414,13 +3273,14 @@ def create_catalog_blueprint(**deps):
     
                 metadata = cursor.fetchone()
                 if metadata:
-                    table_name = generate_unique_table_name(project_name_param, module_name_param, testcase_name)
+                    testcase_db_id = metadata[0]
                 else:
                     return jsonify({'error': f'Test case "{testcase_name}" not found in project "{project_name_param}" and module "{module_name_param}"'}), 404
             else:
                 # No specific project/module - check if multiple exist
                 cursor.execute("""
-                    SELECT COALESCE(p1.name, p2.name, 'Unknown') as project_name,
+                    SELECT tc.id,
+                           COALESCE(p1.name, p2.name, 'Unknown') as project_name,
                            COALESCE(m.module_name, 'Unknown') as module_name
                     FROM TestCases tc
                     LEFT JOIN Modules m ON tc.module_id = m.id
@@ -3437,39 +3297,15 @@ def create_catalog_blueprint(**deps):
                     # Multiple testcases with same name - return error asking for clarification
                     return jsonify({
                         'error': f'Multiple test cases found with name "{testcase_name}". Please provide project_name and module_name in the request.',
-                        'available_options': [{'project': row[0], 'module': row[1]} for row in metadata_list]
+                        'available_options': [{'project': row[1], 'module': row[2]} for row in metadata_list]
                     }), 400
     
                 # Single testcase found
                 metadata = metadata_list[0]
-                project_name = metadata[0]
-                module_name = metadata[1]
-                table_name = generate_unique_table_name(project_name, module_name, testcase_name)
+                testcase_db_id = metadata[0]
     
-            print(f"Saving test step to table: {table_name}")
-            # Check if table exists before insert
-            cursor.execute(f"""
-                SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'
-            """, (table_name,))
-            if cursor.fetchone()[0] == 0:
-                return jsonify({'error': f"Test steps table '{table_name}' does not exist."}), 400
-    
-            # Get the proper testcase_id from TestCases table
-            cursor.execute("SELECT testcase_id FROM TestCases WHERE name = ?", (testcase_name,))
-            testcase_result = cursor.fetchone()
-            proper_testcase_id = testcase_result[0] if testcase_result else testcase_name
-            print(f"Using testcase_id: {proper_testcase_id} for test case: {testcase_name}")
-    
-            ensure_test_step_metadata_columns(cursor, table_name)
-            cursor.execute(f"""
-                INSERT INTO [{table_name}] (tc_id, step_no, test_step_description, element_name, action_type, xpath, [values], page, assertion_type, secondary_action, secondary_value)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                proper_testcase_id, data['step_no'], data['test_step_description'],
-                data['element_name'], data['action_type'], data.get('xpath', ''), data.get('values', ''), data.get('page', None),
-                data.get('assertion_type', None), data.get('secondary_action', None), data.get('secondary_value', None)
-            ))
-            step_id = cursor.execute("SELECT @@IDENTITY").fetchone()[0]
+            print(f"Saving test step to consolidated TestSteps for testcase id: {testcase_db_id}")
+            step_id = insert_teststep(cursor, testcase_id=int(testcase_db_id), step=data)
             conn.commit()
             conn.close()
             print(f"[SUCCESS] Test step saved with ID: {step_id}")
@@ -3529,102 +3365,24 @@ def create_catalog_blueprint(**deps):
                         'error': f'Test case "{testcase_name}" not found in project "{project_name}" and module "{module_name}"'
                     }), 404
     
-                table_name = generate_unique_table_name(project_name, module_name, testcase_name)
+                testcase_db_id = matching_record[0]
             else:
                 # Single testcase found
                 record = testcase_records[0]
-                project_name = record[1]
-                module_name = record[2]
-                table_name = generate_unique_table_name(project_name, module_name, testcase_name)
+                testcase_db_id = record[0]
     
-            # Ensure table exists - create it if it doesn't
-            cursor.execute(f"""
-                SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'
-            """, (table_name,))
-            if cursor.fetchone()[0] == 0:
-                print(f"Table {table_name} doesn't exist, creating it...")
-                cursor.execute(f"""
-                    CREATE TABLE [{table_name}] (
-                        id INT IDENTITY(1,1) PRIMARY KEY,
-                        tc_id NVARCHAR(MAX),
-                        step_no INT,
-                        test_step_description NVARCHAR(MAX),
-                        element_name NVARCHAR(MAX),
-                        action_type NVARCHAR(MAX),
-                        xpath NVARCHAR(MAX),
-                        [values] NVARCHAR(MAX),
-                        expected_result NVARCHAR(MAX),
-                        actual_result NVARCHAR(MAX),
-                        status NVARCHAR(20) DEFAULT 'Not Executed',
-                        page NVARCHAR(MAX) NULL,
-                        assertion_type NVARCHAR(MAX) NULL,
-                        secondary_action NVARCHAR(MAX) NULL,
-                        secondary_value NVARCHAR(MAX) NULL
-                    )
-                """)
-                print(f"[SUCCESS] Created table {table_name}")
-    
-            print(f"Bulk saving {len(steps)} test steps to table: {table_name}")
-            # Check if table exists, if not create it
-            cursor.execute(f"""
-                SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'
-            """, (table_name,))
-            if cursor.fetchone()[0] == 0:
-                print(f"Table {table_name} doesn't exist, creating it...")
-                cursor.execute(f"""
-                    CREATE TABLE [{table_name}] (
-                        id INT IDENTITY(1,1) PRIMARY KEY,
-                        tc_id NVARCHAR(MAX),
-                        step_no INT,
-                        test_step_description NVARCHAR(MAX),
-                        element_name NVARCHAR(MAX),
-                        action_type NVARCHAR(MAX),
-                        xpath NVARCHAR(MAX),
-                        [values] NVARCHAR(MAX),
-                        expected_result NVARCHAR(MAX),
-                        actual_result NVARCHAR(MAX),
-                        status NVARCHAR(20) DEFAULT 'Not Executed',
-                        page NVARCHAR(MAX) NULL,
-                        assertion_type NVARCHAR(MAX) NULL,
-                        secondary_action NVARCHAR(MAX) NULL,
-                        secondary_value NVARCHAR(MAX) NULL
-                    )
-                """)
-                print(f"[SUCCESS] Created table {table_name}")
-            else:
-                ensure_test_step_metadata_columns(cursor, table_name)
-            ensure_test_steps_columns_unlimited(cursor, table_name)
-    
-            # Get the proper testcase_id from TestCases table
-            cursor.execute("SELECT testcase_id FROM TestCases WHERE name = ?", (testcase_name,))
-            testcase_result = cursor.fetchone()
-            proper_testcase_id = testcase_result[0] if testcase_result else testcase_name
-            print(f"Using testcase_id: {proper_testcase_id} for test case: {testcase_name}")
+            ensure_teststeps_table(cursor)
+            print(f"Bulk saving {len(steps)} test steps to consolidated TestSteps for testcase id: {testcase_db_id}")
     
             # Clear existing steps if requested
-            if data.get('clear_existing', False):
-                cursor.execute(f"DELETE FROM [{table_name}]")
-                print(f"[DELETE] Cleared existing steps from {table_name}")
-            # Insert steps in bulk
             inserted_count = 0
-            for step in steps:
-                cursor.execute(f"""
-                    INSERT INTO [{table_name}] (tc_id, step_no, test_step_description, element_name, action_type, xpath, [values], page, assertion_type, secondary_action, secondary_value)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    proper_testcase_id,
-                    step['step_no'],
-                    step['test_step_description'],
-                    step['element_name'],
-                    step['action_type'],
-                    step.get('xpath', ''),
-                    step.get('values', ''),
-                    step.get('page', None),
-                    step.get('assertion_type', None),
-                    step.get('secondary_action', None),
-                    step.get('secondary_value', None)
-                ))
-                inserted_count += 1
+            if data.get('clear_existing', False):
+                inserted_count = replace_teststeps_for_testcase(cursor, testcase_id=int(testcase_db_id), steps=steps)
+                print(f"[DELETE] Replaced existing consolidated steps for testcase id {testcase_db_id}")
+            else:
+                for step in steps:
+                    insert_teststep(cursor, testcase_id=int(testcase_db_id), step=step)
+                    inserted_count += 1
             conn.commit()
             conn.close()
             print(f"[SUCCESS] Bulk saved {inserted_count} test steps")
@@ -3832,77 +3590,13 @@ def create_catalog_blueprint(**deps):
             
             for testcase in testcases:
                 testcase_db_id, proper_testcase_id, testcase_name = testcase
-    
-                # Get project and module info for generating unique table name
-                cursor.execute("""
-                    SELECT COALESCE(p1.name, p2.name, 'Unknown') as project_name,
-                           COALESCE(m.module_name, 'Unknown') as module_name
-                    FROM TestCases tc
-                    LEFT JOIN Modules m ON tc.module_id = m.id
-                    LEFT JOIN Projects p1 ON tc.project_id = p1.id
-                    LEFT JOIN Projects p2 ON m.project_id = p2.id
-                    WHERE tc.id = ?
-                """, (testcase_db_id,))
-    
-                metadata = cursor.fetchone()
-                if metadata:
-                    project_name = metadata[0]
-                    module_name = metadata[1]
-                    table_name = generate_unique_table_name(project_name, module_name, testcase_name)
-                else:
-                    # Fallback to old naming
-                    table_name = sanitize_table_name(testcase_name)
-                
-                try:
-                    # Check if table exists
-                    cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'", (table_name,))
-                    if cursor.fetchone()[0] == 0:
-                        results.append({
-                            'testcase_name': testcase_name,
-                            'status': 'skipped',
-                            'reason': 'table_not_found'
-                        })
-                        continue
-                    
-                    # Check if there are steps with incorrect tc_id
-                    cursor.execute(f"""
-                        SELECT COUNT(*) FROM [{table_name}] 
-                        WHERE tc_id != ? AND tc_id IS NOT NULL
-                    """, (proper_testcase_id,))
-                    
-                    incorrect_count = cursor.fetchone()[0]
-                    
-                    if incorrect_count > 0:
-                        # Update all tc_id values to the proper testcase_id
-                        cursor.execute(f"""
-                            UPDATE [{table_name}] 
-                            SET tc_id = ?
-                            WHERE tc_id != ? OR tc_id IS NULL
-                        """, (proper_testcase_id, proper_testcase_id))
-                        
-                        fixed_count += 1
-                        results.append({
-                            'testcase_name': testcase_name,
-                            'table_name': table_name,
-                            'proper_testcase_id': proper_testcase_id,
-                            'status': 'fixed',
-                            'steps_updated': incorrect_count
-                        })
-                        print(f"[FIX] Updated {incorrect_count} steps in {table_name} with proper tc_id: {proper_testcase_id}")
-                    else:
-                        results.append({
-                            'testcase_name': testcase_name,
-                            'status': 'already_correct',
-                            'proper_testcase_id': proper_testcase_id
-                        })
-                        
-                except Exception as table_error:
-                    results.append({
-                        'testcase_name': testcase_name,
-                        'status': 'error',
-                        'error': str(table_error)
-                    })
-                    print(f"[ERROR] Failed to fix {testcase_name}: {str(table_error)}")
+
+                results.append({
+                    'testcase_name': testcase_name,
+                    'status': 'skipped',
+                    'proper_testcase_id': proper_testcase_id,
+                    'reason': 'legacy_tables_preserved_consolidated_storage_uses_testcase_fk'
+                })
             
             conn.commit()
             conn.close()

@@ -22,8 +22,10 @@ import requests
 from werkzeug.security import check_password_hash, generate_password_hash
 
 
+from ai.ai_authoring_service import _normalize_generated_steps, _summarize_page_object_catalog
 from ai.service import AIServiceError, generate_test_value
 from common.auth_context import get_current_user, get_current_user_email, is_preflight_request
+from common.db import insert_teststep
 from reporting.traceability_service import record_requirement_traceability_links
 
 
@@ -326,7 +328,34 @@ def _extract_json_payload(raw_text):
         json_end = cleaned.rfind("}") + 1
         if json_start == -1 or json_end <= json_start:
             raise ValueError(f"Invalid JSON response from OpenAI: {cleaned[:200]}...")
-        return json.loads(cleaned[json_start:json_end])
+        try:
+            return json.loads(cleaned[json_start:json_end])
+        except json.JSONDecodeError:
+            decoder = json.JSONDecoder()
+            testcases_key_match = re.search(r'"testcases"\s*:\s*\[', cleaned)
+            if not testcases_key_match:
+                raise ValueError(f"Invalid JSON response from OpenAI: {cleaned[:200]}...")
+
+            cursor = testcases_key_match.end()
+            salvaged_testcases = []
+            while cursor < len(cleaned):
+                while cursor < len(cleaned) and cleaned[cursor] in " \r\n\t,":
+                    cursor += 1
+                if cursor >= len(cleaned) or cleaned[cursor] == "]":
+                    break
+                try:
+                    testcase_obj, next_cursor = decoder.raw_decode(cleaned, cursor)
+                except json.JSONDecodeError:
+                    break
+                if isinstance(testcase_obj, dict):
+                    salvaged_testcases.append(testcase_obj)
+                cursor = next_cursor
+
+            if salvaged_testcases:
+                print(f"[WARNING] Salvaged {len(salvaged_testcases)} testcase(s) from a malformed AI JSON response")
+                return {"testcases": salvaged_testcases}
+
+            raise ValueError(f"Invalid JSON response from OpenAI: {cleaned[:200]}...")
 
 
 def _extract_requirement_text_from_excel(file_path, original_name):
@@ -436,6 +465,124 @@ def create_ai_blueprint(**deps):
         actor = actor or get_current_user()
         return bool(actor and actor.role == "Admin")
 
+    def _table_exists(cursor, table_name: str) -> bool:
+        cursor.execute(
+            """
+            SELECT 1
+            FROM INFORMATION_SCHEMA.TABLES
+            WHERE TABLE_NAME = ?
+            """,
+            (table_name,),
+        )
+        return cursor.fetchone() is not None
+
+    def _load_page_object_catalog(actor_email: str | None, is_admin: bool) -> list[dict[str, object]]:
+        conn = get_db_connection()
+        try:
+            cursor = conn.cursor()
+            catalog: list[dict[str, object]] = []
+
+            if _table_exists(cursor, "pages"):
+                query = """
+                    SELECT page_name, object_name, xpath
+                    FROM pages
+                """
+                params: list[object] = []
+                if not is_admin and actor_email:
+                    query += " WHERE owner_email = ?"
+                    params.append(actor_email)
+                query += " ORDER BY page_name, object_name"
+                cursor.execute(query, params)
+                for row in cursor.fetchall():
+                    catalog.append({
+                        "page_name": row[0],
+                        "object_name": row[1],
+                        "xpath": row[2],
+                        "browser_url": "",
+                        "is_browser": False,
+                    })
+
+            if _table_exists(cursor, "pages_master"):
+                query = """
+                    SELECT page_name, browser_url
+                    FROM pages_master
+                    WHERE COALESCE(LTRIM(RTRIM(browser_url)), '') <> ''
+                """
+                params = []
+                if not is_admin and actor_email:
+                    query += " AND owner_email = ?"
+                    params.append(actor_email)
+                query += " ORDER BY page_name"
+                cursor.execute(query, params)
+                for row in cursor.fetchall():
+                    catalog.append({
+                        "page_name": row[0],
+                        "object_name": "BROWSER",
+                        "xpath": "",
+                        "browser_url": row[1] or "",
+                        "is_browser": True,
+                    })
+
+            return catalog
+        finally:
+            conn.close()
+
+    def _prepare_enriched_steps(
+        raw_steps,
+        *,
+        known_page_objects: list[dict[str, object]],
+        selected_model: str | None,
+    ) -> list[dict[str, object]]:
+        prepared_steps = []
+        for index, step in enumerate(raw_steps or [], start=1):
+            if not isinstance(step, dict):
+                continue
+            prepared_steps.append({
+                "step_no": step.get("step_no") or index,
+                "test_step_description": step.get("test_step_description") or step.get("description") or step.get("step_description") or "",
+                "page": step.get("page") or "",
+                "element_name": step.get("element_name") or step.get("object_name") or "",
+                "action_type": step.get("action_type") or step.get("action") or "",
+                "values": step.get("values") or step.get("value") or step.get("test_data") or "",
+                "expected_result": step.get("expected_result") or "",
+                "assertion_type": step.get("assertion_type") or "",
+                "secondary_action": step.get("secondary_action") or "",
+                "secondary_value": step.get("secondary_value") or "",
+                "xpath": step.get("xpath") or "",
+                "positional_hint": step.get("positional_hint") or "",
+                "confidence": step.get("confidence") or step.get("confidence_score"),
+            })
+
+        enriched_steps = _normalize_generated_steps(
+            prepared_steps,
+            known_page_objects=known_page_objects,
+            selected_model=selected_model,
+        )
+        if enriched_steps:
+            return enriched_steps
+
+        fallback_steps = []
+        for index, step in enumerate(prepared_steps, start=1):
+            description = str(step.get("test_step_description") or "").strip()
+            if not description:
+                continue
+            fallback_steps.append({
+                "step_no": int(step.get("step_no") or index),
+                "test_step_description": description,
+                "page": str(step.get("page") or "").strip(),
+                "element_name": str(step.get("element_name") or "").strip(),
+                "action_type": str(step.get("action_type") or "CLICK").strip().upper() or "CLICK",
+                "assertion_type": str(step.get("assertion_type") or "").strip() or None,
+                "secondary_action": str(step.get("secondary_action") or "").strip() or None,
+                "secondary_value": str(step.get("secondary_value") or "").strip() or None,
+                "xpath": str(step.get("xpath") or "").strip(),
+                "values": str(step.get("values") or "").strip(),
+                "expected_result": str(step.get("expected_result") or "").strip(),
+                "confidence": step.get("confidence"),
+                "positional_hint": str(step.get("positional_hint") or "").strip(),
+            })
+        return fallback_steps
+
     @bp.before_request
     def _enforce_auth():
         if is_preflight_request():
@@ -494,6 +641,8 @@ def create_ai_blueprint(**deps):
                 return jsonify({'error': 'Invalid project or module'}), 400
     
             project_name, module_name = project_module
+            page_object_catalog = _load_page_object_catalog(user_email, _is_admin(actor))
+            page_object_catalog_summary = _summarize_page_object_catalog(page_object_catalog)
     
             # Read BRD files content
             brd_content = ""
@@ -640,6 +789,9 @@ def create_ai_blueprint(**deps):
                 SOURCE BRD FILES:
                 {json.dumps(selected_brd_sources, default=str)[:2000]}
 
+                KNOWN PAGE OBJECT REPOSITORY:
+                {page_object_catalog_summary[:3000]}
+
                 BRD CONTENT:
                 {brd_content[:16000]}
 
@@ -664,7 +816,12 @@ def create_ai_blueprint(**deps):
                         {{
                           "step_no": 1,
                           "description": "Concrete user or system action",
-                          "expected_result": "Observable validation result"
+                          "page": "Page or screen name when known",
+                          "element_name": "UI element name when known",
+                          "action_type": "NAVIGATE|CLICK|TYPE|SELECT|VERIFY|WAIT|SCROLL",
+                          "values": "Input or selection value when applicable",
+                          "expected_result": "Observable validation result",
+                          "positional_hint": "first|second|third|4th|5th or empty"
                         }}
                       ]
                     }}
@@ -679,7 +836,9 @@ def create_ai_blueprint(**deps):
                 5. Keep descriptions concise but detailed enough for implementation.
                 6. For each testcase, include source_requirements linking it to the BRD requirement(s) it validates.
                 7. Use brd_id values only from SOURCE BRD FILES. If no explicit requirement ID exists, create a stable ref like BRD-<brd_id>-REQ-001.
-                8. Do not invent fields outside the required JSON shape.
+                8. Reuse page and element names from the KNOWN PAGE OBJECT REPOSITORY when they clearly match the requirement.
+                9. Include action_type, values, and positional_hint whenever they can be inferred from the BRD.
+                10. Do not invent fields outside the required JSON shape.
                 """
     
                 try:
@@ -740,6 +899,12 @@ def create_ai_blueprint(**deps):
             for tc_data in testcases:
                     # Generate testcase_id
                     testcase_id = generate_testcase_id(project_name, module_name, tc_data['name'], conn)
+                    enriched_steps = _prepare_enriched_steps(
+                        tc_data.get('test_steps', []),
+                        known_page_objects=page_object_catalog,
+                        selected_model=selected_model,
+                    )
+                    tc_data['test_steps'] = enriched_steps
     
                     # Set defaults for Excel files (which may not have priority/suite_type)
                     priority = tc_data.get('priority', 'Medium')  # Default to Medium
@@ -779,42 +944,13 @@ def create_ai_blueprint(**deps):
                         model_used=model_used,
                     )
     
-                    # Create test steps table and insert steps
-                    table_name = generate_unique_table_name(project_name, module_name, tc_data['name'])
-    
-                    cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name=? AND xtype='U'", (table_name,))
-                    if cursor.fetchone()[0] == 0:
-                        cursor.execute(f"""
-                            CREATE TABLE [{table_name}] (
-                                id INT IDENTITY(1,1) PRIMARY KEY,
-                                tc_id NVARCHAR(MAX),
-                                step_no INT,
-                                test_step_description NVARCHAR(MAX),
-                                element_name NVARCHAR(MAX),
-                                action_type NVARCHAR(MAX),
-                                xpath NVARCHAR(MAX),
-                                [values] NVARCHAR(MAX),
-                                expected_result NVARCHAR(MAX),
-                                actual_result NVARCHAR(MAX),
-                                status NVARCHAR(20) DEFAULT 'Not Executed',
-                                page NVARCHAR(MAX) NULL
-                            )
-                        """)
-                    ensure_test_steps_columns_unlimited(cursor, table_name)
-    
-                    # Insert test steps
+                    # Insert test steps into the consolidated TestSteps table.
                     for step in tc_data.get('test_steps', []):
-                        cursor.execute(f"""
-                            INSERT INTO [{table_name}] (
-                                tc_id, step_no, test_step_description, expected_result
-                            )
-                            VALUES (?, ?, ?, ?)
-                        """, (
-                            testcase_id,
-                            step['step_no'],
-                            step['description'],
-                            step.get('expected_result', '')
-                        ))
+                        insert_teststep(
+                            cursor,
+                            testcase_id=int(tc_db_id),
+                            step=step,
+                        )
     
                     generated_testcases.append({
                         'id': tc_db_id,

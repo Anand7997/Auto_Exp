@@ -1,81 +1,104 @@
-﻿import React, { useState } from 'react';
-import { motion, AnimatePresence } from '@/components/ui/motion';
+import React, { useMemo, useState } from 'react';
 import {
   Sidebar,
   SidebarContent,
   SidebarHeader,
-  SidebarFooter,
   SidebarRail,
   useSidebar,
 } from '@/components/ui/sidebar';
 import {
-  ChevronRight,
-  FileSearch,
-  Target,
-  Code,
-  Play,
-  BarChart3,
-  Settings,
-  Database,
-  TestTube,
-  FolderOpen,
-  CheckCircle,
-  PlayCircle,
   Activity,
-  TrendingUp,
-  FileText,
-  Clock,
-  Users,
-  Shield,
-  Zap,
-  Bug,
-  RefreshCw,
-  Sparkles,
-  List,
-  History,
   BarChart,
+  BarChart3,
+  Bug,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Code,
+  Database,
+  FileSearch,
+  FileText,
+  FolderOpen,
+  History,
   Home,
-  PanelLeftClose,
-  PanelLeft,
+  LayoutDashboard,
+  List,
+  Moon,
+  Play,
+  RefreshCw,
+  Search,
+  Settings,
+  Shield,
   ShieldCheck,
+  Sparkles,
+  Sun,
+  Target,
+  TestTube,
+  TrendingUp,
+  Upload,
+  UserCircle2,
+  Users,
+  Wand2,
+  Zap,
+  type LucideIcon,
 } from 'lucide-react';
-import { cn } from '@/lib/utils';
-import { ThemeToggle } from '@/components/ThemeToggle';
+import { useTheme } from 'next-themes';
 
-// â”€â”€ Section Definitions â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-const automationSections = [
+import { cn } from '@/lib/utils';
+
+interface SidebarAction {
+  id: string;
+  title: string;
+  icon: LucideIcon;
+}
+
+interface SidebarSection {
+  id: string;
+  title: string;
+  shortTitle: string;
+  group: string;
+  icon: LucideIcon;
+  railIcon: LucideIcon;
+  isPlaceholder: boolean;
+  quickActions: SidebarAction[];
+}
+
+const automationSections: SidebarSection[] = [
   {
     id: 'auth',
     title: 'Access Control and Authorization',
     shortTitle: 'Access Control',
+    group: 'Dashboard Types',
     icon: Shield,
-    color: 'indigo',
+    railIcon: Shield,
     isPlaceholder: false,
     quickActions: [
       { id: 'authorize-users', title: 'Authorize Users', icon: Users },
       { id: 'authorize-functions', title: 'Authorize Functions', icon: Settings },
-      { id: 'assigning-tests', title: 'Assign Tests', icon: CheckCircle },
+      { id: 'assigning-tests', title: 'Assign Tests', icon: ShieldCheck },
     ],
   },
   {
     id: 'requirements',
     title: 'Requirement and Feasibility Analysis',
-    shortTitle: 'Requirements',
+    shortTitle: 'Requirements & Feasibility',
+    group: 'Dashboard Types',
     icon: FileSearch,
-    color: 'emerald',
+    railIcon: LayoutDashboard,
     isPlaceholder: false,
     quickActions: [
-      { id: 'brd-upload', title: 'Upload Document', icon: FileText },
-      { id: 'feasibility-analysis', title: 'Feasibility', icon: FileSearch },
-      { id: 'test-analysis', title: 'Test Analysis', icon: Activity },
+      { id: 'brd-upload', title: 'Upload Document', icon: Upload },
+      { id: 'feasibility-analysis', title: 'Feasibility Analysis', icon: ShieldCheck },
     ],
   },
   {
     id: 'planning',
     title: 'Automation Planning',
-    shortTitle: 'Planning',
+    shortTitle: 'Automation Planning',
+    group: 'Dashboard Types',
     icon: Target,
-    color: 'blue',
+    railIcon: Database,
     isPlaceholder: false,
     quickActions: [
       { id: 'projects', title: 'Projects', icon: Database },
@@ -87,9 +110,10 @@ const automationSections = [
   {
     id: 'development',
     title: 'Automation Development',
-    shortTitle: 'Development',
+    shortTitle: 'Automation Development',
+    group: 'Dashboard Types',
     icon: Code,
-    color: 'purple',
+    railIcon: Code,
     isPlaceholder: false,
     quickActions: [
       { id: 'dev-projects', title: 'Projects', icon: Database },
@@ -99,28 +123,54 @@ const automationSections = [
     ],
   },
   {
+    id: 'ai-workflow',
+    title: 'AI Workflow Generation',
+    shortTitle: 'AI Workflow',
+    group: 'Dashboard Types',
+    icon: Wand2,
+    railIcon: Sparkles,
+    isPlaceholder: false,
+    quickActions: [
+      { id: 'ai-generate', title: 'Generate Workflow', icon: Sparkles },
+    ],
+  },
+  {
     id: 'execution',
     title: 'Test Lab',
     shortTitle: 'Test Lab',
+    group: 'Report Summaries',
     icon: Play,
-    color: 'orange',
+    railIcon: Play,
     isPlaceholder: false,
     quickActions: [
       { id: 'test-suite', title: 'Test Suite', icon: TestTube },
-      { id: 'run-execution', title: 'Execute Tests', icon: PlayCircle },
+      { id: 'run-execution', title: 'Execute Tests', icon: Activity },
       { id: 'queued-lab', title: 'Queued Lab', icon: Clock },
+    ],
+  },
+  {
+    id: 'debugging',
+    title: 'Execution Debugger',
+    shortTitle: 'Debugger',
+    group: 'Report Summaries',
+    icon: Bug,
+    railIcon: Bug,
+    isPlaceholder: false,
+    quickActions: [
+      { id: 'debug-analysis', title: 'Debug Analysis', icon: Bug },
     ],
   },
   {
     id: 'reporting',
     title: 'Reporting',
-    shortTitle: 'Reports',
+    shortTitle: 'Reporting',
+    group: 'Report Summaries',
     icon: BarChart3,
-    color: 'cyan',
+    railIcon: BarChart,
     isPlaceholder: false,
     quickActions: [
-            { id: 'execution-history', title: 'Execution History', icon: History },
-      { id: 'allure-reports', title: 'Allure Reports', icon: BarChart },
+      { id: 'execution-history', title: 'Execution History', icon: History },
+      { id: 'allure-reports', title: 'Allure Reports', icon: FileText },
       { id: 'analytics', title: 'Analytics', icon: TrendingUp },
       { id: 'coverage-stability', title: 'Coverage & Stability', icon: ShieldCheck },
     ],
@@ -129,94 +179,23 @@ const automationSections = [
     id: 'maintenance',
     title: 'Maintenance',
     shortTitle: 'Maintenance',
+    group: 'Business Intelligence',
     icon: Settings,
-    color: 'rose',
+    railIcon: Settings,
     isPlaceholder: false,
     quickActions: [
       { id: 'system-health', title: 'System Health', icon: Activity },
-      { id: 'asset-management', title: 'Asset Mgmt', icon: FolderOpen },
+      { id: 'asset-management', title: 'Asset Management', icon: FolderOpen },
       { id: 'optimization', title: 'Optimization', icon: Zap },
-      { id: 'scheduling', title: 'Scheduling', icon: Clock },
-      { id: 'security', title: 'Security', icon: Shield },
+      { id: 'scheduling', title: 'Maintenance Scheduling', icon: Clock },
+      { id: 'security', title: 'Security & Compliance', icon: Shield },
       { id: 'troubleshooting', title: 'Diagnostics', icon: Bug },
-      { id: 'cleanup', title: 'Cleanup', icon: RefreshCw },
-      { id: 'backup', title: 'Backup', icon: Shield },
+      { id: 'cleanup', title: 'Cleanup Tools', icon: RefreshCw },
+      { id: 'backup', title: 'Backup & Recovery', icon: Database },
     ],
   },
 ];
 
-// â”€â”€ Color palette for light & dark â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-const palette: Record<string, {
-  icon: string; iconActive: string;
-  bgActive: string; bgExpanded: string; hover: string;
-  sub: string; subActive: string;
-}> = {
-  indigo: {
-    icon: 'text-indigo-500 dark:text-indigo-400',
-    iconActive: 'text-white',
-    bgActive: 'bg-gradient-to-r from-indigo-600 to-indigo-500 text-white shadow-md shadow-indigo-500/25',
-    bgExpanded: 'bg-indigo-50/70 dark:bg-indigo-500/10',
-    hover: 'hover:bg-indigo-50/50 dark:hover:bg-indigo-500/8',
-    sub: 'hover:bg-indigo-50 dark:hover:bg-indigo-500/10 hover:text-indigo-700 dark:hover:text-indigo-300',
-    subActive: 'bg-indigo-100/80 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold',
-  },
-  emerald: {
-    icon: 'text-emerald-500 dark:text-emerald-400',
-    iconActive: 'text-white',
-    bgActive: 'bg-gradient-to-r from-emerald-600 to-teal-500 text-white shadow-md shadow-emerald-500/25',
-    bgExpanded: 'bg-emerald-50/70 dark:bg-emerald-500/10',
-    hover: 'hover:bg-emerald-50/50 dark:hover:bg-emerald-500/8',
-    sub: 'hover:bg-emerald-50 dark:hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300',
-    subActive: 'bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold',
-  },
-  blue: {
-    icon: 'text-blue-500 dark:text-blue-400',
-    iconActive: 'text-white',
-    bgActive: 'bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-md shadow-blue-500/25',
-    bgExpanded: 'bg-blue-50/70 dark:bg-blue-500/10',
-    hover: 'hover:bg-blue-50/50 dark:hover:bg-blue-500/8',
-    sub: 'hover:bg-blue-50 dark:hover:bg-blue-500/10 hover:text-blue-700 dark:hover:text-blue-300',
-    subActive: 'bg-blue-100/80 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-semibold',
-  },
-  purple: {
-    icon: 'text-purple-500 dark:text-purple-400',
-    iconActive: 'text-white',
-    bgActive: 'bg-gradient-to-r from-purple-600 to-violet-500 text-white shadow-md shadow-purple-500/25',
-    bgExpanded: 'bg-purple-50/70 dark:bg-purple-500/10',
-    hover: 'hover:bg-purple-50/50 dark:hover:bg-purple-500/8',
-    sub: 'hover:bg-purple-50 dark:hover:bg-purple-500/10 hover:text-purple-700 dark:hover:text-purple-300',
-    subActive: 'bg-purple-100/80 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300 font-semibold',
-  },
-  orange: {
-    icon: 'text-orange-500 dark:text-orange-400',
-    iconActive: 'text-white',
-    bgActive: 'bg-gradient-to-r from-orange-600 to-amber-500 text-white shadow-md shadow-orange-500/25',
-    bgExpanded: 'bg-orange-50/70 dark:bg-orange-500/10',
-    hover: 'hover:bg-orange-50/50 dark:hover:bg-orange-500/8',
-    sub: 'hover:bg-orange-50 dark:hover:bg-orange-500/10 hover:text-orange-700 dark:hover:text-orange-300',
-    subActive: 'bg-orange-100/80 dark:bg-orange-500/15 text-orange-700 dark:text-orange-300 font-semibold',
-  },
-  cyan: {
-    icon: 'text-cyan-500 dark:text-cyan-400',
-    iconActive: 'text-white',
-    bgActive: 'bg-gradient-to-r from-cyan-600 to-sky-500 text-white shadow-md shadow-cyan-500/25',
-    bgExpanded: 'bg-cyan-50/70 dark:bg-cyan-500/10',
-    hover: 'hover:bg-cyan-50/50 dark:hover:bg-cyan-500/8',
-    sub: 'hover:bg-cyan-50 dark:hover:bg-cyan-500/10 hover:text-cyan-700 dark:hover:text-cyan-300',
-    subActive: 'bg-cyan-100/80 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 font-semibold',
-  },
-  rose: {
-    icon: 'text-rose-500 dark:text-rose-400',
-    iconActive: 'text-white',
-    bgActive: 'bg-gradient-to-r from-rose-600 to-pink-500 text-white shadow-md shadow-rose-500/25',
-    bgExpanded: 'bg-rose-50/70 dark:bg-rose-500/10',
-    hover: 'hover:bg-rose-50/50 dark:hover:bg-rose-500/8',
-    sub: 'hover:bg-rose-50 dark:hover:bg-rose-500/10 hover:text-rose-700 dark:hover:text-rose-300',
-    subActive: 'bg-rose-100/80 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 font-semibold',
-  },
-};
-
-// â”€â”€ Types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 interface NavigationFlow {
   currentStep: number;
   sectionId: string;
@@ -231,7 +210,6 @@ interface ProfessionalSidebarProps {
   onHomeClick?: () => void;
 }
 
-// â”€â”€ Component â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 export function ProfessionalSidebar({
   onSectionAction,
   onQuickAction,
@@ -239,272 +217,301 @@ export function ProfessionalSidebar({
   onSectionSelect,
   onHomeClick,
 }: ProfessionalSidebarProps) {
-  const { state, toggleSidebar } = useSidebar();
-  const isCollapsed = state === 'collapsed';
+  const { state, toggleSidebar, isMobile } = useSidebar();
+  const { resolvedTheme, setTheme } = useTheme();
+  const isCollapsed = state === 'collapsed' && !isMobile;
+  const [searchQuery, setSearchQuery] = useState('');
   const [expandedSections, setExpandedSections] = useState<string[]>([]);
-  const [activeSections, setActiveSections] = useState<string[]>([]);
-  const [activeAction, setActiveAction] = useState<string | null>(null);
+  const [activeSectionId, setActiveSectionId] = useState<string>('');
+  const [activeActionId, setActiveActionId] = useState<string>('');
+
+  const groupedSections = useMemo(() => {
+    const normalizedQuery = searchQuery.trim().toLowerCase();
+
+    const filteredSections = automationSections.filter((section) => {
+      if (!normalizedQuery) {
+        return true;
+      }
+
+      return (
+        section.title.toLowerCase().includes(normalizedQuery) ||
+        section.shortTitle.toLowerCase().includes(normalizedQuery) ||
+        section.quickActions.some((action) => action.title.toLowerCase().includes(normalizedQuery))
+      );
+    });
+
+    return filteredSections.reduce<Record<string, SidebarSection[]>>((groups, section) => {
+      if (!groups[section.group]) {
+        groups[section.group] = [];
+      }
+
+      groups[section.group].push(section);
+      return groups;
+    }, {});
+  }, [searchQuery]);
+
+  const handleHomeClick = () => {
+    setActiveSectionId('');
+    setActiveActionId('');
+    setExpandedSections([]);
+    onHomeClick?.();
+  };
 
   const toggleSection = (sectionId: string) => {
-    setExpandedSections((prev) =>
-      prev.includes(sectionId)
-        ? prev.filter((id) => id !== sectionId)
-        : [...prev, sectionId]
+    setExpandedSections((previous) =>
+      previous.includes(sectionId)
+        ? previous.filter((id) => id !== sectionId)
+        : [...previous, sectionId]
     );
   };
 
   const handleSectionClick = (sectionId: string) => {
-    if (isCollapsed) {
-      setExpandedSections((prev) =>
-        prev.includes(sectionId) ? prev : [...prev, sectionId]
-      );
-    }
-    setActiveSections((prev) =>
-      prev.includes(sectionId)
-        ? prev.filter((id) => id !== sectionId)
-        : [...prev, sectionId]
-    );
+    setActiveSectionId(sectionId);
+    setActiveActionId('');
     onSectionSelect?.(sectionId);
   };
 
   const handleQuickActionClick = (sectionId: string, actionId: string) => {
-    setActiveAction(actionId);
+    setActiveSectionId(sectionId);
+    setActiveActionId(actionId);
     onSectionAction?.(sectionId, actionId);
     onQuickAction?.(actionId);
   };
 
-  // â”€â”€ Render â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  const toggleTheme = () => {
+    setTheme(resolvedTheme === 'dark' ? 'light' : 'dark');
+  };
+
+  const railItems = automationSections.map((section) => ({
+    id: section.id,
+    icon: section.railIcon,
+    label: section.shortTitle,
+    active: activeSectionId === section.id,
+    onClick: () => {
+      handleSectionClick(section.id);
+      if (!isCollapsed) {
+        setExpandedSections((previous) =>
+          previous.includes(section.id) ? previous : [...previous, section.id]
+        );
+      }
+    },
+  }));
+
   return (
-    <Sidebar variant="inset" className="border-r border-border/40 bg-sidebar">
-      {/* â•â•â• Header â•â•â• */}
-      <SidebarHeader className="px-4 py-4 border-b border-border/40">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3 min-w-0">
-            {/* Logo mark */}
-            <div className="relative flex-shrink-0">
-              <div className="absolute -inset-1 bg-gradient-to-br from-purple-500/30 to-cyan-500/30 rounded-xl blur-md" />
-              <div className="relative w-9 h-9 bg-gradient-to-br from-purple-600 to-cyan-500 rounded-xl flex items-center justify-center shadow-lg shadow-purple-500/25">
-                <Sparkles className="w-[18px] h-[18px] text-white" />
-              </div>
-            </div>
-            {!isCollapsed && (
-              <div className="min-w-0">
-                <h2 className="text-[15px] font-bold text-foreground tracking-tight leading-tight truncate">
-                  QA-talyst
-                </h2>
-                <p className="text-[11px] text-muted-foreground/70 leading-none mt-0.5 truncate">
-                  Automation Suite
-                </p>
-              </div>
-            )}
-          </div>
+    <Sidebar
+      variant="inset"
+      collapsible="icon"
+      style={
+        {
+          '--sidebar-width': '24rem',
+          '--sidebar-width-icon': '4.75rem',
+        } as React.CSSProperties
+      }
+      className="border-r-0 p-0 [&_[data-sidebar=sidebar]]:overflow-hidden [&_[data-sidebar=sidebar]]:rounded-none [&_[data-sidebar=sidebar]]:bg-sidebar"
+    >
+      <div className="flex h-full w-full bg-sidebar text-sidebar-foreground">
+        <div className="flex h-full w-[72px] flex-col items-center border-r border-sidebar-border bg-sidebar py-4">
           <button
-            onClick={toggleSidebar}
-            className="p-1.5 rounded-lg hover:bg-secondary/60 transition-colors text-muted-foreground hover:text-foreground flex-shrink-0"
-            title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="mb-5 flex h-11 w-11 items-center justify-center rounded-xl border border-sidebar-border bg-sidebar-accent text-sidebar-foreground transition hover:bg-sidebar-accent/80"
+            onClick={handleHomeClick}
+            title="Dashboard home"
           >
-            {isCollapsed ? <PanelLeft className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            <Home className="h-5 w-5" />
           </button>
-        </div>
-      </SidebarHeader>
 
-      {/* â•â•â• Scrollable nav â•â•â• */}
-      <SidebarContent className="px-3 py-3 overflow-y-auto scrollbar-thin">
-        {/* Home / Dashboard */}
-        <button
-          className={cn(
-            'group flex items-center gap-3 w-full rounded-xl px-3 py-2.5 mb-2 transition-all duration-200',
-            'active:scale-[0.98]',
-            activeAction === null && !activeSections.length
-              ? 'bg-gradient-to-r from-purple-600/10 to-cyan-600/10 dark:from-purple-500/15 dark:to-cyan-500/15 text-foreground font-medium ring-1 ring-purple-500/15 dark:ring-purple-500/20'
-              : 'text-muted-foreground hover:text-foreground hover:bg-secondary/50',
-          )}
-          onClick={() => {
-            setActiveAction(null);
-            setActiveSections([]);
-            setExpandedSections([]);
-            onHomeClick?.();
-          }}
-        >
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-purple-500/15 to-cyan-500/15 dark:from-purple-500/25 dark:to-cyan-500/25 flex items-center justify-center flex-shrink-0 group-hover:scale-105 transition-transform">
-            <Home className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+          <div className="flex flex-1 flex-col items-center gap-3">
+            {railItems.map((item) => (
+              <button
+                key={item.id}
+                className={cn(
+                  'flex h-10 w-10 items-center justify-center rounded-xl text-sidebar-foreground/65 transition',
+                  'hover:bg-sidebar-accent hover:text-sidebar-foreground',
+                  item.active && 'bg-sidebar-accent text-sidebar-foreground'
+                )}
+                onClick={item.onClick}
+                title={item.label}
+              >
+                <item.icon className="h-[18px] w-[18px]" />
+              </button>
+            ))}
           </div>
-          {!isCollapsed && <span className="text-sm">Dashboard</span>}
-        </button>
 
-        {/* Label */}
+          <div className="flex flex-col items-center gap-3">
+            <button
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-sidebar-foreground/65 transition hover:bg-sidebar-accent hover:text-sidebar-foreground"
+              onClick={toggleTheme}
+              title={resolvedTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            >
+              {resolvedTheme === 'dark' ? (
+                <Sun className="h-[18px] w-[18px]" />
+              ) : (
+                <Moon className="h-[18px] w-[18px]" />
+              )}
+            </button>
+            <button
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-sidebar-foreground/65 transition hover:bg-sidebar-accent hover:text-sidebar-foreground"
+              title="Settings"
+            >
+              <Settings className="h-[18px] w-[18px]" />
+            </button>
+            <button
+              className="flex h-10 w-10 items-center justify-center rounded-full border border-sidebar-border bg-sidebar-accent text-sidebar-foreground"
+              onClick={() => {
+                window.location.href = `${window.location.origin}/dashboard`;
+              }}
+              title="Profile"
+              aria-label="Profile"
+            >
+              <UserCircle2 className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+
         {!isCollapsed && (
-          <div className="flex items-center gap-2 px-3 pt-1 pb-2">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-foreground/50 select-none">
-              Modules
-            </span>
-            <div className="flex-1 h-px bg-border/40" />
-          </div>
-        )}
-
-        {/* Section list */}
-        <nav className="space-y-0.5">
-          {automationSections.map((section) => {
-            const isExpanded = expandedSections.includes(section.id);
-            const isActive = activeSections.includes(section.id);
-            const c = palette[section.color] || palette.blue;
-
-            return (
-              <div key={section.id} className="space-y-0.5">
-                {/* Section header button */}
-                <button
-                  className={cn(
-                    'group flex items-center gap-3 w-full rounded-xl px-3 py-2.5 transition-all duration-200',
-                    'active:scale-[0.98]',
-                    isActive
-                      ? c.bgActive
-                      : isExpanded
-                        ? cn(c.bgExpanded, 'text-foreground')
-                        : cn('text-muted-foreground hover:text-foreground', c.hover),
-                    section.isPlaceholder && 'opacity-40 cursor-not-allowed',
-                  )}
-                  onClick={() => {
-                    if (!section.isPlaceholder) {
-                      handleSectionClick(section.id);
-                      if (!isCollapsed) toggleSection(section.id);
-                    }
-                  }}
-                  disabled={section.isPlaceholder}
-                  title={isCollapsed ? section.title : undefined}
-                >
-                  {/* Icon */}
-                  <div
-                    className={cn(
-                      'w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 transition-all duration-200 group-hover:scale-105',
-                      isActive ? 'bg-white/20' : 'bg-secondary/50 dark:bg-secondary/30',
-                    )}
-                  >
-                    <section.icon
-                      className={cn('w-4 h-4', isActive ? c.iconActive : c.icon)}
-                    />
+          <div className="flex flex-1 bg-sidebar p-3">
+            <div className="flex h-full w-full flex-col overflow-hidden rounded-[24px] border border-sidebar-border bg-sidebar shadow-[0_0_0_1px_hsl(var(--sidebar-border)/0.35)]">
+              <SidebarHeader className="border-b border-sidebar-border bg-sidebar px-5 py-5">
+                <div className="mb-4 flex items-center justify-between">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-sidebar-foreground">QA-talyst</div>
+                    <div className="text-xs text-sidebar-foreground/55">Automation workspace</div>
                   </div>
+                  <button
+                    onClick={toggleSidebar}
+                    className="flex h-9 w-9 items-center justify-center rounded-lg text-sidebar-foreground/50 transition hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                    title={isMobile ? 'Close sidebar' : 'Collapse sidebar'}
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                </div>
 
-                  {!isCollapsed && (
-                    <>
-                      <span
-                        className={cn(
-                          'flex-1 text-left text-[13px] font-medium truncate',
-                          isActive && 'text-white',
-                        )}
-                      >
-                        {section.shortTitle}
-                      </span>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-sidebar-foreground/40" />
+                  <input
+                    value={searchQuery}
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    placeholder="Search tasks, projects..."
+                    className="h-12 w-full rounded-xl border border-sidebar-border bg-sidebar-accent pl-11 pr-4 text-sm text-sidebar-foreground outline-none placeholder:text-sidebar-foreground/45 focus:border-sidebar-ring"
+                  />
+                </div>
+              </SidebarHeader>
 
-                      {/* Chevron */}
-                      {!section.isPlaceholder && (
-                        <ChevronRight
-                          className={cn(
-                            'w-3.5 h-3.5 flex-shrink-0 transition-transform duration-200',
-                            isExpanded && 'rotate-90',
-                            isActive ? 'text-white/60' : 'text-muted-foreground/40',
-                          )}
-                        />
-                      )}
-                    </>
-                  )}
-                </button>
+              <SidebarContent className="space-y-8 overflow-y-auto bg-sidebar px-4 py-5">
+                {Object.entries(groupedSections).map(([groupName, sections]) => (
+                  <div key={groupName}>
+                    <div className="px-3 text-sm font-medium text-sidebar-foreground/55">{groupName}</div>
 
-                {/* Sub-actions */}
-                <AnimatePresence initial={false}>
-                  {isExpanded && !isCollapsed && !section.isPlaceholder && (
-                    <motion.div
-                      key={`sub-${section.id}`}
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: 'auto' }}
-                      exit={{ opacity: 0, height: 0 }}
-                      transition={{ type: 'spring', stiffness: 300, damping: 28 }}
-                      style={{ overflow: 'hidden' }}
-                    >
-                      <div className="relative ml-[22px] pl-3 mt-0.5 mb-1 space-y-px">
-                    {/* Vertical connector line */}
-                    <div className="absolute left-0 top-0 bottom-0 w-px bg-border/50 dark:bg-border/30" />
+                    <div className="mt-3 space-y-1.5">
+                      {sections.map((section) => {
+                        const isExpanded = expandedSections.includes(section.id);
+                        const isActive = activeSectionId === section.id;
 
-                    {section.quickActions.map((action, index) => {
-                      const isCurrentStep =
-                        navigationFlow &&
-                        navigationFlow.sectionId === section.id &&
-                        navigationFlow.currentStep === index;
-                      const isCompleted =
-                        navigationFlow &&
-                        navigationFlow.sectionId === section.id &&
-                        navigationFlow.currentStep > index;
-                      const isActionActive = activeAction === action.id;
+                        return (
+                          <div key={section.id}>
+                            <button
+                              className={cn(
+                                'flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition',
+                                isActive
+                                  ? 'bg-sidebar-accent text-sidebar-foreground'
+                                  : 'text-sidebar-foreground/90 hover:bg-sidebar-accent/70 hover:text-sidebar-foreground'
+                              )}
+                              onClick={() => {
+                                if (!section.isPlaceholder) {
+                                  handleSectionClick(section.id);
+                                  toggleSection(section.id);
+                                }
+                              }}
+                              disabled={section.isPlaceholder}
+                            >
+                              <div
+                                className={cn(
+                                  'flex h-8 w-8 items-center justify-center rounded-lg',
+                                  isActive
+                                    ? 'bg-sidebar-background text-sidebar-foreground'
+                                    : 'bg-transparent text-sidebar-foreground/70'
+                                )}
+                              >
+                                <section.icon className="h-4 w-4" />
+                              </div>
+                              <div className="min-w-0 flex-1 pr-2 text-[1rem] font-semibold leading-5">
+                                {section.shortTitle}
+                              </div>
+                              {section.quickActions.length > 0 &&
+                                (isExpanded ? (
+                                  <ChevronDown className="h-4 w-4 text-sidebar-foreground/55" />
+                                ) : (
+                                  <ChevronRight className="h-4 w-4 text-sidebar-foreground/55" />
+                                ))}
+                            </button>
 
-                      return (
-                        <button
-                          key={action.id}
-                          className={cn(
-                            'relative group flex items-center gap-2.5 w-full rounded-lg px-2.5 py-[7px] text-[13px] transition-all duration-150',
-                            'active:scale-[0.98]',
-                            isActionActive || isCurrentStep
-                              ? c.subActive
-                              : isCompleted
-                                ? 'text-green-600 dark:text-green-400 bg-green-50/60 dark:bg-green-500/10'
-                                : cn('text-muted-foreground', c.sub),
-                          )}
-                          onClick={() => handleQuickActionClick(section.id, action.id)}
-                        >
-                          {/* Horizontal tick mark on the connector line */}
-                          <div className="absolute -left-3 top-1/2 -translate-y-1/2 w-2 h-px bg-border/60 dark:bg-border/30" />
+                            {isExpanded && section.quickActions.length > 0 && (
+                              <div className="ml-5 mt-1 space-y-1 border-l border-sidebar-border pl-4">
+                                {section.quickActions.map((action, index) => {
+                                  const isCurrentStep =
+                                    navigationFlow?.sectionId === section.id &&
+                                    navigationFlow.currentStep === index;
+                                  const isCompleted =
+                                    navigationFlow?.sectionId === section.id &&
+                                    navigationFlow.currentStep > index;
+                                  const isActionActive = activeActionId === action.id;
 
-                          {/* Icon */}
-                          {isCompleted ? (
-                            <CheckCircle className="w-3.5 h-3.5 text-green-500 flex-shrink-0" />
-                          ) : (
-                            <action.icon className="w-3.5 h-3.5 flex-shrink-0 opacity-60 group-hover:opacity-100 transition-opacity" />
-                          )}
+                                  return (
+                                    <button
+                                      key={action.id}
+                                      className={cn(
+                                        'flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition',
+                                        isActionActive || isCurrentStep
+                                          ? 'bg-sidebar-accent text-sidebar-foreground'
+                                          : 'text-sidebar-foreground/70 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground',
+                                        isCompleted && !isActionActive && 'text-sidebar-foreground/90'
+                                      )}
+                                      onClick={() => handleQuickActionClick(section.id, action.id)}
+                                    >
+                                      <div
+                                        className={cn(
+                                          'flex h-7 w-7 items-center justify-center rounded-md',
+                                          isActionActive || isCurrentStep
+                                            ? 'bg-sidebar-background'
+                                            : 'bg-sidebar-background/70'
+                                        )}
+                                      >
+                                        <action.icon className="h-3.5 w-3.5" />
+                                      </div>
+                                      <span className="truncate font-medium">{action.title}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
 
-                          <span className="truncate font-medium">{action.title}</span>
-                        </button>
-                      );
-                    })}
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            );
-          })}
-        </nav>
-      </SidebarContent>
-
-      {/* â•â•â• Footer â•â•â• */}
-      <SidebarFooter className="border-t border-border/40 p-3 space-y-2.5">
-        {/* System status pill */}
-        {!isCollapsed ? (
-          <div className="flex items-center justify-between px-2 py-1">
-            <div className="flex items-center gap-2">
-              <span className="relative flex h-2.5 w-2.5">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-50" />
-                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-green-500" />
-              </span>
-              <span className="text-xs font-medium text-green-600 dark:text-green-400">
-                All systems go
-              </span>
+                {Object.keys(groupedSections).length === 0 && (
+                  <div className="rounded-xl border border-sidebar-border bg-sidebar-accent px-4 py-5 text-sm text-sidebar-foreground/60">
+                    No matching sections found.
+                  </div>
+                )}
+              </SidebarContent>
             </div>
-            <Activity className="w-3.5 h-3.5 text-muted-foreground/30" />
-          </div>
-        ) : (
-          <div className="flex justify-center py-0.5" title="System Online">
-            <span className="relative flex h-2.5 w-2.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-50" />
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-green-500" />
-            </span>
           </div>
         )}
+      </div>
 
-        {/* Theme toggle */}
-        <div className={cn('flex', isCollapsed ? 'justify-center' : '')}>
-          <ThemeToggle collapsed={isCollapsed} />
-        </div>
-      </SidebarFooter>
+      {isCollapsed && (
+        <button
+          onClick={toggleSidebar}
+          className="absolute left-[84px] top-6 z-20 flex h-9 w-9 items-center justify-center rounded-xl border border-sidebar-border bg-sidebar text-sidebar-foreground/70 transition hover:bg-sidebar-accent hover:text-sidebar-foreground"
+          title="Expand sidebar"
+        >
+          <ChevronRight className="h-4 w-4" />
+        </button>
+      )}
 
-      <SidebarRail />
+      <SidebarRail className="hidden" />
     </Sidebar>
   );
 }

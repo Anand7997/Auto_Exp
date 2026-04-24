@@ -960,6 +960,9 @@ const AutomationDevelopmentDashboard: React.FC<AutomationDevelopmentDashboardPro
             secondary_value: (step as any).secondary_value || '',
             xpath: step.xpath || '',
             values: (step as any).values || '',
+            expected_result: (step as any).expected_result || '',
+            positional_hint: (step as any).positional_hint || '',
+            confidence_score: (step as any).confidence_score ?? null,
             project_name: selectedProject.name || selectedProject.project_name,
             module_name: selectedModule.name || selectedModule.module_name
           }))
@@ -1364,6 +1367,9 @@ const AutomationDevelopmentDashboard: React.FC<AutomationDevelopmentDashboardPro
             secondary_value: (step as any).secondary_value || '',
             xpath: step.xpath || '',
             values: (step as any).values || '',
+            expected_result: (step as any).expected_result || '',
+            positional_hint: (step as any).positional_hint || '',
+            confidence_score: (step as any).confidence_score ?? null,
             project_name: selectedProject?.name || selectedProject?.project_name,
             module_name: selectedModule?.name || selectedModule?.module_name
           }))

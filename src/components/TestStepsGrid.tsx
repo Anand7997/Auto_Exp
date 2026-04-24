@@ -5,7 +5,10 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Edit, Trash2, ArrowUp, ArrowDown, PlusCircle, Save, X, RefreshCw, CheckCircle, Copy, Layers3 } from 'lucide-react';
+import {
+  Edit, Trash2, ArrowUp, ArrowDown, PlusCircle, Save, X, RefreshCw,
+  CheckCircle, Copy, Layers3,
+} from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import useAutoXPathRefresh from '@/hooks/useAutoXPathRefresh';
@@ -34,6 +37,9 @@ interface TestStep {
   secondary_value?: string;
   xpath: string;
   values: string;
+  expected_result?: string;
+  positional_hint?: string;
+  confidence_score?: number;
 }
 
 interface PageRecord {
@@ -136,6 +142,24 @@ const normalizeActionType = (actionType?: string): string => {
   if (ASSERTION_OPTIONS.includes(raw)) return raw;
   if (ACTION_TYPES.includes(raw)) return raw;
   return 'CLICK';
+};
+
+const normalizeAiActionType = (actionType?: string): string => {
+  const raw = String(actionType || '').trim().toUpperCase();
+  const aliases: Record<string, string> = {
+    NAVIGATE: 'OPEN_BROWSER',
+    GO_TO: 'OPEN_BROWSER',
+    TYPE: 'CLICK_AND_TYPE',
+    ENTER_TEXT: 'CLICK_AND_TYPE',
+    INPUT: 'CLICK_AND_TYPE',
+    SELECT: 'CLICK_AND_SELECT',
+    VERIFY: 'VERIFY_VISIBLE',
+    ASSERT: 'VERIFY_VISIBLE',
+    SCROLL: 'SMART_WAIT',
+    WAIT: 'SMART_WAIT',
+  };
+
+  return normalizeActionType(aliases[raw] || raw || 'CLICK');
 };
 
 const PRESS_KEY_OPTIONS = [
@@ -270,21 +294,6 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
   const [activeAssertionPicker, setActiveAssertionPicker] = useState<string | number | null>(null);
   const { toast } = useToast();
 
-  // COMPREHENSIVE DEBUGGING SOLUTION - Step 2: Track Dummy XPath Source
-  useEffect(() => {
-    console.log('🔍 TESTSTEPS DEBUG: Component mounted');
-    console.log('🔍 TESTSTEPS DEBUG: Initial testSteps:', testSteps);
-    console.log('🔍 TESTSTEPS DEBUG: onTestStepsChange function available:', typeof onTestStepsChange);
-    
-    // Override onTestStepsChange to track all changes
-    const originalOnTestStepsChange = onTestStepsChange;
-    window.debugTestSteps = (steps: TestStep[], source: string = 'unknown') => {
-      console.log('🔍 TESTSTEPS DEBUG: New steps from:', source, steps);
-      originalOnTestStepsChange(steps);
-    };
-    
-  }, []);
-
   const applyObjectRenameAndXPathUpdate = (change?: {
     old_object_name?: string;
     object_name?: string;
@@ -346,24 +355,21 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
   }));
 
   const updateStep = (stepId: number, field: keyof TestStep, value: string | number) => {
-    console.log('updateStep called:', { stepId, field, value });
     const updatedSteps = testSteps.map(step => {
       if (step.id === stepId) {
         const updatedValue = field === 'action_type' ? normalizeActionType(String(value)) : value;
         const updated = { ...step, [field]: updatedValue };
-        
+
         // If page is changed, clear element_name and xpath to avoid confusion
         if (field === 'page') {
           updated.element_name = '';
           updated.xpath = '';
         }
-        
-        console.log('updateStep - updated step:', updated);
+
         return updated;
       }
       return step;
     });
-    console.log('updateStep - calling onTestStepsChange with:', updatedSteps);
     onTestStepsChange(updatedSteps);
   };
 
@@ -408,16 +414,13 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
 
   // New function to update multiple fields at once
   const updateStepMultiple = (stepId: number, updates: Partial<TestStep>) => {
-    console.log('updateStepMultiple called:', { stepId, updates });
     const updatedSteps = testSteps.map(step => {
       if (step.id === stepId) {
         const updated = { ...step, ...updates };
-        console.log('updateStepMultiple - updated step:', updated);
         return updated;
       }
       return step;
     });
-    console.log('updateStepMultiple - calling onTestStepsChange with:', updatedSteps);
     onTestStepsChange(updatedSteps);
   };
 
@@ -579,18 +582,16 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
   };
 
   const updateNewStepData = (field: string, value: string) => {
-    console.log('updateNewStepData called:', { field, value });
     setNewStepData(prev => {
       const normalizedValue = field === 'action_type' ? normalizeActionType(value) : value;
       const updated = { ...prev, [field]: normalizedValue };
-      
+
       // If page is changed, clear element_name and xpath to avoid confusion
       if (field === 'page') {
         updated.element_name = '';
         updated.xpath = '';
       }
-      
-      console.log('updateNewStepData result:', updated);
+
       return updated;
     });
   };
@@ -667,7 +668,6 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
         const data = await res.json();
         if (!res.ok) throw new Error(data?.error || 'Failed to load page objects');
         
-        console.log('Loaded page objects data:', data);
         setPageObjects(data || { all_objects: [], pages_data: {} });
       } catch (e) {
         console.error('Load page objects error:', e);
@@ -899,7 +899,6 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
         duration: 5000,
       });
 
-      console.log('📢 [XPath Refresh Notification]:', notification);
     },
     onAutoXPathRefresh
   );
@@ -934,10 +933,8 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
 
   // Helper function to handle element selection and auto-populate xpath
   const handleElementSelection = (elementName: string, isNewStep: boolean = false, stepId?: number, currentPage?: string) => {
-    console.log('handleElementSelection called:', { elementName, isNewStep, stepId, currentPage });
     const selectedObject = findSelectedObject(elementName, currentPage);
     
-    console.log('selectedObject found:', selectedObject);
     
     if (selectedObject) {
       const isBrowserObject = !!selectedObject.is_browser || selectedObject.object_name === 'BROWSER';
@@ -1095,6 +1092,7 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
   };
 
   return (
+    <>
     <Card className="bg-white backdrop-blur-sm border-gray-200">
       <CardHeader>
         <CardTitle className="text-lg text-gray-900 flex items-center justify-between">
@@ -1808,6 +1806,8 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
         onCompositionSaved={handleReusableDesignSaved}
       />
     </Card>
+
+    </>
   );
 });
 

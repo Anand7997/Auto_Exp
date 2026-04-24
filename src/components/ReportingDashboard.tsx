@@ -6,6 +6,7 @@ import { ArrowLeft, BarChart3, CheckCircle, XCircle, Clock, Eye, Download, Refre
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import { formatExecutionDate } from '@/lib/utils';
+import { openAuthenticatedAllureReport } from '@/lib/allure';
 
 // Import the existing TestResultsDashboard
 import TestResultsDashboard from './TestResultsDashboard';
@@ -166,7 +167,7 @@ const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onBack }) => {
           title: "Opening Allure Report",
           description: "Report is ready and opening in new tab",
         });
-        window.open(statusResult.report_url, '_blank');
+        openAuthenticatedAllureReport();
       } else if (statusResult.available) {
         // Results are available but report needs to be generated
         toast({
@@ -189,7 +190,7 @@ const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onBack }) => {
             title: "Report Generated",
             description: "Allure report opened in new tab",
           });
-          window.open(generateResult.report_url, '_blank');
+          openAuthenticatedAllureReport();
         } else {
           toast({
             title: "Generation Failed",
@@ -208,7 +209,9 @@ const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onBack }) => {
       console.error('Error handling Allure report:', error);
       toast({
         title: "Error",
-        description: "Failed to access Allure report. Please check if the backend is running.",
+        description: error instanceof Error && error.message === 'Authentication required'
+          ? "Your session has expired. Please sign in again."
+          : "Failed to access Allure report. Please check if the backend is running.",
         variant: "destructive"
       });
     }

@@ -24,9 +24,14 @@ def _build_current_user(user: dict) -> CurrentUser:
 
 def _extract_bearer_token() -> str | None:
     header = request.headers.get("Authorization", "").strip()
-    if not header or not header.lower().startswith("bearer "):
-        return None
-    return header.split(" ", 1)[1].strip()
+    if header and header.lower().startswith("bearer "):
+        return header.split(" ", 1)[1].strip()
+
+    cookie_token = request.cookies.get("qfast_access_token", "").strip()
+    if cookie_token:
+        return cookie_token
+
+    return None
 
 
 def init_auth_context(app) -> None:

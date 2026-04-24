@@ -564,7 +564,7 @@ const TestConfigDashboard: React.FC<TestConfigDashboardProps> = ({
       // TODO: Save to database table
       toast({
         title: "Success",
-        description: `Configuration saved to ${selectedTestCase.name} table in Ixigo_TestAutomation database!`,
+        description: `Configuration saved to the ${selectedTestCase.name} automation table.`,
       });
     } catch (error) {
       toast({

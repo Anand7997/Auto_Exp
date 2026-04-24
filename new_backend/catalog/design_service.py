@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+from common.db import fetch_legacy_teststeps_table, fetch_teststeps_for_testcase, replace_teststeps_for_testcase
 from common.runtime_helpers import format_timestamp, generate_unique_table_name
 
 
@@ -2045,28 +2046,12 @@ def _fetch_testcase_info_unscoped(conn, *, testcase_id: int) -> dict[str, Any] |
 
 def _fetch_testcase_raw_steps(conn, testcase: dict[str, Any]) -> list[dict[str, Any]]:
     cursor = conn.cursor()
-    table_name = generate_unique_table_name(testcase["project_name"], testcase["module_name"], testcase["name"])
-    cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name = ? AND xtype = 'U'", (table_name,))
-    if cursor.fetchone()[0] == 0:
-        return []
+    consolidated_steps = fetch_teststeps_for_testcase(cursor, int(testcase["id"]))
+    if consolidated_steps:
+        return consolidated_steps
 
-    cursor.execute(
-        f"SELECT id, tc_id, step_no, test_step_description, element_name, action_type, xpath, [values], page FROM [{table_name}] ORDER BY step_no"
-    )
-    return [
-        {
-            "id": row.id,
-            "tc_id": row.tc_id,
-            "step_no": row.step_no,
-            "test_step_description": row.test_step_description,
-            "element_name": row.element_name,
-            "action_type": row.action_type,
-            "xpath": row.xpath,
-            "values": row.values,
-            "page": row.page,
-        }
-        for row in cursor.fetchall()
-    ]
+    table_name = generate_unique_table_name(testcase["project_name"], testcase["module_name"], testcase["name"])
+    return fetch_legacy_teststeps_table(cursor, table_name)
 
 
 def _fetch_testcase_composition_record(conn, *, testcase_id: int) -> dict[str, Any] | None:
@@ -2234,65 +2219,24 @@ def _compile_testcase_composition(conn, *, items: list[dict[str, Any]]) -> list[
 
 def _sync_compiled_steps_to_testcase(conn, *, testcase: dict[str, Any], compiled_steps: list[dict[str, Any]]) -> dict[str, Any]:
     cursor = conn.cursor()
-    table_name = generate_unique_table_name(testcase["project_name"], testcase["module_name"], testcase["name"])
-    cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name = ? AND xtype = 'U'", (table_name,))
-    if cursor.fetchone()[0] == 0:
-        cursor.execute(
-            f"""
-            CREATE TABLE [{table_name}] (
-                id INT IDENTITY(1,1) PRIMARY KEY,
-                tc_id NVARCHAR(MAX),
-                step_no INT,
-                test_step_description NVARCHAR(MAX),
-                element_name NVARCHAR(MAX),
-                action_type NVARCHAR(MAX),
-                xpath NVARCHAR(MAX),
-                [values] NVARCHAR(MAX),
-                expected_result NVARCHAR(MAX),
-                actual_result NVARCHAR(MAX),
-                status NVARCHAR(20) DEFAULT 'Not Executed',
-                page NVARCHAR(MAX) NULL
-            )
-            """
-        )
-    else:
-        cursor.execute(
-            f"""
-            IF NOT EXISTS (
-                SELECT * FROM INFORMATION_SCHEMA.COLUMNS
-                WHERE TABLE_NAME = ? AND COLUMN_NAME = 'page'
-            )
-            BEGIN
-                ALTER TABLE [{table_name}] ADD page NVARCHAR(MAX) NULL
-            END
-            """,
-            (table_name,),
-        )
-
-    cursor.execute(f"DELETE FROM [{table_name}]")
-    proper_tc_id = testcase["testcase_id"] or testcase["name"]
-
+    normalized_steps = []
     for index, step in enumerate(compiled_steps, start=1):
-        cursor.execute(
-            f"""
-            INSERT INTO [{table_name}] (tc_id, step_no, test_step_description, element_name, action_type, xpath, [values], page)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                proper_tc_id,
-                index,
-                step.get("test_step_description") or "",
-                step.get("element_name") or "",
-                step.get("action_type") or "CLICK",
-                step.get("xpath") or "",
-                step.get("values") or "",
-                step.get("page") or None,
-            ),
+        normalized_steps.append(
+            {
+                "step_no": index,
+                "test_step_description": step.get("test_step_description") or "",
+                "element_name": step.get("element_name") or "",
+                "action_type": step.get("action_type") or "CLICK",
+                "xpath": step.get("xpath") or "",
+                "values": step.get("values") or "",
+                "page": step.get("page") or None,
+            }
         )
+    inserted_count = replace_teststeps_for_testcase(cursor, testcase_id=int(testcase["id"]), steps=normalized_steps)
 
     return {
-        "table_name": table_name,
-        "compiled_step_count": len(compiled_steps),
+        "table_name": "TestSteps",
+        "compiled_step_count": inserted_count,
     }
 
 
@@ -2486,12 +2430,15 @@ def _scan_manual_testcase_impacts_for_object(conn, *, object_ref: dict[str, Any]
 
     impacted = []
     for row in cursor.fetchall():
-        table_name = generate_unique_table_name(row.project_name, row.module_name, row.name)
         try:
-            cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name = ? AND xtype = 'U'", (table_name,))
-            if cursor.fetchone()[0] == 0:
-                continue
-            cursor.execute(f"SELECT COUNT(*) FROM [{table_name}] WHERE element_name = ?", (object_ref["object_name"],))
+            cursor.execute(
+                """
+                SELECT COUNT(*)
+                FROM [dbo].[TestSteps]
+                WHERE testcase_id = ? AND element_name = ?
+                """,
+                (int(row.id), object_ref["object_name"]),
+            )
             count = cursor.fetchone()[0]
             if count:
                 impacted.append(
@@ -2505,7 +2452,26 @@ def _scan_manual_testcase_impacts_for_object(conn, *, object_ref: dict[str, Any]
                     }
                 )
         except Exception:
-            continue
+            table_name = generate_unique_table_name(row.project_name, row.module_name, row.name)
+            try:
+                cursor.execute("SELECT COUNT(*) FROM sysobjects WHERE name = ? AND xtype = 'U'", (table_name,))
+                if cursor.fetchone()[0] == 0:
+                    continue
+                cursor.execute(f"SELECT COUNT(*) FROM [{table_name}] WHERE element_name = ?", (object_ref["object_name"],))
+                count = cursor.fetchone()[0]
+                if count:
+                    impacted.append(
+                        {
+                            "id": row.id,
+                            "name": row.name,
+                            "testcase_id": row.testcase_id,
+                            "project_name": row.project_name,
+                            "module_name": row.module_name,
+                            "affected_step_count": count,
+                        }
+                    )
+            except Exception:
+                continue
 
     return impacted
 

@@ -2,6 +2,7 @@ import React from 'react';
 import { ChartColumn } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
+import { openAuthenticatedAllureReport } from '@/lib/allure';
 
 interface AllureReportButtonProps {
   className?: string;
@@ -37,7 +38,7 @@ export const AllureReportButton: React.FC<AllureReportButtonProps> = ({
           title: "Opening Allure Report",
           description: "Report is ready and opening in new tab",
         });
-        window.open(statusResult.report_url, '_blank');
+        openAuthenticatedAllureReport();
       } else if (statusResult.available) {
         // Results are available but report needs to be generated
         toast({
@@ -60,7 +61,7 @@ export const AllureReportButton: React.FC<AllureReportButtonProps> = ({
             title: "Report Generated",
             description: "Allure report opened in new tab",
           });
-          window.open(generateResult.report_url, '_blank');
+          openAuthenticatedAllureReport();
         } else {
           toast({
             title: "Generation Failed",
@@ -79,7 +80,9 @@ export const AllureReportButton: React.FC<AllureReportButtonProps> = ({
       console.error('Error handling Allure report:', error);
       toast({
         title: "Error",
-        description: "Failed to access Allure report. Please check if the backend is running.",
+        description: error instanceof Error && error.message === 'Authentication required'
+          ? "Your session has expired. Please sign in again."
+          : "Failed to access Allure report. Please check if the backend is running.",
         variant: "destructive"
       });
     }

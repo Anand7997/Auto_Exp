@@ -20,6 +20,8 @@ import AuthDashboard, { type AuthDashboardPage } from '@/components/AuthDashboar
 import RequirementsAnalysisDashboard, { type RequirementsAnalysisDashboardPage } from '@/components/RequirementsAnalysisDashboard';
 import { UserManagement } from '@/components/UserManagement';
 import QueuedLabDashboard from '@/components/QueuedLabDashboard';
+import AIWorkflowGeneration from '@/components/AIWorkflowGeneration';
+import ExecutionDebugger from '@/components/ExecutionDebugger';
 import { Database, Sun, Moon, Brain } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
@@ -27,6 +29,7 @@ import { useAuthorization } from '@/hooks/useAuthorization';
 import { useTheme } from 'next-themes';
 import LogoImage from '@/qa-talyst-logo.svg';
 import { motion, AnimatePresence } from '@/components/ui/motion';
+import { openAuthenticatedAllureReport } from '@/lib/allure';
  
 const Index = () => {
   const [currentView, setCurrentView] = useState('main');
@@ -41,6 +44,7 @@ const Index = () => {
   const [devInitialView, setDevInitialView] = useState<'overview' | 'projects' | 'modules' | 'testcases' | 'steps'>('overview');
   const [authInitialPage, setAuthInitialPage] = useState<AuthDashboardPage>('blocks');
   const [requirementsInitialPage, setRequirementsInitialPage] = useState<RequirementsAnalysisDashboardPage>('blocks');
+  const [debuggerReturnView, setDebuggerReturnView] = useState<'main' | 'requirements-analysis'>('main');
  
   // State for selected items across different views
   const [selectedProject, setSelectedProject] = useState(null);
@@ -229,9 +233,10 @@ const Index = () => {
           });
           return;
         }
-        setCurrentSection('requirements');
-        setRequirementsInitialPage('test-analysis');
-        setCurrentView('requirements-analysis');
+        setRequirementsInitialPage('blocks');
+        setDebuggerReturnView('requirements-analysis');
+        setCurrentSection('debugging');
+        setCurrentView('execution-debugger');
         break;
  
       // Automation Development (match main tab behavior)
@@ -367,6 +372,9 @@ const Index = () => {
       case 'ai-assist':
         setCurrentView('ai-assist');
         break;
+      case 'ai-generate':
+        setCurrentView('ai-workflow');
+        break;
       case 'export':
         setCurrentView('reporting');
         break;
@@ -375,6 +383,11 @@ const Index = () => {
         break;
       case 'performance':
         setCurrentView('performance');
+        break;
+      case 'debug-analysis':
+        setDebuggerReturnView('main');
+        setCurrentSection('debugging');
+        setCurrentView('execution-debugger');
         break;
      
       default:
@@ -483,7 +496,7 @@ const Index = () => {
               title: "Opening Allure Report",
               description: "Report is ready and opening in new tab",
             });
-            window.open(statusResult.report_url, '_blank');
+            openAuthenticatedAllureReport();
           } else if (statusResult.available) {
             // Results are available but report needs to be generated
             toast({
@@ -506,7 +519,7 @@ const Index = () => {
                 title: "Report Generated",
                 description: "Allure report opened in new tab",
               });
-              window.open(generateResult.report_url, '_blank');
+              openAuthenticatedAllureReport();
             } else {
               toast({
                 title: "Generation Failed",
@@ -525,7 +538,9 @@ const Index = () => {
           console.error('Failed to access Allure report:', error);
           toast({
             title: "Connection Error",
-            description: "Failed to access Allure report. Please ensure the backend is running.",
+            description: error instanceof Error && error.message === 'Authentication required'
+              ? "Your session has expired. Please sign in again."
+              : "Failed to access Allure report. Please ensure the backend is running.",
             variant: "destructive"
           });
         }
@@ -541,8 +556,29 @@ const Index = () => {
  
   const renderCurrentContent = () => {
     const handleBack = () => {
+      setDebuggerReturnView('main');
       setCurrentView('main');
       setCurrentSection('');
+    };
+
+    const handleDebuggerBack = () => {
+      if (debuggerReturnView === 'requirements-analysis') {
+        setCurrentSection('requirements');
+        setCurrentView('requirements-analysis');
+        return;
+      }
+      handleBack();
+    };
+
+    const handleOpenDebuggerFromRequirements = (page: RequirementsAnalysisDashboardPage = 'blocks') => {
+      const returnPage =
+        page === 'test-analysis' || page === 'execution-list' || page === 'execution-log-analysis'
+          ? 'blocks'
+          : page;
+      setRequirementsInitialPage(returnPage);
+      setDebuggerReturnView('requirements-analysis');
+      setCurrentSection('debugging');
+      setCurrentView('execution-debugger');
     };
  
     switch (currentView) {
@@ -612,6 +648,12 @@ const Index = () => {
 
       case 'ai-assist':
         return <AIAssistPanel onBack={handleBack} />;
+
+      case 'ai-workflow':
+        return <AIWorkflowGeneration onBack={handleBack} />;
+
+      case 'execution-debugger':
+        return <ExecutionDebugger onBack={handleDebuggerBack} />;
      
       case 'recent-results':
         return <RecentResults onBack={handleBack} />;
@@ -632,7 +674,13 @@ const Index = () => {
         );
 
       case 'requirements-analysis':
-        return <RequirementsAnalysisDashboard onBack={handleBack} initialPage={requirementsInitialPage} />;
+        return (
+          <RequirementsAnalysisDashboard
+            onBack={handleBack}
+            initialPage={requirementsInitialPage}
+            onOpenDebugger={handleOpenDebuggerFromRequirements}
+          />
+        );
  
       case 'user-management':
         return (
@@ -703,9 +751,17 @@ const Index = () => {
               setCurrentSection('development');
               setDevInitialView('overview');
               setCurrentView('automation-development');
+            } else if (sectionId === 'ai-workflow') {
+              setCurrentSection('ai-workflow');
+              setCurrentView('ai-workflow');
+            } else if (sectionId === 'debugging') {
+              setDebuggerReturnView('main');
+              setCurrentSection('debugging');
+              setCurrentView('execution-debugger');
             }
           }}
           onHomeClick={() => {
+            setDebuggerReturnView('main');
             setCurrentView('main');
             setCurrentSection('');
             setAuthInitialPage('blocks');
@@ -726,7 +782,7 @@ const Index = () => {
        
         <SidebarInset className="flex-1 min-w-0">
           <motion.div
-            className="sticky top-0 z-50 border-b border-border/40 glass-effect"
+            className="sticky top-0 z-20 border-b border-border/40 glass-effect"
             initial={{ opacity: 0, y: -12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ type: 'spring', stiffness: 120, damping: 14 }}
