@@ -78,6 +78,7 @@ class JWTConfig:
 class AIProviderConfig:
     provider: str
     timeout_seconds: int
+    feasibility_timeout_seconds: int
     openai_api_key: str
     openai_model_brd: str
     anthropic_api_key: str
@@ -152,7 +153,8 @@ def get_settings() -> AppConfig:
     anthropic_api_key = _env("AI_ANTHROPIC_API_KEY", _env("ANTHROPIC_API_KEY", ""))
     ai = AIProviderConfig(
         provider=_resolve_ai_provider_label(openai_api_key, anthropic_api_key),
-        timeout_seconds=int(_env("AI_REQUEST_TIMEOUT_SECONDS", "60", required=True)),
+        timeout_seconds=int(_env("AI_REQUEST_TIMEOUT_SECONDS", "120", required=True)),
+        feasibility_timeout_seconds=int(_env("AI_FEASIBILITY_TIMEOUT_SECONDS", "120", required=True)),
         openai_api_key=openai_api_key,
         openai_model_brd=_env("AI_OPENAI_MODEL_BRD", "gpt-5.4", required=True),
         anthropic_api_key=anthropic_api_key,

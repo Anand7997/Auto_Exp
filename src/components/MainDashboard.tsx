@@ -65,6 +65,7 @@ type TabType =
   | 'requirements'
   | 'planning'
   | 'development'
+  | 'artificial-intelligence'
   | 'ai-workflow'
   | 'execution'
   | 'debugging'
@@ -135,20 +136,22 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
           return renderUnauthorizedContent('Automation Development');
         }
         return <AutomationDevelopmentDashboard onBack={() => setActiveTab('Home')} />;
+      case 'artificial-intelligence':
+        return renderArtificialIntelligenceContent();
       case 'execution':
         if (!testLabAuth.authorized && !testLabAuth.loading) {
           return renderUnauthorizedContent('Test Lab');
         }
         return <TestExecutionDashboard />;
       case 'debugging':
-        return <ExecutionDebugger onBack={() => setActiveTab('Home')} />;
+        return <ExecutionDebugger onBack={() => setActiveTab('artificial-intelligence')} />;
       case 'reporting':
         if (!reportingAuth.authorized && !reportingAuth.loading) {
           return renderUnauthorizedContent('Reporting');
         }
         return <ReportingDashboard />;
       case 'ai-workflow':
-        return <AIWorkflowGeneration onBack={() => setActiveTab('Home')} />;
+        return <AIWorkflowGeneration onBack={() => setActiveTab('artificial-intelligence')} />;
       case 'maintenance':
         if (!maintenanceAuth.authorized && !maintenanceAuth.loading) {
           return renderUnauthorizedContent('Maintenance');
@@ -212,16 +215,6 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
         authorized: testLabAuth.authorized, loading: testLabAuth.loading
       },
       {
-        key: 'debugging', label: 'Debug Analysis', icon: Bug,
-        gradient: 'from-slate-900 via-slate-700 to-slate-500',
-        glow: 'shadow-slate-500/20 hover:shadow-slate-500/40',
-        borderColor: 'border-slate-500/30',
-        iconBg: 'bg-slate-800',
-        badge: 'Debugger', badgeColor: 'bg-slate-500/15 text-slate-700 border-slate-500/30',
-        desc: 'Inspect raw logs, trace failures, preview code fixes, apply patches, and rerun failed steps',
-        authorized: true, loading: false
-      },
-      {
         key: 'reporting', label: 'Reporting', icon: BarChart3,
         gradient: 'from-cyan-600 via-sky-600 to-blue-600',
         glow: 'shadow-sky-500/20 hover:shadow-sky-500/40',
@@ -232,13 +225,13 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
         authorized: reportingAuth.authorized, loading: reportingAuth.loading
       },
       {
-        key: 'ai-workflow', label: 'AI Workflow Generation', icon: Wand2,
+        key: 'artificial-intelligence', label: 'Artificial Intelligence', icon: Sparkles,
         gradient: 'from-pink-600 via-fuchsia-600 to-purple-600',
         glow: 'shadow-fuchsia-500/20 hover:shadow-fuchsia-500/40',
         borderColor: 'border-fuchsia-500/30',
         iconBg: 'bg-fuchsia-600',
-        badge: 'AI', badgeColor: 'bg-fuchsia-500/15 text-fuchsia-700 border-fuchsia-500/30',
-        desc: 'AI-powered test case and step generation from natural language or BRD documents',
+        badge: 'AI Hub', badgeColor: 'bg-fuchsia-500/15 text-fuchsia-700 border-fuchsia-500/30',
+        desc: 'Launch AI workflow generation and debug analysis from one shared workspace',
         authorized: true, loading: false
       },
       {
@@ -367,6 +360,98 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
     );
   };
 
+  const renderArtificialIntelligenceContent = () => {
+    const tools = [
+      {
+        key: 'ai-workflow' as TabType,
+        label: 'AI Workflow Generation',
+        icon: Wand2,
+        badge: 'Generation',
+        badgeClassName: 'bg-fuchsia-500/15 text-fuchsia-700 border-fuchsia-500/30',
+        borderClassName: 'border-fuchsia-500/30',
+        iconClassName: 'bg-fuchsia-600',
+        description: 'Generate test workflows, cases, and step structures from natural language or BRD inputs.',
+      },
+      {
+        key: 'debugging' as TabType,
+        label: 'Debug Analysis',
+        icon: Bug,
+        badge: 'Debugger',
+        badgeClassName: 'bg-slate-500/15 text-slate-700 border-slate-500/30',
+        borderClassName: 'border-slate-500/30',
+        iconClassName: 'bg-slate-800',
+        description: 'Inspect raw logs, compare AI fixes, apply patches safely, and rerun failed steps.',
+      },
+    ];
+
+    return (
+      <div className="space-y-6">
+        <Card className="glass-card overflow-hidden">
+          <div className="h-[2px] bg-gradient-to-r from-fuchsia-600 via-violet-600 to-sky-600" />
+          <CardHeader className="space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="space-y-2">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-fuchsia-600 to-violet-600 text-white shadow-lg shadow-fuchsia-500/25">
+                    <Sparkles className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <CardTitle className="text-2xl text-foreground">Artificial Intelligence</CardTitle>
+                    <p className="text-sm text-muted-foreground">
+                      AI-powered generation and debugging tools in one workspace.
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <Badge variant="outline" className="border-fuchsia-500/30 bg-fuchsia-500/10 px-3 py-1 text-xs font-medium text-fuchsia-700">
+                AI Hub
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            {tools.map((tool) => {
+              const Icon = tool.icon;
+              return (
+                <Card
+                  key={tool.key}
+                  className={`group cursor-pointer border bg-card/80 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-lg ${tool.borderClassName}`}
+                  onClick={() => setActiveTab(tool.key)}
+                >
+                  <CardHeader className="space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className={`flex h-10 w-10 items-center justify-center rounded-xl text-white shadow-md ${tool.iconClassName}`}>
+                          <Icon className="h-[18px] w-[18px]" />
+                        </div>
+                        <div>
+                          <CardTitle className="text-base text-foreground">{tool.label}</CardTitle>
+                          <p className="mt-1 text-sm text-muted-foreground">{tool.description}</p>
+                        </div>
+                      </div>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="flex items-center justify-between pt-0">
+                    <Badge variant="outline" className={`text-[10px] font-medium ${tool.badgeClassName}`}>
+                      {tool.badge}
+                    </Badge>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="gap-1.5 text-xs text-muted-foreground transition group-hover:text-foreground"
+                    >
+                      Open
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </CardContent>
+        </Card>
+      </div>
+    );
+  };
+
   const renderAuthContent = () => (
     <div className="space-y-6">
       <AuthDashboard onBack={() => setActiveTab('Home')} onFunctionSelect={onFunctionSelect} />
@@ -443,15 +528,18 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
               { key: 'requirements', label: 'Requirements', icon: ClipboardList },
               { key: 'planning', label: 'Planning', icon: Lightbulb },
               { key: 'development', label: 'Development', icon: Code2 },
+              { key: 'artificial-intelligence', label: 'Artificial Intelligence', icon: Sparkles },
               { key: 'execution', label: 'Test Lab', icon: Play },
-              { key: 'debugging', label: 'Debug Analysis', icon: Bug },
               { key: 'reporting', label: 'Reports', icon: BarChart3 },
-              { key: 'ai-workflow', label: 'AI Workflow', icon: Wand2 },
               { key: 'maintenance', label: 'Maintenance', icon: Settings }
             ].map(({ key, label, icon: Icon }) => {
               // Check authorization for each tab
               let isAuthorized = true;
               let isLoading = false;
+              const isActive =
+                activeTab === key ||
+                (key === 'artificial-intelligence' &&
+                  (activeTab === 'ai-workflow' || activeTab === 'debugging'));
 
               if (key === 'auth') {
                 isAuthorized = authAuthorized;
@@ -465,18 +553,15 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
               } else if (key === 'development') {
                 isAuthorized = developmentAuth.authorized;
                 isLoading = developmentAuth.loading;
+              } else if (key === 'artificial-intelligence') {
+                isAuthorized = true;
+                isLoading = false;
               } else if (key === 'execution') {
                 isAuthorized = testLabAuth.authorized;
                 isLoading = testLabAuth.loading;
-              } else if (key === 'debugging') {
-                isAuthorized = true;
-                isLoading = false;
               } else if (key === 'reporting') {
                 isAuthorized = reportingAuth.authorized;
                 isLoading = reportingAuth.loading;
-              } else if (key === 'ai-workflow') {
-                isAuthorized = true;
-                isLoading = false;
               } else if (key === 'maintenance') {
                 isAuthorized = maintenanceAuth.authorized;
                 isLoading = maintenanceAuth.loading;
@@ -485,7 +570,7 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
               return (
                 <Button
                   key={key}
-                  variant={activeTab === key ? 'default' : 'ghost'}
+                  variant={isActive ? 'default' : 'ghost'}
                   onClick={() => {
                     if (!isLoading && isAuthorized) {
                       setActiveTab(key as TabType);
@@ -493,7 +578,7 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
                   }}
                   disabled={isLoading || !isAuthorized}
                   className={`flex items-center gap-1.5 text-xs sm:text-sm rounded-lg transition-all duration-200 h-8 px-3 ${
-                    activeTab === key
+                    isActive
                       ? 'bg-gradient-to-r from-purple-600 to-violet-600 text-white shadow-md shadow-purple-500/20'
                       : isLoading
                         ? 'text-muted-foreground cursor-wait'

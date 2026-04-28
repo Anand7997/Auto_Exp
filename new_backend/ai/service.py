@@ -165,9 +165,12 @@ def create_chat_completion(
     temperature: float = 0.3,
     selected_model: str | None = None,
     provider: str | None = None,
+    timeout_seconds: float | None = None,
+    max_retries: int | None = None,
 ) -> str:
     settings = get_settings()
     runtime_config = get_brd_runtime_config(selected_model, provider=provider)
+    request_timeout = float(timeout_seconds) if timeout_seconds is not None else settings.ai.timeout_seconds
 
     if runtime_config.provider == "anthropic":
         api_key, _ = resolve_anthropic_settings(runtime_config.model)
@@ -187,13 +190,16 @@ def create_chat_completion(
             ANTHROPIC_MESSAGES_URL,
             headers=headers,
             json=payload,
-            timeout=settings.ai.timeout_seconds,
+            timeout=request_timeout,
         )
         response.raise_for_status()
         return _extract_anthropic_response_text(response.json())
 
     api_key, _ = resolve_brd_openai_settings(runtime_config.model)
-    client = OpenAI(api_key=api_key, timeout=settings.ai.timeout_seconds)
+    openai_kwargs: dict[str, object] = {"api_key": api_key, "timeout": request_timeout}
+    if max_retries is not None:
+        openai_kwargs["max_retries"] = max(0, int(max_retries))
+    client = OpenAI(**openai_kwargs)
     response = client.responses.create(
         model=runtime_config.model,
         input=[

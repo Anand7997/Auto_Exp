@@ -110,7 +110,7 @@ const AutomationPlanningDashboard: React.FC<AutomationPlanningDashboardProps> = 
     }
 
     return (
-      <div className="flex items-center space-x-2 text-sm text-gray-600 mb-6">
+      <div className="mb-6 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-gray-600">
         {items.map((item, index) => (
           <React.Fragment key={index}>
             <button
@@ -127,7 +127,7 @@ const AutomationPlanningDashboard: React.FC<AutomationPlanningDashboardProps> = 
   };
 
   const renderOverview = () => (
-    <div className="space-y-6">
+    <div className="w-full min-w-0 space-y-6">
       <Card className="bg-white backdrop-blur-sm border-gray-200">
         <CardHeader>
           <div className="flex items-center space-x-3">
@@ -141,7 +141,7 @@ const AutomationPlanningDashboard: React.FC<AutomationPlanningDashboardProps> = 
           </div>
         </CardHeader>
         <CardContent className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
             {/* Projects Card */}
             <Card 
               className="cursor-pointer hover:shadow-lg transition-all duration-300 bg-gradient-to-br from-blue-50 to-indigo-100 border-blue-200 hover:border-blue-300"
@@ -218,7 +218,7 @@ const AutomationPlanningDashboard: React.FC<AutomationPlanningDashboardProps> = 
         return renderOverview();
       case 'projects':
         return (
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             <ProjectDashboard 
               onProjectSelect={handleProjectSelect}
               onBack={() => setCurrentView('overview')}
@@ -228,7 +228,7 @@ const AutomationPlanningDashboard: React.FC<AutomationPlanningDashboardProps> = 
         );
       case 'modules':
         return (
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             <ModulesDashboard 
               selectedProject={selectedProject}
               onModuleSelect={handleModuleSelect}
@@ -238,7 +238,7 @@ const AutomationPlanningDashboard: React.FC<AutomationPlanningDashboardProps> = 
         );
       case 'testcases':
         return (
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             <TestCaseDashboard 
               selectedProject={selectedProject}
               selectedModule={selectedModule}
@@ -301,9 +301,9 @@ const AutomationPlanningDashboard: React.FC<AutomationPlanningDashboardProps> = 
   }
 
   return (
-    <div className="space-y-6">
+    <div className="w-full min-w-0 space-y-6">
       {/* Header with Back Button */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         {renderBreadcrumb()}
         <div className="flex items-center gap-2">
           {onBack && (
@@ -323,7 +323,9 @@ const AutomationPlanningDashboard: React.FC<AutomationPlanningDashboardProps> = 
       </div>
 
       {/* Content */}
-      {renderContent()}
+      <div className="min-w-0">
+        {renderContent()}
+      </div>
     </div>
   );
 };

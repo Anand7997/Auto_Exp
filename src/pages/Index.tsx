@@ -23,6 +23,7 @@ import QueuedLabDashboard from '@/components/QueuedLabDashboard';
 import AIWorkflowGeneration from '@/components/AIWorkflowGeneration';
 import ExecutionDebugger from '@/components/ExecutionDebugger';
 import { Database, Sun, Moon, Brain } from 'lucide-react';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import { useAuthorization } from '@/hooks/useAuthorization';
@@ -224,21 +225,6 @@ const Index = () => {
         setRequirementsInitialPage('feasibility-analysis');
         setCurrentView('requirements-analysis');
         break;
-      case 'test-analysis':
-        if (!requirementsAuth.authorized && !requirementsAuth.loading) {
-          toast({
-            title: "Access Denied",
-            description: "You are not authorized to access Requirements & Feasibility Analysis. Please contact your administrator.",
-            variant: "destructive"
-          });
-          return;
-        }
-        setRequirementsInitialPage('blocks');
-        setDebuggerReturnView('requirements-analysis');
-        setCurrentSection('debugging');
-        setCurrentView('execution-debugger');
-        break;
- 
       // Automation Development (match main tab behavior)
       case 'dev-projects':
       case 'dev-modules':
@@ -570,17 +556,6 @@ const Index = () => {
       handleBack();
     };
 
-    const handleOpenDebuggerFromRequirements = (page: RequirementsAnalysisDashboardPage = 'blocks') => {
-      const returnPage =
-        page === 'test-analysis' || page === 'execution-list' || page === 'execution-log-analysis'
-          ? 'blocks'
-          : page;
-      setRequirementsInitialPage(returnPage);
-      setDebuggerReturnView('requirements-analysis');
-      setCurrentSection('debugging');
-      setCurrentView('execution-debugger');
-    };
- 
     switch (currentView) {
       case 'automation-planning':
         return <AutomationPlanningDashboard onBack={handleBack} />;
@@ -678,7 +653,6 @@ const Index = () => {
           <RequirementsAnalysisDashboard
             onBack={handleBack}
             initialPage={requirementsInitialPage}
-            onOpenDebugger={handleOpenDebuggerFromRequirements}
           />
         );
  
@@ -751,8 +725,8 @@ const Index = () => {
               setCurrentSection('development');
               setDevInitialView('overview');
               setCurrentView('automation-development');
-            } else if (sectionId === 'ai-workflow') {
-              setCurrentSection('ai-workflow');
+            } else if (sectionId === 'artificial-intelligence') {
+              setCurrentSection('artificial-intelligence');
               setCurrentView('ai-workflow');
             } else if (sectionId === 'debugging') {
               setDebuggerReturnView('main');
@@ -780,7 +754,7 @@ const Index = () => {
           }}
         />
        
-        <SidebarInset className="flex-1 min-w-0">
+        <SidebarInset className="w-0 flex-1 min-w-0 overflow-x-auto">
           <motion.div
             className="sticky top-0 z-20 border-b border-border/40 glass-effect"
             initial={{ opacity: 0, y: -12 }}
@@ -829,13 +803,15 @@ const Index = () => {
           <AnimatePresence mode="wait">
             <motion.div
               key={currentView}
-              className="w-full"
+              className="w-full min-w-0"
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             >
-              {renderCurrentContent()}
+              <ErrorBoundary key={currentView}>
+                {renderCurrentContent()}
+              </ErrorBoundary>
             </motion.div>
           </AnimatePresence>
 

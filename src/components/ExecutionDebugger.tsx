@@ -229,6 +229,19 @@ function buildImplementationData(
   };
 }
 
+function getSolutionPriority(solution: Solution): number {
+  if (solution.type === 'ai_comprehensive') {
+    return 0;
+  }
+  if (solution.type === 'ai_healed_locator') {
+    return 1;
+  }
+  if (solution.type === 'ai_triage') {
+    return 2;
+  }
+  return 3;
+}
+
 const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
   const { toast } = useToast();
 
@@ -270,13 +283,33 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
   const logContainerRef = useRef<HTMLDivElement | null>(null);
   const logRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const solutionRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const solutionRequestSequence = useRef(0);
 
   const selectedExecution = executions.find((execution) => getExecutionKey(execution) === selectedExecutionId) ?? null;
   const selectedFlaw = diagnostics.find((flaw) => flaw.flaw_id === selectedFlawId) ?? null;
   const selectedSolution = solutions.find((solution) => solution.solution_id === selectedSolutionId) ?? null;
+  const consensusSolution = solutions.find((solution) => solution.type === 'ai_consensus') ?? null;
   const currentPreview = selectedSolution ? previewBySolutionId[selectedSolution.solution_id] : undefined;
   const currentRerun = selectedFlaw ? rerunByFlawId[selectedFlaw.flaw_id] : undefined;
   const highlightedLogIds = new Set(selectedFlaw?.log_line_ids || []);
+  const providerImplementationCandidates = ['openai', 'anthropic']
+    .map((provider) =>
+      solutions
+        .filter((solution) => solution.provider === provider && solution.can_implement)
+        .sort((left, right) => getSolutionPriority(left) - getSolutionPriority(right))[0] ?? null,
+    )
+    .filter((solution): solution is Solution => Boolean(solution));
+  const recommendedProvider = consensusSolution?.recommended_provider ?? null;
+  const highlyRecommendedSolution =
+    (recommendedProvider
+      ? providerImplementationCandidates.find((solution) => solution.provider === recommendedProvider)
+      : null) ?? consensusSolution;
+  const secondOptionSolution =
+    providerImplementationCandidates.find(
+      (solution) =>
+        solution.solution_id !== highlyRecommendedSolution?.solution_id &&
+        solution.provider !== highlyRecommendedSolution?.provider,
+    ) ?? null;
 
   const loadExecutions = useCallback(
     async ({ silent = false }: { silent?: boolean } = {}) => {
@@ -353,16 +386,18 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
   );
 
   const loadSolutions = useCallback(
-    async (flaw: Flaw | null, { silent = false }: { silent?: boolean } = {}) => {
+    async (flaw: Flaw | null) => {
+      const requestId = ++solutionRequestSequence.current;
       if (!flaw) {
         setSolutions([]);
         setSelectedSolutionId(null);
+        setLoadingSolutions(false);
         return;
       }
 
-      if (!silent) {
-        setLoadingSolutions(true);
-      }
+      setLoadingSolutions(true);
+      setSolutions([]);
+      setSelectedSolutionId(null);
 
       try {
         const response = await fetchSolutions({
@@ -379,6 +414,9 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
           category: flaw.category,
           executor_type: flaw.executor_type,
         });
+        if (solutionRequestSequence.current !== requestId) {
+          return;
+        }
         const nextSolutions = response.solutions || [];
         setSolutions(nextSolutions);
         setSelectedSolutionId((current) => {
@@ -388,13 +426,16 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
           return nextSolutions.find((solution) => solution.type === 'ai_consensus')?.solution_id ?? nextSolutions[0]?.solution_id ?? null;
         });
       } catch (error: any) {
+        if (solutionRequestSequence.current !== requestId) {
+          return;
+        }
         toast({
           title: 'Unable to load solution analysis',
           description: error.message,
           variant: 'destructive',
         });
       } finally {
-        if (!silent) {
+        if (solutionRequestSequence.current === requestId) {
           setLoadingSolutions(false);
         }
       }
@@ -463,8 +504,8 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
   }, [loadDiagnostics, selectedExecution]);
 
   useEffect(() => {
-    void loadSolutions(selectedFlaw, { silent: true });
-  }, [loadSolutions, selectedFlaw]);
+    void loadSolutions(selectedFlaw);
+  }, [loadSolutions, selectedFlawId]);
 
   useEffect(() => {
     if (!selectedSolution || !selectedFlaw || !selectedSolution.can_implement) {
@@ -1123,6 +1164,13 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
                 </div>
 
                 <div className="flex-1 overflow-y-auto rounded-2xl border border-border/60">
+                  {loadingSolutions && solutions.length === 0 && (
+                    <div className="flex items-center justify-center gap-3 p-6 text-sm text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Generating root-cause analysis and fix suggestions...
+                    </div>
+                  )}
+
                   {solutions.length === 0 && !loadingSolutions && (
                     <div className="p-6 text-center text-sm text-muted-foreground">
                       No solution suggestions are available for the selected diagnostic yet.
@@ -1134,6 +1182,11 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
                     const preview = previewBySolutionId[solution.solution_id];
                     const appliedFix = appliedFixes[solution.solution_id];
                     const rerun = selectedFlaw ? rerunByFlawId[selectedFlaw.flaw_id] : undefined;
+                    const isConsensus = solution.type === 'ai_consensus';
+                    const isHighlyRecommended =
+                      solution.solution_id === highlyRecommendedSolution?.solution_id ||
+                      (isConsensus && Boolean(highlyRecommendedSolution));
+                    const isSecondOption = solution.solution_id === secondOptionSolution?.solution_id;
                     const typeMeta = solutionTypeMeta[solution.type] || {
                       label: solution.type,
                       className: 'bg-slate-600 text-white',
@@ -1165,6 +1218,16 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
                                 <Badge variant="outline" className="text-[10px]">
                                   {solution.confidence_label || `${Math.round((solution.confidence || 0) * 100)}% confidence`}
                                 </Badge>
+                                {isHighlyRecommended && (
+                                  <Badge className="bg-emerald-600 text-white text-[10px]">
+                                    Highly Recommended
+                                  </Badge>
+                                )}
+                                {isSecondOption && (
+                                  <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-700">
+                                    2nd Option
+                                  </Badge>
+                                )}
                                 {solution.recommended_provider && (
                                   <Badge variant="outline" className="text-[10px]">
                                     {formatRecommendationStrength(solution.recommendation_strength)}: {formatProviderLabel(solution.recommended_provider)}
@@ -1365,25 +1428,62 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
                         <div className="mt-4 flex flex-wrap items-center gap-2">
                           <Button
                             size="sm"
-                            onClick={() => void openPreviewModal(solution)}
-                            disabled={!solution.can_implement || previewingSolutionId === solution.solution_id}
-                          >
-                            {previewingSolutionId === solution.solution_id ? (
-                              <Loader2 className="mr-1 h-4 w-4 animate-spin" />
-                            ) : (
-                              <Wrench className="mr-1 h-4 w-4" />
-                            )}
-                            Implement Fix
-                          </Button>
-
-                          <Button
-                            size="sm"
                             variant="outline"
                             onClick={() => void handleSolutionSelect(solution)}
                             disabled={previewingSolutionId === solution.solution_id}
                           >
                             View Analysis
                           </Button>
+
+                          {!isConsensus && (
+                            <Button
+                              size="sm"
+                              onClick={() => void openPreviewModal(solution)}
+                              disabled={!solution.can_implement || previewingSolutionId === solution.solution_id}
+                            >
+                              {previewingSolutionId === solution.solution_id ? (
+                                <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+                              ) : (
+                                <Wrench className="mr-1 h-4 w-4" />
+                              )}
+                              Implement Fix
+                            </Button>
+                          )}
+
+                          {isConsensus && highlyRecommendedSolution && (
+                            <Button
+                              size="sm"
+                              onClick={() => void openPreviewModal(highlyRecommendedSolution)}
+                              disabled={!highlyRecommendedSolution.can_implement || previewingSolutionId === highlyRecommendedSolution.solution_id}
+                            >
+                              {previewingSolutionId === highlyRecommendedSolution.solution_id ? (
+                                <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+                              ) : (
+                                <Wrench className="mr-1 h-4 w-4" />
+                              )}
+                              {highlyRecommendedSolution.provider && highlyRecommendedSolution.provider !== 'consensus'
+                                ? `Implement Highly Recommended ${formatProviderLabel(highlyRecommendedSolution.provider)} Fix`
+                                : 'Implement Highly Recommended Fix'}
+                            </Button>
+                          )}
+
+                          {isConsensus && secondOptionSolution && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => void openPreviewModal(secondOptionSolution)}
+                              disabled={!secondOptionSolution.can_implement || previewingSolutionId === secondOptionSolution.solution_id}
+                            >
+                              {previewingSolutionId === secondOptionSolution.solution_id ? (
+                                <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+                              ) : (
+                                <Wrench className="mr-1 h-4 w-4" />
+                              )}
+                              {secondOptionSolution.provider
+                                ? `Preview 2nd Option: ${formatProviderLabel(secondOptionSolution.provider)}`
+                                : 'Preview 2nd Option'}
+                            </Button>
+                          )}
 
                           {appliedFix && (
                             <>

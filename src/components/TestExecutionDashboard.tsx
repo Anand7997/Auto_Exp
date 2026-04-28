@@ -82,15 +82,21 @@ interface LocalExecutionStatus {
   lastFinishedTest?: string;
   lastUpdated: string;
 }
+
+type ExecutorType = 'selenium' | 'playwright' | 'cypress' | 'extreme';
+type ExtremeBrowserType = 'chromium' | 'firefox' | 'webkit';
  
 const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack }) => {
   const [selectedTestCases, setSelectedTestCases] = useState<string[]>([]);
   const [isExecuting, setIsExecuting] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [lastExecutionResults, setLastExecutionResults] = useState<any[]>([]);
+  const [selectedExtremeExecutionIndex, setSelectedExtremeExecutionIndex] = useState(0);
+  const [selectedExtremeStepIndex, setSelectedExtremeStepIndex] = useState(0);
   const [executionInProgress, setExecutionInProgress] = useState(false);
   const [localExecutionStatus, setLocalExecutionStatus] = useState<LocalExecutionStatus | null>(null);
-  const [selectedExecutor, setSelectedExecutor] = useState<'selenium' | 'playwright' | 'cypress'>('selenium');
+  const [selectedExecutor, setSelectedExecutor] = useState<ExecutorType>('selenium');
+  const [selectedExtremeBrowser, setSelectedExtremeBrowser] = useState<ExtremeBrowserType>('chromium');
   const [enableIsolation, setEnableIsolation] = useState(true);
   const [enableParallelExecution, setEnableParallelExecution] = useState(false);
   const [maxConcurrentTests, setMaxConcurrentTests] = useState(3);
@@ -121,6 +127,41 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
   const { authorized, loading: authLoading, error: authError } = useAuthorization('test_lab');
 
   const { toast } = useToast();
+
+  const extremeExecutionRecords = lastExecutionResults.reduce<any[]>((records, executionResult, recordIndex) => {
+    const runResult = executionResult?.result;
+    const steps = Array.isArray(runResult?.step_results)
+      ? runResult.step_results.filter((step: any) => step?.extreme_trace || step?.extreme_strategy || step?.selector_resolution)
+      : [];
+
+    if (steps.length > 0) {
+      records.push({
+        recordIndex,
+        executionResult,
+        runResult,
+        steps,
+      });
+    }
+
+    return records;
+  }, []);
+
+  const selectedExtremeExecution = extremeExecutionRecords[selectedExtremeExecutionIndex] || null;
+  const selectedExtremeStep = selectedExtremeExecution?.steps[selectedExtremeStepIndex] || null;
+
+  const formatRunnerValue = (value: unknown): string => {
+    if (value === null || value === undefined || value === '') {
+      return 'Not available';
+    }
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+      return String(value);
+    }
+    try {
+      return JSON.stringify(value, null, 2);
+    } catch {
+      return String(value);
+    }
+  };
   
   // Initialize current user email
   useEffect(() => {
@@ -130,6 +171,29 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
       checkVNCStatus(email);
     }
   }, []);
+
+  useEffect(() => {
+    if (extremeExecutionRecords.length === 0) {
+      if (selectedExtremeExecutionIndex !== 0) {
+        setSelectedExtremeExecutionIndex(0);
+      }
+      if (selectedExtremeStepIndex !== 0) {
+        setSelectedExtremeStepIndex(0);
+      }
+      return;
+    }
+
+    if (selectedExtremeExecutionIndex >= extremeExecutionRecords.length) {
+      setSelectedExtremeExecutionIndex(0);
+      setSelectedExtremeStepIndex(0);
+      return;
+    }
+
+    const availableSteps = extremeExecutionRecords[selectedExtremeExecutionIndex]?.steps.length ?? 0;
+    if (selectedExtremeStepIndex >= availableSteps) {
+      setSelectedExtremeStepIndex(0);
+    }
+  }, [extremeExecutionRecords, selectedExtremeExecutionIndex, selectedExtremeStepIndex]);
 
   const loadExecutionLabOverview = async () => {
     try {
@@ -1067,11 +1131,12 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
             return_results: true,
             headless: headless,
             server_execution: false,
-            auto_open_browser: false,
+              auto_open_browser: selectedExecutor === 'extreme',
             wait_for_completion: true,
             force_save: true,
             ui_execution: true,
             executor_type: selectedExecutor,
+            browser_type: selectedExecutor === 'extreme' ? selectedExtremeBrowser : undefined,
             enable_isolation: enableIsolation,
             execution_mode: testCase.executionMode || 'default',
             value_set_index: testCase.valueSetIndex !== undefined ? testCase.valueSetIndex : null,
@@ -1357,7 +1422,10 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
   const normalizeServerExecutionResults = (results: any[], executionId: string) => {
     return (results || []).map((result: any) => {
       const finalStatus = String(result.overall_status || result.status || 'FAIL').toUpperCase();
-      const mappedStatus = finalStatus === 'PASS' ? 'PASS' : 'FAIL';
+      const mappedStatus =
+        finalStatus === 'PASS' || finalStatus === 'PARTIAL_PASS' || finalStatus === 'CANCELLED'
+          ? finalStatus
+          : 'FAIL';
       return {
         testCase: result.testcase_name || result.testCase || 'Unknown Test',
         status: mappedStatus,
@@ -1365,6 +1433,8 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
         execution_id: result.execution_id || executionId,
         testrun_id: result.testrun_id,
         result_id: result.result_id,
+        executor_type: result.executor_type,
+        executionMode: 'server',
         error: mappedStatus === 'FAIL' ? (result.error || result.error_message || result.message) : undefined
       };
     });
@@ -1502,6 +1572,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
         test_cases: expandedTestCases,
         selected_suites: selectedSuites,
         executor_type: selectedExecutor,
+        browser_type: selectedExecutor === 'extreme' ? selectedExtremeBrowser : undefined,
         enable_isolation: enableIsolation,
         enable_parallel: enableParallelExecution,
         max_concurrent: maxConcurrentTests,
@@ -1735,6 +1806,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
           test_cases: expandedTestCases,
           selected_suites: selectedSuites,
           executor_type: selectedExecutor,
+          browser_type: selectedExecutor === 'extreme' ? selectedExtremeBrowser : undefined,
           enable_isolation: enableIsolation,
           enable_parallel: enableParallelExecution,
           max_concurrent: maxConcurrentTests,
@@ -2080,12 +2152,13 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
                 created_suite_id: testCase.sourceSuite,
                 save_results: true, // Explicitly request to save results
                 return_results: true, // Request to return execution results
-                headless: true, // Run in headless mode to prevent browser opening
-                auto_open_browser: false, // Prevent automatic browser opening
+                headless: selectedExecutor === 'extreme' ? false : true,
+                auto_open_browser: selectedExecutor === 'extreme',
                 wait_for_completion: true, // Wait for test to complete before returning
                 force_save: true, // Force saving results to database
                 ui_execution: true, // Indicate this is from UI, not API direct call
                 executor_type: selectedExecutor, // Choose between 'selenium' or 'playwright'
+                browser_type: selectedExecutor === 'extreme' ? selectedExtremeBrowser : undefined,
                 enable_isolation: enableIsolation // Enable/disable isolation mode
               })
             });
@@ -2752,7 +2825,7 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
                     <Label htmlFor="executor-select" className="text-sm font-medium text-gray-700">
                       Test Executor
                     </Label>
-                    <Select value={selectedExecutor} onValueChange={(value: 'selenium' | 'playwright' | 'cypress') => setSelectedExecutor(value)}>
+                    <Select value={selectedExecutor} onValueChange={(value: ExecutorType) => setSelectedExecutor(value)}>
                       <SelectTrigger id="executor-select" className="w-full">
                         <SelectValue placeholder="Select executor" />
                       </SelectTrigger>
@@ -2775,6 +2848,12 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
                             <span>Cypress</span>
                           </div>
                         </SelectItem>
+                        <SelectItem value="extreme">
+                          <div className="flex items-center space-x-2">
+                            <div className="w-3 h-3 bg-rose-500 rounded-full"></div>
+                            <span>EXtreme</span>
+                          </div>
+                        </SelectItem>
                       </SelectContent>
                     </Select>
                     <p className="text-xs text-gray-500">
@@ -2782,10 +2861,36 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
                         ? 'Traditional WebDriver automation framework'
                         : selectedExecutor === 'playwright'
                           ? 'Modern browser automation with better performance'
-                          : 'Cypress E2E runner (Node/NPM based)'
+                          : selectedExecutor === 'cypress'
+                            ? 'Cypress E2E runner (Node/NPM based)'
+                            : 'EXtreme executor with built-in Chromium, Firefox, and WebKit selection'
                       }
                     </p>
                   </div>
+
+                  {selectedExecutor === 'extreme' && (
+                    <div className="space-y-2">
+                      <Label htmlFor="extreme-browser-select" className="text-sm font-medium text-gray-700">
+                        EXtreme Browser
+                      </Label>
+                      <Select
+                        value={selectedExtremeBrowser}
+                        onValueChange={(value: ExtremeBrowserType) => setSelectedExtremeBrowser(value)}
+                      >
+                        <SelectTrigger id="extreme-browser-select" className="w-full">
+                          <SelectValue placeholder="Select EXtreme browser" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="chromium">Chromium</SelectItem>
+                          <SelectItem value="firefox">Firefox</SelectItem>
+                          <SelectItem value="webkit">WebKit</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <p className="text-xs text-gray-500">
+                        Select the built-in browser runtime EXtreme should launch for this run.
+                      </p>
+                    </div>
+                  )}
 
                   {/* Isolation Mode Selection */}
                   <div className="space-y-2">
@@ -3207,6 +3312,195 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
           </div>
         </CardContent>
       </Card>
+
+      {extremeExecutionRecords.length > 0 && selectedExtremeExecution && selectedExtremeStep && (
+        <Card className="mt-6 border-rose-200 shadow-sm">
+          <CardHeader className="border-b border-rose-100 bg-rose-50/60">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div>
+                <CardTitle className="text-lg text-rose-900">EXtreme Runner</CardTitle>
+                <p className="mt-1 text-sm text-rose-700">
+                  Command timeline on the left, live execution values on the right.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-rose-800">
+                <Badge variant="outline" className="border-rose-300 bg-white text-rose-700">
+                  Browser: {selectedExtremeExecution.runResult?.browser_info?.selected_browser || 'chromium'}
+                </Badge>
+                <Badge variant="outline" className="border-rose-300 bg-white text-rose-700">
+                  Execution ID: {selectedExtremeExecution.runResult?.execution_id || 'Not available'}
+                </Badge>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="p-4">
+            {extremeExecutionRecords.length > 1 && (
+              <div className="mb-4 flex flex-wrap gap-2">
+                {extremeExecutionRecords.map((record: any, index: number) => (
+                  <button
+                    key={`${record.runResult?.execution_id || record.recordIndex}-${index}`}
+                    type="button"
+                    onClick={() => {
+                      setSelectedExtremeExecutionIndex(index);
+                      setSelectedExtremeStepIndex(0);
+                    }}
+                    className={`rounded-md border px-3 py-2 text-left text-xs transition ${
+                      index === selectedExtremeExecutionIndex
+                        ? 'border-rose-400 bg-rose-100 text-rose-900'
+                        : 'border-gray-200 bg-white text-gray-700 hover:border-rose-200 hover:bg-rose-50'
+                    }`}
+                  >
+                    <div className="font-medium">{record.executionResult?.testCase || record.runResult?.testcase_name || `Execution ${index + 1}`}</div>
+                    <div className="mt-1 text-[11px] text-gray-500">
+                      {record.runResult?.passed_steps || 0} passed / {record.runResult?.failed_steps || 0} failed
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="grid gap-4 lg:grid-cols-[320px,minmax(0,1fr)]">
+              <div className="rounded-lg border border-gray-200 bg-gray-50">
+                <div className="border-b border-gray-200 px-4 py-3">
+                  <p className="text-sm font-semibold text-gray-800">API Points</p>
+                  <p className="text-xs text-gray-500">
+                    {selectedExtremeExecution.steps.length} tracked commands for {selectedExtremeExecution.executionResult?.testCase || selectedExtremeExecution.runResult?.testcase_name}
+                  </p>
+                </div>
+                <div className="max-h-[540px] space-y-2 overflow-y-auto p-3">
+                  {selectedExtremeExecution.steps.map((step: any, index: number) => (
+                    <button
+                      key={`${step.step_no || index}-${step.action_type || 'STEP'}`}
+                      type="button"
+                      onClick={() => setSelectedExtremeStepIndex(index)}
+                      className={`w-full rounded-md border px-3 py-3 text-left transition ${
+                        index === selectedExtremeStepIndex
+                          ? 'border-rose-400 bg-white shadow-sm'
+                          : 'border-transparent bg-transparent hover:border-gray-200 hover:bg-white'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                            Step {step.step_no || index + 1}
+                          </p>
+                          <p className="mt-1 text-sm font-medium text-gray-900">
+                            {step.action_type || 'Unknown action'}
+                          </p>
+                          <p className="mt-1 line-clamp-2 text-xs text-gray-600">
+                            {step.element_name || step.description || step.test_step_description || 'No description available'}
+                          </p>
+                        </div>
+                        <Badge
+                          variant={step.status === 'PASS' ? 'default' : 'destructive'}
+                          className={step.status === 'PASS' ? 'bg-emerald-600' : ''}
+                        >
+                          {step.status || 'UNKNOWN'}
+                        </Badge>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-gray-200 bg-white p-4">
+                <div className="flex flex-col gap-3 border-b border-gray-100 pb-4 lg:flex-row lg:items-start lg:justify-between">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-rose-600">
+                      {selectedExtremeStep.action_type || 'Unknown action'}
+                    </p>
+                    <h4 className="mt-1 text-lg font-semibold text-gray-900">
+                      {selectedExtremeStep.element_name || selectedExtremeStep.description || selectedExtremeStep.test_step_description || 'Execution details'}
+                    </h4>
+                    <p className="mt-1 text-sm text-gray-600">
+                      {selectedExtremeStep.test_step_description || 'No detailed description available for this command.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Badge variant={selectedExtremeStep.status === 'PASS' ? 'default' : 'destructive'} className={selectedExtremeStep.status === 'PASS' ? 'bg-emerald-600' : ''}>
+                      {selectedExtremeStep.status || 'UNKNOWN'}
+                    </Badge>
+                    <Badge variant="outline">{selectedExtremeStep.duration_ms || 0} ms</Badge>
+                    <Badge variant="outline">Mode: {selectedExtremeStep.extreme_strategy?.selected_mode || 'Not available'}</Badge>
+                  </div>
+                </div>
+
+                <div className="mt-4 grid gap-4 md:grid-cols-2">
+                  <div className="rounded-md border border-gray-200 bg-gray-50 p-3">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Selector</p>
+                    <div className="mt-2 space-y-2 text-sm text-gray-700">
+                      <div>
+                        <span className="font-medium text-gray-900">Original:</span> {formatRunnerValue(selectedExtremeStep.selector_resolution?.original)}
+                      </div>
+                      <div>
+                        <span className="font-medium text-gray-900">Normalized:</span> {formatRunnerValue(selectedExtremeStep.selector_resolution?.normalized)}
+                      </div>
+                      <div>
+                        <span className="font-medium text-gray-900">Strategy:</span> {formatRunnerValue(selectedExtremeStep.selector_resolution?.strategy)}
+                      </div>
+                      <div>
+                        <span className="font-medium text-gray-900">Healing:</span> {selectedExtremeStep.selector_resolution?.healing_applied ? 'Applied' : 'Not applied'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-md border border-gray-200 bg-gray-50 p-3">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Strategy & AI</p>
+                    <div className="mt-2 space-y-2 text-sm text-gray-700">
+                      <div>
+                        <span className="font-medium text-gray-900">Adapter:</span> {formatRunnerValue(selectedExtremeStep.extreme_strategy?.adapter_used)}
+                      </div>
+                      <div>
+                        <span className="font-medium text-gray-900">Requested mode:</span> {formatRunnerValue(selectedExtremeStep.extreme_strategy?.requested_mode)}
+                      </div>
+                      <div>
+                        <span className="font-medium text-gray-900">Confidence:</span> {formatRunnerValue(selectedExtremeStep.ai_analysis?.confidence)}
+                      </div>
+                      <div>
+                        <span className="font-medium text-gray-900">Risk level:</span> {formatRunnerValue(selectedExtremeStep.ai_analysis?.risk_level)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-4 rounded-md border border-gray-200 p-3">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Execution Values</p>
+                  <pre className="mt-2 max-h-[240px] overflow-auto rounded bg-gray-950 p-3 text-xs text-gray-100">
+{formatRunnerValue(selectedExtremeStep.operation_result?.data || {})}
+                  </pre>
+                </div>
+
+                <div className="mt-4 grid gap-4 md:grid-cols-2">
+                  <div className="rounded-md border border-gray-200 p-3">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Trace</p>
+                    <pre className="mt-2 max-h-[220px] overflow-auto rounded bg-gray-50 p-3 text-xs text-gray-700">
+{formatRunnerValue(selectedExtremeStep.extreme_trace || {})}
+                    </pre>
+                  </div>
+
+                  <div className="rounded-md border border-gray-200 p-3">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Failure & Artifacts</p>
+                    <div className="mt-2 space-y-2 text-sm text-gray-700">
+                      <div>
+                        <span className="font-medium text-gray-900">Error:</span> {formatRunnerValue(selectedExtremeStep.error_message || selectedExtremeStep.failure_triage?.root_cause)}
+                      </div>
+                      <div>
+                        <span className="font-medium text-gray-900">Artifacts:</span> {selectedExtremeStep.extreme_artifacts?.length || 0}
+                      </div>
+                      <div>
+                        <span className="font-medium text-gray-900">Started:</span> {formatRunnerValue(selectedExtremeStep.started_at)}
+                      </div>
+                      <div>
+                        <span className="font-medium text-gray-900">Finished:</span> {formatRunnerValue(selectedExtremeStep.finished_at)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 };

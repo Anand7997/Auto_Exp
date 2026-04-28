@@ -12,6 +12,7 @@ import PendingUser from "./components/PendingUser";
 import { AuthSession } from "./auth/session";
 import { useAuth } from "./auth/useAuth";
 import { AnimatePresence, motion } from 'framer-motion';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 
 const App = () => {
   const { user, isAuthenticated, isLoading, completeLogin, logout } = useAuth();
@@ -150,7 +151,7 @@ function AnimatedRoutes({
           />
           <Route
             path="/app"
-            element={isAuthenticated ? <Index /> : <Navigate to="/login" replace />}
+            element={isAuthenticated ? <ErrorBoundary><Index /></ErrorBoundary> : <Navigate to="/login" replace />}
           />
           <Route
             path="/"

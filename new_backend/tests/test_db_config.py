@@ -83,7 +83,8 @@ def test_get_settings_parses_db_boolean_flags(monkeypatch):
         "JWT_REFRESH_SECRET": "refresh",
         "JWT_ACCESS_TTL_MINUTES": "30",
         "JWT_REFRESH_TTL_DAYS": "7",
-        "AI_REQUEST_TIMEOUT_SECONDS": "60",
+        "AI_REQUEST_TIMEOUT_SECONDS": "120",
+        "AI_FEASIBILITY_TIMEOUT_SECONDS": "120",
         "AI_OPENAI_MODEL_BRD": "gpt-5.4",
         "EXECUTION_SERVER_HOST": "127.0.0.1",
         "ALLURE_PUBLIC_URL": "http://localhost:5000",
@@ -105,6 +106,8 @@ def test_get_settings_parses_db_boolean_flags(monkeypatch):
     assert settings.database.encrypt is True
     assert settings.database.trust_server_certificate is False
     assert settings.ai.provider == "openai"
+    assert settings.ai.timeout_seconds == 120
+    assert settings.ai.feasibility_timeout_seconds == 120
     assert settings.ai.anthropic_api_key == ""
     assert settings.ai.anthropic_model_brd == "claude-sonnet-4-20250514"
     assert settings.ai.anthropic_version == "2023-06-01"

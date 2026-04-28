@@ -123,15 +123,16 @@ const automationSections: SidebarSection[] = [
     ],
   },
   {
-    id: 'ai-workflow',
-    title: 'AI Workflow Generation',
-    shortTitle: 'AI Workflow',
+    id: 'artificial-intelligence',
+    title: 'Artificial Intelligence',
+    shortTitle: 'AI',
     group: 'Dashboard Types',
-    icon: Wand2,
+    icon: Sparkles,
     railIcon: Sparkles,
     isPlaceholder: false,
     quickActions: [
-      { id: 'ai-generate', title: 'Generate Workflow', icon: Sparkles },
+      { id: 'ai-generate', title: 'AI Workflow Generation', icon: Wand2 },
+      { id: 'debug-analysis', title: 'Debug Analysis', icon: Bug },
     ],
   },
   {
@@ -146,18 +147,6 @@ const automationSections: SidebarSection[] = [
       { id: 'test-suite', title: 'Test Suite', icon: TestTube },
       { id: 'run-execution', title: 'Execute Tests', icon: Activity },
       { id: 'queued-lab', title: 'Queued Lab', icon: Clock },
-    ],
-  },
-  {
-    id: 'debugging',
-    title: 'Execution Debugger',
-    shortTitle: 'Debugger',
-    group: 'Report Summaries',
-    icon: Bug,
-    railIcon: Bug,
-    isPlaceholder: false,
-    quickActions: [
-      { id: 'debug-analysis', title: 'Debug Analysis', icon: Bug },
     ],
   },
   {
@@ -303,7 +292,7 @@ export function ProfessionalSidebar({
       collapsible="icon"
       style={
         {
-          '--sidebar-width': '24rem',
+          '--sidebar-width': '22rem',
           '--sidebar-width-icon': '4.75rem',
         } as React.CSSProperties
       }

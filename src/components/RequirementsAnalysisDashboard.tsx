@@ -100,7 +100,6 @@ interface RequirementsAnalysisDashboardProps {
   onNext?: () => void;
   initialPage?: RequirementsAnalysisDashboardPage;
   onFunctionSelect?: (func: any) => void;
-  onOpenDebugger?: (page?: RequirementsAnalysisDashboardPage) => void;
 }
 
 export type RequirementsAnalysisDashboardPage =
@@ -151,7 +150,6 @@ interface FeasibilityAnalysisResult {
 const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps> = ({
   initialPage = 'blocks',
   onFunctionSelect,
-  onOpenDebugger,
 }) => {
   const [currentPage, setCurrentPage] = useState<RequirementsAnalysisDashboardPage>(initialPage);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -269,21 +267,6 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
       loadExecutionLogs(selectedExecution.id);
     }
   }, [currentPage, selectedExecution]);
-
-  useEffect(() => {
-    if (
-      onOpenDebugger &&
-      (currentPage === 'test-analysis' ||
-        currentPage === 'execution-list' ||
-        currentPage === 'execution-log-analysis')
-    ) {
-      onOpenDebugger('blocks');
-    }
-  }, [currentPage, onOpenDebugger]);
-
-  const openDebuggerFromUi = () => {
-    onOpenDebugger?.('blocks');
-  };
 
   // Helper function to map log levels
   const mapLogLevel = (status: string): 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' => {
@@ -1134,12 +1117,6 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                   <p className="text-muted-foreground text-sm">Manage requirement documents and review execution analysis</p>
                 </div>
               </div>
-              {onOpenDebugger && (
-                <Button onClick={openDebuggerFromUi} className="rounded-xl gap-2 shadow-sm">
-                  <Bug className="w-4 h-4" />
-                  Open Execution Debugger
-                </Button>
-              )}
             </div>
           </div>
         )}
@@ -1182,24 +1159,6 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                     </div>
                   </CardContent>
                 </Card>
-                {onOpenDebugger && (
-                  <Card
-                    className="group surface-interactive cursor-pointer border-primary/20 bg-primary/5"
-                    onClick={openDebuggerFromUi}
-                  >
-                    <CardContent className="p-5">
-                      <div className="flex items-start gap-4">
-                        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-slate-900 to-slate-700 flex items-center justify-center shadow-sm flex-shrink-0 group-hover:scale-105 transition-transform">
-                          <Bug className="w-5 h-5 text-white" />
-                        </div>
-                        <div className="flex-1">
-                          <h3 className="text-sm font-semibold text-foreground mb-1">Execution Debugger</h3>
-                          <p className="text-xs text-muted-foreground leading-relaxed">Open the unified debugger with raw logs, diagnostics, AI fixes, reruns, and revert support</p>
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                )}
               </div>
             </div>
           )}

@@ -29,6 +29,7 @@ from typing import Any
 
 from common.db import fetch_teststeps_for_testcase, get_db_connection
 from common.types import ExecutionRequest
+from config import get_settings
 from execution.orchestrator import ExecutionOrchestrator
 
 from ai.debugging_analysis_helpers import (
@@ -87,6 +88,39 @@ IGNORED_DIRS = {
 MAX_FILE_PATCHES = 8
 
 _PREVIEW_CACHE: dict[str, dict[str, Any]] = {}
+DEBUG_AI_TIMEOUT_CAP_SECONDS = 12.0
+
+
+def _debug_ai_timeout_seconds() -> float:
+    try:
+        configured_timeout = float(get_settings().ai.timeout_seconds)
+    except Exception:
+        configured_timeout = DEBUG_AI_TIMEOUT_CAP_SECONDS
+    return max(5.0, min(configured_timeout, DEBUG_AI_TIMEOUT_CAP_SECONDS))
+
+
+def _is_ai_timeout_error(exc: BaseException) -> bool:
+    current: BaseException | None = exc
+    while current is not None:
+        name = type(current).__name__.lower()
+        module = type(current).__module__.lower()
+        message = str(current).lower()
+        if "timeout" in name or "timeout" in module or "timed out" in message:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _log_ai_debug_failure(message: str, exc: BaseException, *args: Any) -> None:
+    if _is_ai_timeout_error(exc):
+        rendered_message = message % args if args else message
+        logger.warning(
+            "%s timed out after %.1fs; continuing with available fallback solutions.",
+            rendered_message,
+            _debug_ai_timeout_seconds(),
+        )
+        return
+    logger.warning(message, *args, exc_info=True)
 
 
 def _coerce_step_no(value: Any) -> int | None:
@@ -849,6 +883,15 @@ def _candidate_snapshot(candidate: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _clean_candidate_locator(value: Any) -> str | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.lower() in {"n/a", "na", "none", "null", "not applicable", "if applicable"}:
+        return None
+    return text
+
+
 def _generate_peer_review(
     *,
     reviewer_provider: str,
@@ -881,6 +924,8 @@ def _generate_peer_review(
             max_tokens=1800,
             selected_model=reviewer_model,
             provider=reviewer_provider,
+            timeout_seconds=_debug_ai_timeout_seconds(),
+            max_retries=0,
         )
         parsed = extract_json(raw if isinstance(raw, str) else str(raw))
         recommended_provider = str(parsed.get("recommended_provider") or "tie").strip().lower()
@@ -899,8 +944,8 @@ def _generate_peer_review(
             "agreements": [str(item).strip() for item in parsed.get("agreements", []) if str(item).strip()],
             "concerns": [str(item).strip() for item in parsed.get("concerns", []) if str(item).strip()],
         }
-    except Exception:
-        logger.warning("AI peer review failed for %s", reviewer_provider, exc_info=True)
+    except Exception as exc:
+        _log_ai_debug_failure("AI peer review failed for %s", exc, reviewer_provider)
         return None
 
 
@@ -973,8 +1018,8 @@ def _build_consensus_solution(
         ),
         "root_cause": recommended_candidate.get("root_cause") or recommended_candidate.get("description") or "",
         "suggested_fix": recommended_candidate.get("suggested_fix") or recommended_candidate.get("description") or "",
-        "corrected_xpath": recommended_candidate.get("corrected_xpath"),
-        "healed_xpath": recommended_candidate.get("healed_xpath"),
+        "corrected_xpath": _clean_candidate_locator(recommended_candidate.get("corrected_xpath")),
+        "healed_xpath": _clean_candidate_locator(recommended_candidate.get("healed_xpath")),
         "code_snippet": recommended_candidate.get("code_snippet", ""),
         "confidence": min(max(float(recommended_candidate.get("confidence") or 0.0), 0.0), 1.0),
         "recommendations": _merge_unique_strings(
@@ -1019,7 +1064,7 @@ def _decorate_solution(
 ) -> dict[str, Any]:
     implementation_data = {
         "step_no": step_no,
-        "new_xpath": base.get("healed_xpath") or base.get("corrected_xpath"),
+        "new_xpath": _clean_candidate_locator(base.get("healed_xpath") or base.get("corrected_xpath")),
         "new_action_type": base.get("new_action_type"),
         "new_value": base.get("new_value"),
         "new_expected_result": base.get("new_expected_result"),
@@ -1111,6 +1156,8 @@ def generate_solutions(
                 page_html_snippet="",
                 error_message=error_message or "",
                 selected_model=preferred_runtime.model,
+                timeout_seconds=_debug_ai_timeout_seconds(),
+                max_retries=0,
             )
             suggestions = heal_result.get("suggestions", []) if isinstance(heal_result, dict) else []
             best_suggestion = suggestions[0] if suggestions else None
@@ -1130,8 +1177,8 @@ def generate_solutions(
                         "model_used": heal_result.get("model_used", preferred_runtime.model),
                     }
                 )
-        except Exception:
-            logger.warning("AI locator healing failed", exc_info=True)
+        except Exception as exc:
+            _log_ai_debug_failure("AI locator healing failed", exc)
 
     if _AI_AVAILABLE and error_message:
         for provider_name, runtime in ai_runtimes.items():
@@ -1142,6 +1189,8 @@ def generate_solutions(
                     step_details=step_context,
                     executor_type=executor_type or "selenium",
                     selected_model=runtime.model,
+                    timeout_seconds=_debug_ai_timeout_seconds(),
+                    max_retries=0,
                 )
                 if triage and triage.get("root_cause"):
                     triage_solution = {
@@ -1158,8 +1207,8 @@ def generate_solutions(
                     }
                     triage_by_provider[provider_name] = triage_solution
                     solutions.append(triage_solution)
-            except Exception:
-                logger.warning("AI triage failed for %s", provider_name, exc_info=True)
+            except Exception as exc:
+                _log_ai_debug_failure("AI triage failed for %s", exc, provider_name)
 
         for provider_name, runtime in ai_runtimes.items():
             try:
@@ -1182,8 +1231,8 @@ def generate_solutions(
                     comp_fix["model_used"] = comp_fix.get("model_used", runtime.model)
                     comprehensive_by_provider[provider_name] = comp_fix
                     solutions.append(comp_fix)
-            except Exception:
-                logger.warning("AI comprehensive fix failed for %s", provider_name, exc_info=True)
+            except Exception as exc:
+                _log_ai_debug_failure("AI comprehensive fix failed for %s", exc, provider_name)
 
     solutions.extend(
         generate_code_technique_solutions(
@@ -2020,6 +2069,8 @@ def _generate_ai_comprehensive_fix(
             max_tokens=2200,
             selected_model=selected_model,
             provider=provider,
+            timeout_seconds=_debug_ai_timeout_seconds(),
+            max_retries=0,
         )
         text = raw if isinstance(raw, str) else str(raw)
         parsed = extract_json(text)
@@ -2032,13 +2083,13 @@ def _generate_ai_comprehensive_fix(
             "description": parsed.get("fix_description", "AI-generated fix"),
             "suggested_fix": parsed.get("fix_description", "AI-generated fix"),
             "root_cause": parsed.get("root_cause", parsed.get("fix_description", "")),
-            "corrected_xpath": parsed.get("corrected_xpath"),
+            "corrected_xpath": _clean_candidate_locator(parsed.get("corrected_xpath")),
             "code_snippet": parsed.get("code_snippet", ""),
             "confidence": min(float(parsed.get("confidence", 0.65)), 1.0),
             "recommendations": parsed.get("additional_recommendations", []),
             "side_effects": parsed.get("side_effects", []),
             "model_used": selected_model,
         }
-    except Exception:
-        logger.warning("AI comprehensive fix generation failed", exc_info=True)
+    except Exception as exc:
+        _log_ai_debug_failure("AI comprehensive fix generation failed", exc)
         return None

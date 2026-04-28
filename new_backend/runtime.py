@@ -1485,6 +1485,14 @@ def _normalize_result_metadata_datetime(value):
     return str(value)
 
 
+def _serialize_result_field(value):
+    if isinstance(value, (dict, list, tuple)):
+        return json.dumps(value, ensure_ascii=True, default=str)
+    if isinstance(value, datetime):
+        return _normalize_result_metadata_datetime(value)
+    return value
+
+
 def store_selenium_results(testcase_name, result, user_email=None):
     """Store test execution results in selenium_results table"""
     try:
@@ -1557,7 +1565,7 @@ def store_selenium_results(testcase_name, result, user_email=None):
             result.get('end_time'),
             result.get('error_message', ''),
             json.dumps(result.get('step_results', [])),
-            result.get('browser_info', 'Chrome'),
+            _serialize_result_field(result.get('browser_info', 'Chrome')),
             result.get('testcase_id', ''),
             result.get('testrun_id', ''),
             result.get('result_id', ''),
@@ -1599,6 +1607,7 @@ from files.routes import create_files_blueprint
 from ai.routes import create_ai_blueprint
 from ai.ai_authoring_routes import create_ai_authoring_blueprint
 from ai.debugging_analysis_routes import create_debugging_analysis_blueprint
+from ai.workflow_engine.routes import create_workflow_engine_blueprint
 
 def get_route_dependencies():
     return {
@@ -1661,6 +1670,7 @@ def register_domain_blueprints(app):
     app.register_blueprint(create_traceability_blueprint())
     app.register_blueprint(create_ai_authoring_blueprint())
     app.register_blueprint(create_debugging_analysis_blueprint())
+    app.register_blueprint(create_workflow_engine_blueprint())
     setup_system_monitor_routes(app)
     app.config['QFAST_DOMAIN_BLUEPRINTS_REGISTERED'] = True
 
@@ -1842,6 +1852,9 @@ def print_startup_banner():
     print("   - Remote Viewing Stream: /api/remote-viewing/stream/<session_id> (GET)")
     print("   - Monitor Dashboard: /api/monitor/dashboard (GET)")
     print("   - Recorded Videos: /api/monitor/recorded-videos (GET)")
+    print("   - Workflow Engine Templates: /api/workflows/templates (GET)")
+    print("   - Workflow Engine Execute: /api/workflows/execute (POST)")
+    print("   - Workflow Engine Dashboard: /api/workflows/dashboard (GET)")
     print("   - Socket.IO: Real-time communication enabled")
     print("   - noVNC Streaming: Integrated for server execution monitoring")
     print("[STARTUP] Global VNC/noVNC server startup DISABLED")

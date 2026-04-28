@@ -108,6 +108,47 @@ export interface WorkflowStage {
   detail?: string;
 }
 
+export interface WorkflowTemplateSummary {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  parameters: string[];
+}
+
+export interface WorkflowExecutionRecord {
+  id: string;
+  workflow_id: string;
+  workflow_name: string;
+  status: string;
+  node_results: Record<string, unknown>;
+  input_data: Record<string, unknown>;
+  output_data?: unknown;
+  started_at?: string;
+  completed_at?: string;
+  total_duration_ms?: number;
+  total_tokens_used?: number;
+  total_cost_usd?: number;
+  error?: string | null;
+  triggered_by?: string;
+  execution_context?: Record<string, unknown>;
+  checkpoints?: Array<Record<string, unknown>>;
+}
+
+export interface WorkflowRoutingDecision {
+  provider: string;
+  model: string;
+  temperature: number;
+  max_tokens: number;
+  prompt_strategy: string;
+  domain: string;
+  complexity: string;
+  confidence: number;
+  reasoning: string;
+  estimated_cost: number;
+  estimated_latency_ms: number;
+}
+
 // ─── Helper: safe JSON response ──────────────────────────────────────
 
 async function jsonOrThrow<T = any>(res: Response): Promise<T> {
@@ -326,6 +367,73 @@ export async function fetchBRDFiles(projectId?: number, uploadMode?: string): Pr
 
 // ─── Workflow Stage Defaults ─────────────────────────────────────────
 
+export async function fetchWorkflowTemplates(): Promise<WorkflowTemplateSummary[]> {
+  const res = await fetch(buildApiUrl('/api/workflows/templates'));
+  const data = await jsonOrThrow<{ templates?: WorkflowTemplateSummary[] }>(res);
+  return data.templates || [];
+}
+
+export async function executeWorkflowTemplate(payload: {
+  template_id: string;
+  template_params?: Record<string, unknown>;
+  input_data?: Record<string, unknown>;
+  triggered_by?: string;
+}): Promise<{ success: boolean; execution: WorkflowExecutionRecord }> {
+  const res = await fetch(buildApiUrl('/api/workflows/execute-template'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return jsonOrThrow(res);
+}
+
+export async function executeWorkflow(payload: {
+  workflow: Record<string, unknown>;
+  input_data?: Record<string, unknown>;
+  triggered_by?: string;
+}): Promise<{ success: boolean; execution: WorkflowExecutionRecord }> {
+  const res = await fetch(buildApiUrl('/api/workflows/execute'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return jsonOrThrow(res);
+}
+
+export async function validateWorkflowDefinition(payload: {
+  workflow: Record<string, unknown>;
+}): Promise<{ valid: boolean; errors: string[]; node_count: number; edge_count: number }> {
+  const res = await fetch(buildApiUrl('/api/workflows/validate'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return jsonOrThrow(res);
+}
+
+export async function routeWorkflowTask(payload: {
+  task_description: string;
+  constraints?: Record<string, unknown>;
+}): Promise<WorkflowRoutingDecision> {
+  const res = await fetch(buildApiUrl('/api/workflows/route'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await jsonOrThrow<{ routing: WorkflowRoutingDecision }>(res);
+  return data.routing;
+}
+
+export async function fetchWorkflowDashboard(): Promise<Record<string, unknown>> {
+  const res = await fetch(buildApiUrl('/api/workflows/dashboard'));
+  return jsonOrThrow(res);
+}
+
+export async function fetchWorkflowOptimization(): Promise<Record<string, unknown>> {
+  const res = await fetch(buildApiUrl('/api/workflows/optimization'));
+  return jsonOrThrow(res);
+}
+
 export function getDefaultWorkflowStages(): WorkflowStage[] {
   return [
     { id: 'project', label: 'Project Creation', status: 'pending' },
@@ -350,5 +458,12 @@ export default {
   generateTestCasesFromBRD,
   saveGeneratedSteps,
   fetchBRDFiles,
+  fetchWorkflowTemplates,
+  executeWorkflowTemplate,
+  executeWorkflow,
+  validateWorkflowDefinition,
+  routeWorkflowTask,
+  fetchWorkflowDashboard,
+  fetchWorkflowOptimization,
   getDefaultWorkflowStages,
 };

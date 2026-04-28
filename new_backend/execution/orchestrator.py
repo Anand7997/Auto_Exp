@@ -9,6 +9,7 @@ from execution.executors import (
     PlaywrightTestExecutor,
     SeleniumTestExecutor,
 )
+from execution.extreme import ExtremeTestExecutor
 from execution.lab_service import ExecutionLabService
 from execution.queue_service import ExecutionQueueService
 
@@ -21,7 +22,7 @@ class ExecutionOrchestrator:
         self._durable_queue_ready = False
 
     def available_executors(self) -> list[dict]:
-        return [
+        executors = [
             {
                 "name": "selenium",
                 "display_name": "Selenium WebDriver",
@@ -47,20 +48,66 @@ class ExecutionOrchestrator:
                 "features": ["Fast local runs", "Time travel debugging", "Network stubbing"],
             },
         ]
+        executors.append(
+            {
+                "name": "extreme",
+                "display_name": "EXtreme",
+                "description": "Independent next-generation executor package with AI-first planning, selector intelligence, and strategy-driven execution",
+                "available": True,
+                "browser_support": ["Independent runtime", "Future hybrid engine"],
+                "features": [
+                    "Independent package",
+                    "AI-native planning",
+                    "Selector intelligence",
+                    "Mode strategy engine",
+                ],
+            }
+        )
+        return executors
 
-    def create_executor(self, execution_request: ExecutionRequest, **kwargs):
-        executor_type = execution_request.executor_type.lower()
-        request_data = execution_request.request_data or {}
-        if executor_type == "playwright":
-            return PlaywrightTestExecutor(**kwargs)
-        if executor_type == "cypress":
-            kwargs.setdefault("headless", bool(request_data.get("headless", False)))
-            return CypressTestExecutor(**kwargs)
-
+    def _create_selenium_executor(self, request_data: dict[str, Any], **kwargs):
         kwargs.setdefault("grid_url", self.settings.selenium_grid_url)
         kwargs.setdefault("headless", bool(request_data.get("headless", False)))
         kwargs.setdefault("enable_isolation", bool(request_data.get("enable_isolation", True)))
         return SeleniumTestExecutor(**kwargs)
+
+    def _create_playwright_executor(self, **kwargs):
+        return PlaywrightTestExecutor(**kwargs)
+
+    def _create_cypress_executor(self, request_data: dict[str, Any], **kwargs):
+        kwargs.setdefault("headless", bool(request_data.get("headless", False)))
+        return CypressTestExecutor(**kwargs)
+
+    def _create_extreme_executor(self, request_data: dict[str, Any], **kwargs):
+        kwargs.setdefault("enable_ai_healing", bool(request_data.get("enable_ai_healing", True)))
+        kwargs.setdefault("ai_native_mode", bool(request_data.get("ai_native_mode", True)))
+        kwargs.setdefault(
+            "enable_binary_intelligence",
+            bool(request_data.get("enable_binary_intelligence", True)),
+        )
+        kwargs.setdefault("headless", bool(request_data.get("headless", False)))
+        kwargs.setdefault("strategy_profile", str(request_data.get("strategy_profile") or "balanced"))
+        kwargs.setdefault(
+            "browser_name",
+            str(request_data.get("browser_type") or request_data.get("browser_name") or "chromium"),
+        )
+        return ExtremeTestExecutor(**kwargs)
+
+    def create_extreme_executor(self, execution_request: ExecutionRequest, **kwargs) -> ExtremeTestExecutor:
+        request_data = execution_request.request_data or {}
+        return self._create_extreme_executor(request_data, **kwargs)
+
+    def create_executor(self, execution_request: ExecutionRequest, **kwargs):
+        executor_type = execution_request.executor_type.lower()
+        request_data = execution_request.request_data or {}
+        if executor_type == "extreme":
+            return self.create_extreme_executor(execution_request, **kwargs)
+        if executor_type == "playwright":
+            return self._create_playwright_executor(**kwargs)
+        if executor_type == "cypress":
+            return self._create_cypress_executor(request_data, **kwargs)
+
+        return self._create_selenium_executor(request_data, **kwargs)
 
     def configure_execution_lab(
         self,

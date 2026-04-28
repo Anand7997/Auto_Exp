@@ -24,6 +24,7 @@ from ai.service import (
 )
 from common.db import get_db_connection
 from common.runtime_helpers import format_timestamp
+from config import get_settings
 
 logger = logging.getLogger(__name__)
 _vision_service = None
@@ -45,6 +46,25 @@ _POSITIONAL_INDEXES = {
     "5th": 5,
     "five": 5,
 }
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    current: BaseException | None = exc
+    while current is not None:
+        name = type(current).__name__.lower()
+        module = type(current).__module__.lower()
+        message = str(current).lower()
+        if "timeout" in name or "timeout" in module or "timed out" in message:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _format_ai_failure_reason(exc: BaseException) -> str:
+    if _is_timeout_error(exc):
+        return "AI analysis exceeded the configured timeout"
+    text = str(exc).strip() or type(exc).__name__
+    return f"AI analysis failed: {text[:220]}"
 
 
 def _get_vision_service():
@@ -511,6 +531,7 @@ RULES:
             user_prompt,
             max_tokens=2800,
             selected_model=selected_model,
+            timeout_seconds=get_settings().ai.feasibility_timeout_seconds,
         )
         parsed = _extract_json(raw)
 
@@ -591,12 +612,13 @@ RULES:
             "model_used": runtime_config.model,
         }
     except Exception as exc:
-        logger.warning("AI feasibility analysis unavailable; using local fallback: %s", exc)
+        failure_reason = _format_ai_failure_reason(exc)
+        logger.warning("AI feasibility analysis unavailable; using local fallback: %s", failure_reason)
         return _fallback_requirement_feasibility(
             brd_text=brd_text,
             project_name=project_name,
             model_used=f"{runtime_config.model} (fallback)",
-            error=str(exc),
+            error=failure_reason,
         )
 
 
@@ -612,6 +634,8 @@ def ai_heal_locator(
     page_html_snippet: str = "",
     error_message: str = "",
     selected_model: str | None = None,
+    timeout_seconds: float | None = None,
+    max_retries: int | None = None,
 ) -> dict[str, Any]:
     """
     Given a broken locator, ask the AI to suggest healed alternatives
@@ -665,6 +689,8 @@ RULES:
             user_prompt,
             max_tokens=2000,
             selected_model=selected_model,
+            timeout_seconds=timeout_seconds,
+            max_retries=max_retries,
         )
         parsed = _extract_json(raw)
         suggestions = parsed.get("suggestions", [])
@@ -690,6 +716,9 @@ RULES:
     except AIServiceError:
         raise
     except Exception as exc:
+        if _is_timeout_error(exc):
+            logger.warning("AI locator healing timed out")
+            raise AIServiceError("Locator healing timed out") from exc
         logger.exception("AI locator healing failed")
         raise AIServiceError(f"Locator healing failed: {exc}") from exc
 
@@ -718,6 +747,8 @@ def ai_triage_failure(
     executor_type: str = "selenium",
     recent_history: list[dict[str, Any]] | None = None,
     selected_model: str | None = None,
+    timeout_seconds: float | None = None,
+    max_retries: int | None = None,
 ) -> dict[str, Any]:
     """
     Classify a test failure into a root-cause category and suggest a fix.
@@ -778,6 +809,8 @@ RULES:
             user_prompt,
             max_tokens=1500,
             selected_model=selected_model,
+            timeout_seconds=timeout_seconds,
+            max_retries=max_retries,
         )
         parsed = _extract_json(raw)
 
@@ -799,6 +832,9 @@ RULES:
     except AIServiceError:
         raise
     except Exception as exc:
+        if _is_timeout_error(exc):
+            logger.warning("AI failure triage timed out")
+            raise AIServiceError("Failure triage timed out") from exc
         logger.exception("AI failure triage failed")
         raise AIServiceError(f"Failure triage failed: {exc}") from exc
 
@@ -1423,7 +1459,7 @@ def _fallback_requirement_feasibility(
 
     return {
         "executive_summary": (
-            "AI analysis timed out, so QA-talyst generated a local feasibility review from the uploaded BRD text. "
+            f"{error or 'AI analysis was unavailable'}, so QA-talyst generated a local feasibility review from the uploaded BRD text. "
             "The document can be reviewed, but acceptance criteria and automation dependencies should be tightened before large-scale test generation. "
             "Use the requirement-level questions below to close ambiguity quickly."
         ),

@@ -128,7 +128,8 @@ export interface DeleteQueuedTestcaseResponse {
 export interface SubmitExecutionLabRunRequest {
   test_cases: unknown[];
   selected_suites: unknown[];
-  executor_type: 'selenium' | 'playwright' | 'cypress';
+  executor_type: 'selenium' | 'playwright' | 'cypress' | 'extreme';
+  browser_type?: 'chromium' | 'firefox' | 'webkit';
   enable_isolation: boolean;
   enable_parallel: boolean;
   max_concurrent: number;

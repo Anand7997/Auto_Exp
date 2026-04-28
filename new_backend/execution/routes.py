@@ -88,6 +88,8 @@ class ServerExecutionContext:
     test_cases: list[dict[str, Any]]
     selected_suites: list[dict[str, Any]]
     executor_type: str
+    browser_name: str
+    headless: bool
     enable_isolation: bool
     enable_parallel: bool
     max_concurrent: int
@@ -160,6 +162,8 @@ def _prepare_server_execution_context(
 
     selected_suites = data.get("selected_suites", [])
     executor_type = data.get("executor_type", "selenium")
+    browser_name = str(data.get("browser_type") or data.get("browser_name") or "chromium").strip().lower()
+    headless = bool(data.get("headless", False))
     enable_isolation = data.get("enable_isolation", True)
     enable_parallel = data.get("enable_parallel", False)
     max_concurrent = data.get("max_concurrent", 3)
@@ -200,6 +204,8 @@ def _prepare_server_execution_context(
         test_cases=test_cases,
         selected_suites=selected_suites,
         executor_type=executor_type,
+        browser_name=browser_name,
+        headless=headless,
         enable_isolation=enable_isolation,
         enable_parallel=enable_parallel,
         max_concurrent=max_concurrent,
@@ -251,6 +257,8 @@ def _prepare_server_execution_context(
         test_cases=test_cases,
         selected_suites=selected_suites,
         executor_type=executor_type,
+        browser_name=browser_name,
+        headless=headless,
         enable_isolation=enable_isolation,
         enable_parallel=enable_parallel,
         max_concurrent=max_concurrent,
@@ -1862,6 +1870,24 @@ def create_execution_blueprint(**deps):
                         'executor_type': 'cypress',
                         'error': f'Cypress executor error: {str(e)}'
                     }), 500
+            elif executor_type == 'extreme':
+                try:
+                    from execution.extreme import ExtremeTestExecutor
+                    executor = ExtremeTestExecutor()
+                    health = executor.health_check()
+                    return jsonify({
+                        'success': True,
+                        'executor_type': 'extreme',
+                        'message': 'EXtreme executor health check successful',
+                        'browser_info': health.get('note'),
+                        'capabilities': health,
+                    })
+                except Exception as e:
+                    return jsonify({
+                        'success': False,
+                        'executor_type': 'extreme',
+                        'error': f'EXtreme executor error: {str(e)}'
+                    }), 500
             else:
                 return jsonify({
                     'success': False,
@@ -2734,6 +2760,15 @@ def create_execution_blueprint(**deps):
                 result = executor.execute_test_case(testcase_name, test_steps, test_metadata)
                 print(f"[ALLURE_DEBUG] CypressTestExecutor result status: {result.get('status')}")
                 print(f"[CYPRESS] Test execution completed")
+            elif executor_type == 'extreme':
+                print("[EXTREME] Creating ExtremeTestExecutor instance...")
+                executor = execution_orchestrator.create_executor(
+                    execution_request,
+                    site_plugin=explicit_site_plugin or "base",
+                )
+                print("[EXTREME] Starting EXtreme test case execution...")
+                result = executor.execute_test_case(testcase_name, test_steps, test_metadata)
+                print(f"[ALLURE_DEBUG] ExtremeTestExecutor result status: {result.get('status')}")
     
             else: # Default to selenium
                 # Execute test steps using your Selenium code
@@ -2964,6 +2999,8 @@ def create_execution_blueprint(**deps):
                 test_cases=test_cases,
                 selected_suites=selected_suites,
                 executor_type=executor_type,
+                browser_name=str(request_data.get('browser_type') or request_data.get('browser_name') or 'chromium').strip().lower(),
+                headless=bool(request_data.get('headless', False)),
                 enable_isolation=enable_isolation,
                 enable_parallel=enable_parallel,
                 max_concurrent=max_concurrent,
@@ -3958,6 +3995,12 @@ def create_execution_blueprint(**deps):
                 result = executor.execute_test_case(testcase_name, mapped_test_steps, test_metadata)
                 print(f"[EXCEL_ALLURE_DEBUG] CypressTestExecutor result status: {result.get('status')}")
                 print("[EXCEL_CYPRESS] Test execution completed")
+            elif executor_type == 'extreme':
+                print("[EXCEL_EXTREME] Creating ExtremeTestExecutor instance...")
+                executor = execution_orchestrator.create_executor(execution_request)
+                print("[EXCEL_EXTREME] Starting EXtreme test case execution...")
+                result = executor.execute_test_case(testcase_name, mapped_test_steps, test_metadata)
+                print(f"[EXCEL_ALLURE_DEBUG] ExtremeTestExecutor result status: {result.get('status')}")
     
             else: # Default to selenium
                 print("[EXCEL_SELENIUM] Creating SeleniumTestExecutor instance...")

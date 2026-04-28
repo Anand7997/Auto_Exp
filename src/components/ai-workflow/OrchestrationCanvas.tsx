@@ -211,18 +211,18 @@ function ConnectorSvg() {
   return (
     <svg
       className="pointer-events-none absolute inset-0 h-full w-full"
-      viewBox="0 0 1100 760"
+      viewBox="0 0 980 700"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
     >
       {[
-        'M290 135H350',
-        'M610 135H660',
-        'M480 190V220H510V250',
-        'M790 190V220H650V250',
-        'M440 440V480H220V520',
-        'M510 440V520',
-        'M650 580H690',
+        'M248 122H300',
+        'M540 122H588',
+        'M430 170V196H456V222',
+        'M692 170V196H576V222',
+        'M400 392V430H188V468',
+        'M456 392V468',
+        'M592 522H636',
       ].map((path, index) => (
         <path
           key={index}
@@ -316,10 +316,10 @@ export function OrchestrationCanvas({
         bodyValue: 'Define the target workspace and choose the AI input path.',
         status: 'complete',
         tone: 'teal',
-        x: 40,
-        y: 80,
-        w: 250,
-        h: 172,
+        x: 28,
+        y: 72,
+        w: 220,
+        h: 156,
         icon: Sparkles,
       },
       {
@@ -331,10 +331,10 @@ export function OrchestrationCanvas({
         bodyValue: selectedProject?.description || 'Projects anchor the generated assets and downstream modules.',
         status: getStageStatus('project'),
         tone: 'blue',
-        x: 350,
-        y: 80,
-        w: 260,
-        h: 172,
+        x: 300,
+        y: 72,
+        w: 240,
+        h: 156,
         icon: Database,
       },
       {
@@ -346,10 +346,10 @@ export function OrchestrationCanvas({
         bodyValue: selectedModule?.description || 'Modules group the test cases and AI runs for a feature area.',
         status: getStageStatus('module'),
         tone: 'blue',
-        x: 660,
-        y: 80,
-        w: 260,
-        h: 172,
+        x: 588,
+        y: 72,
+        w: 236,
+        h: 156,
         icon: TestTube,
       },
       {
@@ -361,10 +361,10 @@ export function OrchestrationCanvas({
         bodyValue: decisionValue,
         status: decisionStatus,
         tone: 'violet',
-        x: 350,
-        y: 250,
-        w: 320,
-        h: 206,
+        x: 300,
+        y: 222,
+        w: 300,
+        h: 188,
         icon: Brain,
       },
       {
@@ -380,10 +380,10 @@ export function OrchestrationCanvas({
             : 'Create or select a test case before generating manual AI steps.',
         status: getStageStatus('testcase'),
         tone: 'amber',
-        x: 90,
-        y: 520,
-        w: 260,
-        h: 178,
+        x: 68,
+        y: 468,
+        w: 236,
+        h: 164,
         icon: FileText,
       },
       {
@@ -397,10 +397,10 @@ export function OrchestrationCanvas({
           : 'The selected model is applied when the workflow is submitted.',
         status: getStageStatus('generation'),
         tone: 'blue',
-        x: 390,
-        y: 520,
-        w: 260,
-        h: 178,
+        x: 340,
+        y: 468,
+        w: 236,
+        h: 164,
         icon: Play,
       },
       {
@@ -412,10 +412,10 @@ export function OrchestrationCanvas({
         bodyValue: persistenceDetail,
         status: getStageStatus('persistence'),
         tone: saveError ? 'amber' : 'green',
-        x: 690,
-        y: 520,
-        w: 280,
-        h: 178,
+        x: 608,
+        y: 468,
+        w: 248,
+        h: 164,
         icon: Save,
       },
     ],
@@ -516,7 +516,7 @@ export function OrchestrationCanvas({
       ) : (
         <div className="relative flex-1 overflow-auto bg-[#f7f5f1]">
           <div
-            className="relative min-h-full min-w-[1100px]"
+            className="relative min-h-full min-w-[980px]"
             style={{
               backgroundImage: 'radial-gradient(circle at 1px 1px, rgba(148, 163, 184, 0.24) 1px, transparent 0)',
               backgroundSize: '24px 24px',
@@ -540,19 +540,19 @@ export function OrchestrationCanvas({
               return <GraphNodeCard key={node.id} node={node} dimmed={dimmed} />;
             })}
 
-            <PlusMarker left={314} top={114} />
-            <PlusMarker left={628} top={114} />
-            <PlusMarker left={198} top={474} />
-            <PlusMarker left={665} top={560} />
+            <PlusMarker left={262} top={102} />
+            <PlusMarker left={556} top={102} />
+            <PlusMarker left={172} top={430} />
+            <PlusMarker left={584} top={500} />
 
-            <div className="absolute right-10 top-[300px] flex items-center">
+            <div className="absolute right-6 top-[250px] flex items-center">
               <button
                 type="button"
-                className="mr-3 flex h-14 w-14 items-center justify-center rounded-2xl border-2 border-blue-400 bg-white text-blue-600 shadow-[0_16px_40px_rgba(59,130,246,0.18)]"
+                className="mr-2 flex h-12 w-12 items-center justify-center rounded-2xl border-2 border-blue-400 bg-white text-blue-600 shadow-[0_16px_40px_rgba(59,130,246,0.18)]"
               >
                 <span className="text-3xl leading-none">+</span>
               </button>
-              <div className="w-64 rounded-[28px] border border-slate-200 bg-white p-4 shadow-[0_24px_48px_rgba(15,23,42,0.12)]">
+              <div className="w-56 rounded-[24px] border border-slate-200 bg-white p-3 shadow-[0_24px_48px_rgba(15,23,42,0.12)]">
                 <div className="space-y-2">
                   <button
                     type="button"

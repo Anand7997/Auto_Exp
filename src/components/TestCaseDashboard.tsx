@@ -809,11 +809,11 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
     };
 
     const renderTestStepsView = () => (
-        <div className="space-y-6">
+        <div className="w-full min-w-0 space-y-6">
             {/* Header */}
             <Card className="bg-white backdrop-blur-sm border-gray-200">
                 <CardHeader>
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
                         <div>
                             <CardTitle className="text-2xl text-gray-900 flex items-center space-x-2">
                                 <List className="w-6 h-6 text-purple-600" />
@@ -836,7 +836,7 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                                 </div>
                             )}
                         </div>
-                        <div className="flex space-x-2">
+                        <div className="flex flex-wrap justify-end gap-2">
                             {!developmentMode && (
                                 <Button
                                     variant="outline"
@@ -1122,7 +1122,7 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
     }
 
     return (
-        <div className="space-y-6">
+        <div className="w-full min-w-0 space-y-6">
             <Dialog open={isGenerationProgressOpen} onOpenChange={() => undefined}>
                 <DialogContent className="sm:max-w-lg bg-white">
                     <DialogHeader>
@@ -1242,7 +1242,7 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
             {/* Header Section */}
             <Card className="bg-white backdrop-blur-sm border-gray-200">
                 <CardHeader>
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
                         <div>
                             {developmentMode ? (
                                 <h3 className="font-semibold tracking-tight text-lg text-gray-900">Test Cases</h3>
@@ -1255,7 +1255,7 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                             <p className="text-gray-600 mt-2">Manage test cases from Automation Planning, Development, and Execution phases</p>
                         </div>
                         {!developmentMode && (
-                            <div className="flex space-x-2">
+                            <div className="flex flex-wrap justify-end gap-2">
                                 <Button
                                     onClick={handleCleanupOrphanedData}
                                     variant="outline"
@@ -1407,8 +1407,8 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                     </p>
                 </div>
             ) : (
-                <div className="overflow-x-auto">
-                    <table className="w-full border-collapse border border-gray-200">
+                <div className="w-full min-w-0 overflow-x-auto rounded-lg border border-gray-200">
+                    <table className="min-w-max w-full border-collapse">
                         <thead>
                             <tr className="bg-gray-50">
                                 <th className="border border-gray-200 px-4 py-3 text-left text-sm font-medium text-gray-700 min-w-[200px]">

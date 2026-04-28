@@ -777,7 +777,7 @@ const AIWorkflowGeneration: React.FC<AIWorkflowGenerationProps> = ({ onBack }) =
 
         <div className="flex flex-1 min-h-0 flex-col lg:flex-row">
           <motion.div
-            className="min-h-0 flex-1 bg-[#f7f5f1]"
+            className="min-h-0 min-w-0 flex-1 bg-[#f7f5f1]"
             initial={{ opacity: 0, x: 18 }}
             animate={{ opacity: 1, x: 0 }}
             transition={{ type: 'spring', stiffness: 120, damping: 16, delay: 0.12 }}

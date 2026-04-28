@@ -289,11 +289,11 @@ const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="w-full min-w-0 space-y-6">
       {/* Header Section */}
       <Card className="bg-white backdrop-blur-sm border-gray-200">
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <CardTitle className="text-2xl text-gray-900 flex items-center space-x-2">
                 <FolderOpen className="w-6 h-6 text-blue-600" />
@@ -386,7 +386,7 @@ const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
       </Dialog>
 
       {/* Projects Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
         {projects.length === 0 && (
           <div className="col-span-full text-center py-12">
             <p className="text-gray-600 text-lg">No projects found. Loading...</p>

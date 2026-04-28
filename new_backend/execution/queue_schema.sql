@@ -21,7 +21,7 @@ CREATE TABLE dbo.execution_jobs (
     submitted_by NVARCHAR(255) NULL,
     last_error NVARCHAR(MAX) NULL,
     updated_at DATETIME2(3) NOT NULL CONSTRAINT DF_execution_jobs_updated DEFAULT SYSUTCDATETIME(),
-    CONSTRAINT CK_execution_jobs_executor CHECK (executor_type IN ('selenium', 'playwright', 'cypress')),
+    CONSTRAINT CK_execution_jobs_executor CHECK (executor_type IN ('selenium', 'playwright', 'cypress', 'extreme')),
     CONSTRAINT CK_execution_jobs_status CHECK (status IN ('queued', 'retry_pending', 'dispatched', 'running', 'completed', 'failed', 'cancelled'))
 );
 

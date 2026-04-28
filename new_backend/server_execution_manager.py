@@ -17,6 +17,15 @@ from execution.executors import (
     PlaywrightTestExecutor,
     CypressTestExecutor,
 )
+
+# EXtreme executor — optional; import guarded so missing deps don't crash startup
+try:
+    from execution.extreme.executor import ExtremeTestExecutor
+    _EXTREME_AVAILABLE = True
+except Exception as _extreme_import_err:  # pragma: no cover
+    ExtremeTestExecutor = None  # type: ignore[assignment,misc]
+    _EXTREME_AVAILABLE = False
+    print(f"[WARNING] EXtreme executor not available: {_extreme_import_err}")
 from config import get_settings
 from common.db import (
     build_connection_string,
@@ -55,6 +64,8 @@ class ServerExecutionManager:
         test_cases,
         selected_suites,
         executor_type="selenium",
+        browser_name="chromium",
+        headless=False,
         enable_isolation=True,
         enable_parallel=False,
         max_concurrent=3,
@@ -66,6 +77,8 @@ class ServerExecutionManager:
         self.test_cases = test_cases
         self.selected_suites = selected_suites
         self.executor_type = executor_type
+        self.browser_name = str(browser_name or "chromium").strip().lower()
+        self.headless = bool(headless)
         self.enable_isolation = enable_isolation
         self.enable_parallel = enable_parallel
         self.max_concurrent = max_concurrent
@@ -95,6 +108,10 @@ class ServerExecutionManager:
         self.running_headless = False
 
         print(f"[SERVER_MGR] Initialized for execution {execution_id}")
+        print(
+            f"[SERVER_MGR] Executor config: executor={self.executor_type}, "
+            f"browser={self.browser_name}, headless={self.headless}"
+        )
         if self.vnc_session:
             print(f"[SERVER_MGR] Using pre-created VNC session: {self.vnc_session.get('novnc_url')}")
 
@@ -271,6 +288,46 @@ class ServerExecutionManager:
                 vnc_session=self.vnc_session if (self.enable_streaming and not self.vnc_failed) else None,
                 display_id=display_id,
             )
+
+        elif self.executor_type == "extreme":
+            if not _EXTREME_AVAILABLE:
+                print("[SERVER_MGR] EXtreme executor unavailable — falling back to Selenium")
+                self.executor = SeleniumTestExecutor(
+                    enable_isolation=self.enable_isolation,
+                    enable_remote_viewing=bool(self.vnc_session and self.enable_streaming and not self.vnc_failed),
+                    server_execution=True,
+                    headless=True if self.vnc_failed else None,
+                    vnc_session=self.vnc_session if (self.enable_streaming and not self.vnc_failed) else None,
+                    display_id=display_id,
+                )
+            else:
+                # Resolve strategy profile from test-case metadata (first test case wins)
+                _first_tc = self.test_cases[0] if self.test_cases else {}
+                _strategy_profile = (
+                    _first_tc.get("strategy_profile")
+                    or _first_tc.get("extreme_profile")
+                    or "balanced"
+                )
+                _site_plugin = str(_first_tc.get("site_plugin") or "base").strip().lower()
+                _enable_ai_healing = bool(_first_tc.get("enable_ai_healing", True))
+
+                self.executor = ExtremeTestExecutor(
+                    enable_ai_healing=_enable_ai_healing,
+                    ai_native_mode=True,
+                    enable_binary_intelligence=True,
+                    strategy_profile=_strategy_profile,
+                    site_plugin=_site_plugin,
+                    browser_name=self.browser_name,
+                    headless=self.headless,
+                    # Pass-through kwargs so future params don't break the interface
+                    server_execution=True,
+                    enable_isolation=self.enable_isolation,
+                )
+                print(
+                    f"[SERVER_MGR] EXtreme executor created — profile={_strategy_profile}, "
+                    f"site_plugin={_site_plugin}, ai_healing={_enable_ai_healing}, "
+                    f"browser={self.browser_name}, headless={self.headless}"
+                )
 
         else:
             self.executor = SeleniumTestExecutor(
