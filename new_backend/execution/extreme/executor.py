@@ -2,7 +2,7 @@
 
 EXtreme is intentionally modeled as an independent package and executor entry
 point so it can be extracted into another project later. It does not hijack the
-existing Selenium, Playwright, or Cypress executors — it wraps them behind
+existing Selenium, Playwright, or Cypress executors - it wraps them behind
 normalized adapter contracts and adds AI-oriented planning on top.
 """
 
@@ -27,7 +27,15 @@ from .selectors import SelectorResolutionService
 from .shared import normalize_action_type
 from .strategy import ExecutionStrategyEngine
 
-# B1 / C2: Persistence helpers — optional; import guarded so DB issues don't crash startup
+# Live execution panel (Cypress-like) - optional
+try:
+    from .live_panel import LivePanelBroadcaster
+    _LIVE_PANEL_AVAILABLE = True
+except Exception:
+    LivePanelBroadcaster = None  # type: ignore[assignment,misc]
+    _LIVE_PANEL_AVAILABLE = False
+
+# B1 / C2: Persistence helpers - optional; import guarded so DB issues don't crash startup
 try:
     from .persistence import (
         flush_selector_history,
@@ -44,7 +52,7 @@ except Exception as _persist_err:
 
 
 # ---------------------------------------------------------------------------
-# Adapter registry — populated lazily so import errors don't crash the module
+# Adapter registry - populated lazily so import errors don't crash the module
 # ---------------------------------------------------------------------------
 
 _PROFILES = ["fast", "balanced", "reliable", "stealth", "distributed"]
@@ -190,8 +198,8 @@ class ExtremeTestExecutor:
 
     Combines AI-oriented planning, selector intelligence, execution-mode
     strategy, and normalized telemetry.  Real browser dispatch is handled by
-    the mode-specific adapter (Playwright → protocol, Selenium → grid,
-    Cypress → in_browser).
+    the mode-specific adapter (Playwright - protocol, Selenium - grid,
+    Cypress - in_browser).
     """
 
     def __init__(
@@ -230,6 +238,7 @@ class ExtremeTestExecutor:
             runner=self.runner,
         )
         self.current_execution_id: str | None = None
+        self._live_broadcaster: Any = None
 
         self._adapter_specs = _build_adapter_specs()
         self._adapters: dict[str, Any] = {}
@@ -279,7 +288,7 @@ class ExtremeTestExecutor:
             # --- Generic: build executor and call launch_browser on it ---
             executor = adapter.build_executor()
             if executor is None:
-                # Cypress adapter manages its own subprocess — no pre-launch needed
+                # Cypress adapter manages its own subprocess - no pre-launch needed
                 self._browser_launched = True
                 return True
 
@@ -434,6 +443,27 @@ class ExtremeTestExecutor:
         ist = pytz.timezone("Asia/Kolkata")
         start_time = datetime.now(ist)
 
+        # Wire up live panel broadcaster for real-time step streaming
+        if _LIVE_PANEL_AVAILABLE and LivePanelBroadcaster is not None:
+            try:
+                from extensions import socketio as _sio
+                self._live_broadcaster = LivePanelBroadcaster(
+                    socketio=_sio, execution_id=execution_id,
+                )
+                self.pipeline.set_step_event_callback(
+                    self._live_broadcaster.on_step_event
+                )
+            except Exception:
+                # No SocketIO available (CLI mode, tests, etc.) - that's fine
+                self._live_broadcaster = None
+                if _LIVE_PANEL_AVAILABLE:
+                    self._live_broadcaster = LivePanelBroadcaster(
+                        socketio=None, execution_id=execution_id,
+                    )
+                    self.pipeline.set_step_event_callback(
+                        self._live_broadcaster.on_step_event
+                    )
+
         result: dict[str, Any] = {
             "execution_id": execution_id,
             "testcase_name": testcase_name,
@@ -453,6 +483,7 @@ class ExtremeTestExecutor:
             "browser_info": self.get_browser_info(),
             "executor_type": "extreme",
             "strategy_profile": self.strategy_profile,
+            "executor": "extreme",
             "ai_features": {
                 "selector_healing": self.enable_ai_healing,
                 "binary_intelligence_hooks": self.enable_binary_intelligence,
@@ -466,6 +497,9 @@ class ExtremeTestExecutor:
 
         if test_metadata:
             result.update(test_metadata)
+            # Ensure executor_type is always 'extreme' even if test_metadata has it
+            result["executor_type"] = "extreme"
+            result["executor"] = "extreme"
 
         try:
             # 1. Load runtime adapters (creates adapter objects, not browser sessions)
@@ -484,7 +518,19 @@ class ExtremeTestExecutor:
                 result["browser_info"] = self.get_browser_info()
                 print(f"[EXTREME] Browser launched successfully for mode '{preferred_mode}'")
 
-            # 3. Execute each step through the pipeline
+            # 3. Emit run-started event for live panel
+            if self._live_broadcaster:
+                self._live_broadcaster.emit_run_started({
+                    "execution_id": execution_id,
+                    "testcase_name": testcase_name,
+                    "total_steps": len(test_steps),
+                    "browser": self.browser_name,
+                    "headless": self.headless,
+                    "profile": self.strategy_profile,
+                    "started_at": start_time.isoformat(),
+                })
+
+            # 4. Execute each step through the pipeline
             for index, step in enumerate(test_steps, 1):
                 step = {
                     **step,
@@ -492,7 +538,7 @@ class ExtremeTestExecutor:
                     "_module_name": result.get("module_name") or result.get("module") or "",
                 }
                 print(f"[EXTREME] Executing step {index}/{len(test_steps)}: "
-                      f"{step.get('action_type', 'UNKNOWN')} — {step.get('test_step_description', '')}")
+                      f"{step.get('action_type', 'UNKNOWN')} - {step.get('test_step_description', '')}")
                 try:
                     step_result = self.pipeline.run_step(
                         execution_id=execution_id,
@@ -516,7 +562,7 @@ class ExtremeTestExecutor:
                     result["extreme_confidence_trends"].append(step_result["confidence_trend"])
 
                 step_status = step_result["status"]
-                print(f"[EXTREME] Step {index} → {step_status}")
+                print(f"[EXTREME] Step {index} -> {step_status}")
                 if step_status == "PASS":
                     result["passed_steps"] += 1
                 elif step_status == "FAIL":
@@ -585,6 +631,20 @@ class ExtremeTestExecutor:
                         )
                 except Exception as _trace_err:
                     print(f"[EXTREME] Command trace persist failed (non-fatal): {_trace_err}")
+
+            # Emit run-completed event for live panel
+            if self._live_broadcaster:
+                self._live_broadcaster.emit_run_completed({
+                    "execution_id": execution_id,
+                    "testcase_name": testcase_name,
+                    "status": result.get("status", "UNKNOWN"),
+                    "passed_steps": result.get("passed_steps", 0),
+                    "failed_steps": result.get("failed_steps", 0),
+                    "total_steps": result.get("total_steps", 0),
+                    "execution_time": result.get("execution_time", ""),
+                    "error_message": result.get("error_message", ""),
+                    "finished_at": end_time.isoformat(),
+                })
 
             self.close_browser()
 

@@ -1,8 +1,20 @@
-"""Internal command pipeline for the standalone EXtreme executor."""
+"""Internal command pipeline for the standalone EXtreme executor.
+
+Features:
+  - AI-driven step planning and analysis
+  - Real adapter dispatch with automatic fallback
+  - Step-level retry (configurable max_retries)
+  - Screenshot-on-failure for automatic evidence capture
+  - SocketIO live-stream events for the Cypress-like execution panel
+"""
 
 from __future__ import annotations
 
+import os
+import tempfile
 import time
+import traceback
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -28,13 +40,25 @@ class ExtremeCommandPipeline:
     core: Any
     ai_features: ExtremeAIFeatures = field(default_factory=ExtremeAIFeatures)
     runner: ExtremeCommandRunner = field(default_factory=ExtremeCommandRunner)
+    max_step_retries: int = 2
+    screenshot_on_failure: bool = True
 
     # mode → BaseExecutorAdapter; populated by ExtremeTestExecutor after init
     _adapters: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
+    # Callback for real-time step events (wired up by the executor)
+    _step_event_callback: Any = field(default=None, init=False, repr=False)
 
     def set_adapters(self, adapters: dict[str, Any]) -> None:
         """Register the mode-to-adapter mapping built by ExtremeTestExecutor."""
         self._adapters = adapters or {}
+
+    def set_step_event_callback(self, callback: Any) -> None:
+        """Register a callback that receives real-time step events.
+
+        Signature: callback(event_type: str, payload: dict) -> None
+        Used by the live execution panel to stream step progress.
+        """
+        self._step_event_callback = callback
 
     # ------------------------------------------------------------------
     # Main step execution
@@ -100,13 +124,29 @@ class ExtremeCommandPipeline:
                     )
                     break
 
+        # --- Emit step-started event for live panel ---
+        self._emit_step_event("step_started", {
+            "execution_id": execution_id,
+            "step_number": step_number,
+            "action_type": step.get("action_type", ""),
+            "element_name": step.get("element_name", ""),
+            "description": step.get("test_step_description", ""),
+            "selector": command.selector,
+            "values": (command.args or {}).get("values", ""),
+            "selected_mode": selected_mode.value,
+            "adapter": adapter.name if adapter else "simulation",
+            "started_at": started_at.isoformat(),
+        })
+
         if adapter is not None:
-            # Dispatch to real browser adapter
-            command_result = adapter.execute(
-                command,
+            # --- Dispatch to real browser adapter with step-level retry ---
+            command_result = self._dispatch_with_retry(
+                adapter=adapter,
+                command=command,
                 context=context,
                 session=session,
                 strategy=strategy,
+                max_retries=self.max_step_retries,
             )
             duration_ms = command_result.duration_ms
             success = command_result.success
@@ -120,8 +160,16 @@ class ExtremeCommandPipeline:
                     error_message = err.get("message", str(err))
                 else:
                     error_message = str(err)
-            operation_artifacts = command_result.artifacts or []
+            operation_artifacts = list(command_result.artifacts or [])
             operation_data = command_result.data or {}
+
+            # --- Screenshot on failure ---
+            if not success and self.screenshot_on_failure:
+                failure_screenshot = self._capture_failure_screenshot(
+                    adapter, context.execution_id, step_number,
+                )
+                if failure_screenshot:
+                    operation_artifacts.append(failure_screenshot)
         else:
             # Simulation fallback (no adapter available for this mode)
             selector_found = bool(selector_resolution.selected or not command.selector)
@@ -161,6 +209,21 @@ class ExtremeCommandPipeline:
             data=operation_data,
         )
         trace = build_trace_event(command, command_result_for_trace, context=context, session=session)
+
+        # --- Emit step-completed event for live panel ---
+        self._emit_step_event("step_completed", {
+            "execution_id": execution_id,
+            "step_number": step_number,
+            "action_type": step.get("action_type", ""),
+            "status": status,
+            "duration_ms": duration_ms,
+            "error_message": error_message,
+            "adapter_used": adapter.name if adapter else "simulation",
+            "selector": command.selector,
+            "values": (command.args or {}).get("values", ""),
+            "data": operation_data,
+            "finished_at": finished_at.isoformat(),
+        })
 
         failure_triage: dict[str, Any] = {}
         if status == "FAIL":
@@ -278,6 +341,137 @@ class ExtremeCommandPipeline:
             return ExecutionMode.PROTOCOL
 
         return resolved
+
+    def _dispatch_with_retry(
+        self,
+        *,
+        adapter: Any,
+        command: Any,
+        context: Any,
+        session: Any,
+        strategy: Any,
+        max_retries: int,
+    ) -> CommandResult:
+        """Dispatch a command to the adapter with step-level retry.
+
+        Only retries when the adapter indicates the error is retryable
+        (transient network / timeout / stale-element errors).
+        """
+        last_result: CommandResult | None = None
+        for attempt in range(1, max_retries + 1):
+            result = adapter.execute(
+                command,
+                context=context,
+                session=session,
+                strategy=strategy,
+            )
+            if result.success:
+                return result
+
+            last_result = result
+
+            # Check if the error is retryable
+            is_retryable = False
+            if result.error is not None:
+                if hasattr(result.error, "is_retryable"):
+                    is_retryable = result.error.is_retryable
+                elif isinstance(result.error, dict):
+                    is_retryable = result.error.get("is_retryable", False)
+
+            if not is_retryable or attempt >= max_retries:
+                return result
+
+            backoff = 0.5 * (2 ** (attempt - 1))
+            print(
+                f"[EXTREME_PIPELINE] Step retry {attempt}/{max_retries} "
+                f"for '{command.operation}' after {backoff:.1f}s backoff"
+            )
+            time.sleep(backoff)
+
+        return last_result  # type: ignore[return-value]
+
+    def _capture_failure_screenshot(
+        self,
+        adapter: Any,
+        execution_id: str,
+        step_number: int,
+    ) -> dict[str, Any] | None:
+        """Attempt to capture a screenshot from the adapter's live browser."""
+        try:
+            runtime = adapter._executor_instance
+            if runtime is None:
+                return None
+
+            # Native CDP adapter
+            if hasattr(runtime, "screenshot") and runtime.screenshot is not None:
+                artifact_id = uuid.uuid4().hex[:12]
+                screenshot_dir = os.path.join(
+                    tempfile.gettempdir(), "extreme-failure-screenshots"
+                )
+                os.makedirs(screenshot_dir, exist_ok=True)
+                path = os.path.join(
+                    screenshot_dir,
+                    f"{execution_id}_step{step_number}_fail_{artifact_id}.png",
+                )
+                runtime.screenshot.capture(path)
+                return {
+                    "artifact_id": artifact_id,
+                    "kind": "screenshot",
+                    "name": os.path.basename(path),
+                    "path": path,
+                    "source": "failure_auto_capture",
+                }
+
+            # Playwright adapter
+            if hasattr(runtime, "page") and runtime.page is not None:
+                artifact_id = uuid.uuid4().hex[:12]
+                screenshot_dir = os.path.join(
+                    tempfile.gettempdir(), "extreme-failure-screenshots"
+                )
+                os.makedirs(screenshot_dir, exist_ok=True)
+                path = os.path.join(
+                    screenshot_dir,
+                    f"{execution_id}_step{step_number}_fail_{artifact_id}.png",
+                )
+                runtime.page.screenshot(path=path)
+                return {
+                    "artifact_id": artifact_id,
+                    "kind": "screenshot",
+                    "name": os.path.basename(path),
+                    "path": path,
+                    "source": "failure_auto_capture",
+                }
+
+            # Selenium adapter
+            if hasattr(runtime, "driver") and runtime.driver is not None:
+                artifact_id = uuid.uuid4().hex[:12]
+                screenshot_dir = os.path.join(
+                    tempfile.gettempdir(), "extreme-failure-screenshots"
+                )
+                os.makedirs(screenshot_dir, exist_ok=True)
+                path = os.path.join(
+                    screenshot_dir,
+                    f"{execution_id}_step{step_number}_fail_{artifact_id}.png",
+                )
+                runtime.driver.save_screenshot(path)
+                return {
+                    "artifact_id": artifact_id,
+                    "kind": "screenshot",
+                    "name": os.path.basename(path),
+                    "path": path,
+                    "source": "failure_auto_capture",
+                }
+        except Exception as exc:
+            print(f"[EXTREME_PIPELINE] Failure screenshot capture failed: {exc}")
+        return None
+
+    def _emit_step_event(self, event_type: str, payload: dict[str, Any]) -> None:
+        """Emit a real-time step event for the live execution panel."""
+        if self._step_event_callback is not None:
+            try:
+                self._step_event_callback(event_type, payload)
+            except Exception:
+                pass
 
     def _infer_requested_mode(self, step: dict[str, Any]) -> ExecutionMode:
         """Infer the best execution mode for a step.

@@ -81,6 +81,60 @@ auto_generate_allure_report: Callable[..., Any] = _missing_dependency("auto_gene
 create_queued_testcases_table: Callable[..., Any] = _missing_dependency("create_queued_testcases_table")
 
 
+def _coerce_non_empty_str(value: Any, default: str) -> str:
+    if value is None:
+        return default
+    text = str(value).strip()
+    return text or default
+
+
+def _coerce_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _coerce_selected_suites(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _get_actor_email(actor: Any = None) -> str | None:
+    resolved_actor = actor or get_current_user()
+    email = getattr(resolved_actor, "email", None)
+    return email if isinstance(email, str) and email else None
+
+
+def _normalize_scalar(value: Any) -> Any:
+    item_method = getattr(value, "item", None)
+    if callable(item_method):
+        try:
+            return item_method()
+        except Exception:
+            return value
+    return value
+
+
+def _stringify_cell_value(value: Any) -> str:
+    if value is None:
+        return ""
+    normalized = _normalize_scalar(value)
+    isoformat_method = getattr(normalized, "isoformat", None)
+    if callable(isoformat_method):
+        try:
+            return str(isoformat_method())
+        except TypeError:
+            pass
+    return str(normalized)
+
+
+def _get_request_sid() -> str | None:
+    sid = getattr(request, "sid", None)
+    return sid if isinstance(sid, str) and sid else None
+
+
 @dataclass
 class ServerExecutionContext:
     execution_id: str
@@ -103,7 +157,7 @@ def _enrich_server_test_cases(test_cases: list[dict[str, Any]]) -> list[dict[str
     enriched_test_cases = []
     for tc in test_cases:
         enriched_tc = dict(tc)
-        testcase_name = enriched_tc.get("name")
+        testcase_name = _coerce_non_empty_str(enriched_tc.get("name"), "unnamed_testcase")
         if "value_set_index" not in enriched_tc and "valueSetIndex" in enriched_tc:
             enriched_tc["value_set_index"] = enriched_tc.get("valueSetIndex")
         if "dataset_row_index" not in enriched_tc and "datasetRowIndex" in enriched_tc:
@@ -230,16 +284,16 @@ def _prepare_server_execution_context(
         "environment_profile": str(data.get("environment_profile") or "").strip(),
         "priority": str(data.get("priority") or "").strip(),
         "scheduled_at": data.get("scheduled_at"),
-        "attempt_number": int(data.get("attempt_number") or 0),
-        "max_attempts": int(data.get("max_attempts") or retry_policy.get("max_attempts") or 1),
+        "attempt_number": _coerce_int(data.get("attempt_number"), 0),
+        "max_attempts": _coerce_int(data.get("max_attempts") or retry_policy.get("max_attempts"), 1),
         "retry_of": str(data.get("retry_of") or "").strip(),
-        "retry_backoff_seconds": int(
-            data.get("retry_backoff_seconds") or retry_policy.get("backoff_seconds") or 0
+        "retry_backoff_seconds": _coerce_int(
+            data.get("retry_backoff_seconds") or retry_policy.get("backoff_seconds"), 0
         ),
         "artifact_retention_days": (
-            int(data.get("artifact_retention_days"))
+            _coerce_int(data.get("artifact_retention_days"), 0)
             if data.get("artifact_retention_days") not in (None, "")
-            else int(artifact_policy.get("retention_days") or 0)
+            else _coerce_int(artifact_policy.get("retention_days"), 0)
         ),
         "artifact_expires_at": data.get("artifact_expires_at"),
         "auto_cleanup_artifacts": (
@@ -412,9 +466,21 @@ def _cancel_server_execution(execution_id: str, reason: str | None = None) -> bo
         record["cancel_reason"] = reason or "Execution cancelled"
         record["cancellation_requested_at"] = format_timestamp(datetime.now(pytz.timezone("Asia/Kolkata")))
     return True
+
+
+
+
 def create_execution_blueprint(**deps):
     globals().update(deps)
     bp = Blueprint('execution', __name__)
+
+    # --- Register EXtreme Live Execution Panel routes & SocketIO handlers ---
+    try:
+        from execution.extreme.live_panel import register_live_panel_routes
+        register_live_panel_routes(bp, socketio)
+        print("[EXTREME] Live execution panel routes registered")
+    except Exception as _live_err:
+        print(f"[EXTREME] Live panel routes unavailable (non-fatal): {_live_err}")
 
     def _dispatch_execution_lab_run(run_payload: dict[str, Any]) -> dict[str, Any]:
         user_email = (
@@ -1121,7 +1187,7 @@ def create_execution_blueprint(**deps):
                 group['test_cases'].append(test_case)
                 group['selected_suites'] = _merge_selected_suites(
                     group['selected_suites'],
-                    payload.get('selected_suites') if isinstance(payload, dict) else [],
+                    _coerce_selected_suites(payload.get('selected_suites') if isinstance(payload, dict) else []),
                 )
 
             batches = []
@@ -1925,7 +1991,6 @@ def create_execution_blueprint(**deps):
             return jsonify({"success": False, "error": str(exc)}), 400
         except Exception as e:
             print(f"[SERVER_EXECUTE_ERROR] {e}")
-            import traceback
             traceback.print_exc()
             return jsonify({
                 "success": False,
@@ -2133,9 +2198,10 @@ def create_execution_blueprint(**deps):
             else:
                 metadata_query += " AND tc.name = ?"
                 metadata_params.append(testcase_name)
+            actor_email = _get_actor_email(actor)
             if not _is_admin(actor):
                 metadata_query += " AND tc.owner_email = ?"
-                metadata_params.append(actor.email)
+                metadata_params.append(actor_email or "")
             cursor.execute(metadata_query, metadata_params)
 
             metadata = cursor.fetchone()
@@ -2166,7 +2232,7 @@ def create_execution_blueprint(**deps):
                         conn,
                         testcase_id=int(resolved_testcase_id),
                         row_index=int(dataset_row_index),
-                        actor_email=actor.email,
+                        actor_email=actor_email or "",
                         is_admin=_is_admin(actor),
                     )
                     if dataset_execution.get('found'):
@@ -2186,7 +2252,7 @@ def create_execution_blueprint(**deps):
                     composition_execution = design_service.compile_testcase_composition_for_execution(
                         conn,
                         testcase_id=int(resolved_testcase_id),
-                        actor_email=actor.email,
+                        actor_email=actor_email or "",
                         is_admin=_is_admin(actor),
                     )
                     if composition_execution.get('found'):
@@ -2262,9 +2328,10 @@ def create_execution_blueprint(**deps):
                         WHERE em.testcase_id = ?
                     """
                     excel_mapping_params = [resolved_testcase_id]
+                    actor_email = _get_actor_email(actor)
                     if not _is_admin(actor):
                         excel_mapping_query += " AND EXISTS (SELECT 1 FROM [dbo].[TestCases] tc WHERE tc.id = em.testcase_id AND tc.owner_email = ?)"
-                        excel_mapping_params.append(actor.email)
+                        excel_mapping_params.append(actor_email or "")
                     cursor_excel.execute(excel_mapping_query, excel_mapping_params)
                     result = cursor_excel.fetchone()
                     if not result or not result[0]:
@@ -2278,7 +2345,7 @@ def create_execution_blueprint(**deps):
                         excel_mapping_fallback_params = [testcase_name]
                         if not _is_admin(actor):
                             excel_mapping_fallback_query += " AND tc.owner_email = ?"
-                            excel_mapping_fallback_params.append(actor.email)
+                            excel_mapping_fallback_params.append(actor_email or "")
                         cursor_excel.execute(excel_mapping_fallback_query, excel_mapping_fallback_params)
                         result = cursor_excel.fetchone()
                     if not result or not result[0]:
@@ -2416,9 +2483,7 @@ def create_execution_blueprint(**deps):
                                                 value = df.iat[actual_row_idx, actual_col_idx]
                                                 if pd.isna(value):
                                                     return ''
-                                                if hasattr(value, 'item'):
-                                                    value = value.item()
-                                                return str(value)
+                                                return _stringify_cell_value(value)
     
                                             read_cell_value = _read_cell_pandas
                                     except Exception as pd_err:
@@ -2488,11 +2553,7 @@ def create_execution_blueprint(**deps):
                                                 actual_row_idx = active_row_indices[row_idx]
                                                 row_vals = data_rows[actual_row_idx] if actual_row_idx < len(data_rows) else ()
                                                 value = row_vals[actual_col_idx] if actual_col_idx < len(row_vals) else None
-                                                if value is None:
-                                                    return ''
-                                                if hasattr(value, 'isoformat'):
-                                                    return value.isoformat()
-                                                return str(value)
+                                                return _stringify_cell_value(value)
     
                                             read_cell_value = _read_cell_openpyxl
                                         finally:
@@ -2542,7 +2603,6 @@ def create_execution_blueprint(**deps):
                                         print(f"[EXCEL_MAPPING] Applied Excel mapping for data set index {value_set_index} to {len(mapped_test_steps)} test steps")
                                 except Exception as excel_error:
                                     print(f"[EXCEL_FETCH] ERROR reading Excel file: {str(excel_error)}")
-                                    import traceback
                                     traceback.print_exc()
                             else:
                                 print(f"[EXCEL_FETCH] ERROR: File not found at path: {file_path}")
@@ -2550,7 +2610,6 @@ def create_execution_blueprint(**deps):
                             print(f"[EXCEL_FETCH] ERROR: Excel file '{mapped_excel_name}' not found in database")
                 except Exception as e:
                     print(f"[EXCEL_FETCH] ERROR: Failed to fetch Excel data: {str(e)}")
-                    import traceback
                     traceback.print_exc()
             
             # Debug: Print first few test steps
@@ -2579,9 +2638,10 @@ def create_execution_blueprint(**deps):
                 WHERE tc.id = ?
             """
             testcase_info_params = [resolved_testcase_id]
+            actor_email = _get_actor_email(actor)
             if not _is_admin(actor):
                 testcase_info_query += " AND tc.owner_email = ?"
-                testcase_info_params.append(actor.email)
+                testcase_info_params.append(actor_email or "")
             cursor.execute(testcase_info_query, testcase_info_params)
             testcase_info = cursor.fetchone()
             
@@ -2674,10 +2734,11 @@ def create_execution_blueprint(**deps):
             # Determine which executor to use.
             # Keep the default aligned with Excel execution so normal TestStep runs
             # also execute in visible Chrome unless UI explicitly selects another executor.
-            executor_type = request_data.get('executor_type', 'selenium').lower()
+            request_payload = request_data or {}
+            executor_type = str(request_payload.get('executor_type', 'selenium')).lower()
     
             # Determine if this is server execution (affects headless mode for Playwright)
-            is_server_execution = request_data.get('server_execution', False) if request_data else False
+            is_server_execution = bool(request_payload.get('server_execution', False))
             print(f"[EXECUTION_MODE] Server execution mode: {is_server_execution}")
     
             execution_id = str(uuid.uuid4())
@@ -3214,7 +3275,6 @@ def create_execution_blueprint(**deps):
     
         except Exception as e:
             print(f"[ERROR] Failed to start server execution: {str(e)}")
-            import traceback
             traceback.print_exc()
             return jsonify({'error': str(e)}), 500
     
@@ -3287,7 +3347,7 @@ def create_execution_blueprint(**deps):
             socketio.emit('session_stopped', {
                 'session_id': session_id,
                 'message': 'Remote viewing session stopped'
-            }, room=session_id)
+            }, to=session_id)
     
             # Clean up session after a delay
             def cleanup_session():
@@ -3438,7 +3498,7 @@ def create_execution_blueprint(**deps):
         """Handle viewer joining a remote viewing session"""
         try:
             session_id = data.get('session_id')
-            viewer_id = data.get('viewer_id', request.sid)
+            viewer_id = data.get('viewer_id') or _get_request_sid() or ''
     
             if session_id not in remote_viewing_sessions:
                 emit('error', {'message': 'Session not found'})
@@ -3454,7 +3514,7 @@ def create_execution_blueprint(**deps):
             emit('viewer_joined', {
                 'viewer_id': viewer_id,
                 'viewer_count': len(session.viewers)
-            }, room=session_id)
+            }, to=session_id)
     
             # Send current session status to the new viewer
             emit('session_status', session.to_dict())
@@ -3468,7 +3528,7 @@ def create_execution_blueprint(**deps):
         """Handle viewer leaving a remote viewing session"""
         try:
             session_id = data.get('session_id')
-            viewer_id = data.get('viewer_id', request.sid)
+            viewer_id = data.get('viewer_id') or _get_request_sid() or ''
     
             if session_id in remote_viewing_sessions:
                 session = remote_viewing_sessions[session_id]
@@ -3481,7 +3541,7 @@ def create_execution_blueprint(**deps):
                 emit('viewer_left', {
                     'viewer_id': viewer_id,
                     'viewer_count': len(session.viewers)
-                }, room=session_id)
+                }, to=session_id)
     
                 # If no viewers left, consider stopping the session
                 if len(session.viewers) == 0:
@@ -3510,7 +3570,7 @@ def create_execution_blueprint(**deps):
             session.testcase_name = testcase_name
     
             # Emit status update to all viewers
-            emit('session_status_update', session.to_dict(), room=session_id)
+            emit('session_status_update', session.to_dict(), to=session_id)
     
             # Start test execution in a separate thread
             def execute_test():
@@ -3571,7 +3631,7 @@ def create_execution_blueprint(**deps):
                     conn.close()
     
                     if not test_steps:
-                        emit('execution_error', {'message': 'No test steps found'}, room=session_id)
+                        emit('execution_error', {'message': 'No test steps found'}, to=session_id)
                         return
     
                     session.total_steps = len(test_steps)
@@ -3595,7 +3655,7 @@ def create_execution_blueprint(**deps):
                             'step_number': i,
                             'description': step.get('test_step_description', ''),
                             'total_steps': session.total_steps
-                        }, room=session_id)
+                        }, to=session_id)
     
                         try:
                             # Execute the step (this would need modification to the executor)
@@ -3608,14 +3668,14 @@ def create_execution_blueprint(**deps):
                                 'status': 'PASS',
                                 'description': step.get('test_step_description', ''),
                                 'execution_time': '2.0s'
-                            }, room=session_id)
+                            }, to=session_id)
     
                         except Exception as e:
                             emit('step_failed', {
                                 'step_number': i,
                                 'error': str(e),
                                 'description': step.get('test_step_description', '')
-                            }, room=session_id)
+                            }, to=session_id)
                             break
     
                     # Emit test completion
@@ -3624,7 +3684,7 @@ def create_execution_blueprint(**deps):
                         'total_steps': session.total_steps,
                         'passed_steps': session.total_steps,
                         'failed_steps': 0
-                    }, room=session_id)
+                    }, to=session_id)
     
                     # Close browser
                     try:
@@ -3636,7 +3696,7 @@ def create_execution_blueprint(**deps):
     
                 except Exception as e:
                     print(f"[REMOTE_EXEC_ERROR] Test execution failed: {str(e)}")
-                    emit('execution_error', {'message': str(e)}, room=session_id)
+                    emit('execution_error', {'message': str(e)}, to=session_id)
                     session.status = 'error'
     
             # Start execution thread
@@ -3731,7 +3791,6 @@ def create_execution_blueprint(**deps):
     
         except Exception as e:
             print(f"[ERROR] Execute with Excel values failed: {str(e)}")
-            import traceback
             traceback.print_exc()
             return jsonify({'error': str(e)}), 500
     
@@ -3774,9 +3833,10 @@ def create_execution_blueprint(**deps):
                 WHERE tc.name = ?
             """
             metadata_params = [testcase_name]
+            actor_email = _get_actor_email(actor)
             if not _is_admin(actor):
                 metadata_query += " AND tc.owner_email = ?"
-                metadata_params.append(actor.email)
+                metadata_params.append(actor_email or "")
             cursor.execute(metadata_query, metadata_params)
 
             metadata = cursor.fetchone()
@@ -3895,9 +3955,10 @@ def create_execution_blueprint(**deps):
                 WHERE tc.name = ?
             """
             testcase_info_params = [testcase_name]
+            actor_email = _get_actor_email(actor)
             if not _is_admin(actor):
                 testcase_info_query += " AND tc.owner_email = ?"
-                testcase_info_params.append(actor.email)
+                testcase_info_params.append(actor_email or "")
             cursor.execute(testcase_info_query, testcase_info_params)
     
             testcase_info = cursor.fetchone()
@@ -3933,7 +3994,8 @@ def create_execution_blueprint(**deps):
             conn.close()
     
             # Determine which executor to use
-            executor_type = request_data.get('executor_type', 'selenium').lower()
+            request_payload = request_data or {}
+            executor_type = str(request_payload.get('executor_type', 'selenium')).lower()
     
             # Prepare metadata to pass to executor
             test_metadata = {
@@ -4076,7 +4138,6 @@ def create_execution_blueprint(**deps):
     
         except Exception as e:
             print(f"[ERROR] Excel single test execution failed: {str(e)}")
-            import traceback
             traceback.print_exc()
             return {'success': False, 'error': str(e), 'testcase_name': testcase_name}
     
