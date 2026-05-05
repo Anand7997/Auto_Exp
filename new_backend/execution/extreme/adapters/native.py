@@ -224,13 +224,72 @@ class NativeExecutorAdapter(BaseExecutorAdapter):
                 input_service.click(element)
                 data["clicked_for_select"] = selector
                 return data, artifacts
-            element.select_option(label=values_str if values_str else None,
-                                  value=values_str if values_str else None)
-            data["selected"] = values_str
+            # Use native <select> API when the element is a real select tag.
+            # For custom dropdowns (React/Vue autocomplete etc.) we must click
+            # to open the menu, type the value to filter, then click the
+            # first matching suggestion — the native select_option() silently
+            # does nothing on custom components.
+            tag = (element.tag_name or "").lower()
+            if tag == "select":
+                element.select_option(label=values_str, value=values_str)
+                data["selected"] = values_str
+            else:
+                # Custom dropdown: click to open, type to filter, pick suggestion
+                import time as _time
+                input_service.click(element)
+                _time.sleep(0.25)  # allow dropdown/autocomplete to open
+                # Clear and type value to trigger autocomplete filtering
+                element.set_value(values_str)
+                _time.sleep(0.35)  # allow suggestions to render
+                # Try common suggestion container selectors (generic + ARIA)
+                _suggestion_xpaths = [
+                    "//*[contains(@class,'suggestion') or contains(@class,'autocomplete') "
+                    "or contains(@class,'dropdown-item') or contains(@class,'option')]"
+                    "[normalize-space()!=''][1]",
+                    "//*[@role='option'][1]",
+                    "//*[@role='listbox']//*[1]",
+                    "//li[not(@disabled)][1]",
+                    "//ul[contains(@class,'list')]//li[1]",
+                ]
+                suggestion = None
+                for _xpath in _suggestion_xpaths:
+                    suggestion = wait_service.wait_for_selector(_xpath, timeout=2.0, visible=True)
+                    if suggestion is not None:
+                        break
+                if suggestion is not None:
+                    input_service.click(suggestion)
+                    data["selected_suggestion"] = values_str
+                else:
+                    # Last resort: just press Enter and hope the first match is selected
+                    input_service.press_key("Enter")
+                    data["selected_via_enter"] = values_str
+                data["selected"] = values_str
 
         elif operation in {"SELECT_COUNT", "INCREMENT", "DECREMENT"}:
-            element = self._require_element(dom, selector)
-            input_service.click(element)
+            # For numeric steppers (e.g. passenger counts on flight-search sites) we
+            # look for a sibling +/- button and click it the required number of times.
+            # If no stepper button is found we fall back to a single click on the
+            # container so behaviour matches the previous default.
+            import time as _time
+            target_count = int(values_str) if values_str and values_str.isdigit() else 1
+            is_decrement = operation == "DECREMENT"
+
+            # Try to find the increment/decrement button near the selector
+            btn_xpath = (
+                f"({selector})/following-sibling::*[contains(@aria-label,'{'decrease' if is_decrement else 'increase'}') "
+                f"or contains(@class,'{'minus' if is_decrement else 'plus'}') "
+                f"or contains(@class,'{'decrement' if is_decrement else 'increment'}') "
+                f"or text()='{'−' if is_decrement else '+'}' or text()='{'-' if is_decrement else '+'}'][1]"
+            )
+            stepper = dom.query_selector(btn_xpath)
+            if stepper is None:
+                # Fallback: click the element itself once
+                element = self._require_element(dom, selector)
+                input_service.click(element)
+            else:
+                for _ in range(target_count):
+                    input_service.click(stepper)
+                    _time.sleep(0.1)
             data["count_action"] = operation
             data["target_count"] = values_str
 
@@ -310,30 +369,7 @@ class NativeExecutorAdapter(BaseExecutorAdapter):
             if selector and target_selector:
                 source = self._require_element(dom, selector)
                 target = self._require_element(dom, target_selector)
-                src_pt = source.get_center_point()
-                tgt_pt = target.get_center_point()
-                if src_pt and tgt_pt:
-                    sx, sy = src_pt
-                    tx, ty = tgt_pt
-                    cdp_session = runtime.session  # type: ignore[union-attr]
-                    cdp_session.send("Input.dispatchMouseEvent", {
-                        "type": "mouseMoved", "x": sx, "y": sy, "button": "left",
-                    })
-                    cdp_session.send("Input.dispatchMouseEvent", {
-                        "type": "mousePressed", "x": sx, "y": sy, "button": "left", "clickCount": 1,
-                    })
-                    # Smooth drag in steps
-                    steps = 10
-                    for i in range(1, steps + 1):
-                        ix = sx + (tx - sx) * i / steps
-                        iy = sy + (ty - sy) * i / steps
-                        cdp_session.send("Input.dispatchMouseEvent", {
-                            "type": "mouseMoved", "x": ix, "y": iy, "button": "left",
-                        })
-                        time.sleep(0.02)
-                    cdp_session.send("Input.dispatchMouseEvent", {
-                        "type": "mouseReleased", "x": tx, "y": ty, "button": "left", "clickCount": 1,
-                    })
+                input_service.drag_and_drop(source, target)
             data["dragged"] = selector
             data["dropped_on"] = target_selector
 

@@ -168,6 +168,8 @@ class CDPClient:
             self._pending[msg_id] = None
             self._pending_events[msg_id] = event
 
+        if self._ws is None:
+            raise RuntimeError("[EXTREME_CDP] WebSocket disconnected before send")
         self._ws.send(json.dumps(payload))
 
         if not event.wait(timeout=timeout):

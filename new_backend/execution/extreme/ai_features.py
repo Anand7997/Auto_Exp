@@ -156,10 +156,12 @@ class ExtremeAIFeatures:
             category = "assertion"
 
         # D2: Enrich triage with trace context
-        normalized_trace = trace or []
-        if isinstance(normalized_trace, dict):
-            normalized_trace = [normalized_trace]
-        elif not isinstance(normalized_trace, list):
+        _raw_trace = trace or []
+        if isinstance(_raw_trace, dict):
+            normalized_trace: list[dict[str, Any]] = [_raw_trace]
+        elif isinstance(_raw_trace, list):
+            normalized_trace = [item for item in _raw_trace if isinstance(item, dict)]
+        else:
             normalized_trace = []
 
         trace_summary = self._summarize_trace(normalized_trace)
@@ -547,7 +549,7 @@ Return JSON:
 
         confidence = parsed.get("confidence")
         try:
-            confidence_value = max(0.0, min(1.0, float(confidence)))
+            confidence_value = max(0.0, min(1.0, float(confidence if confidence is not None else 0.5)))
         except Exception:
             confidence_value = 0.5
 

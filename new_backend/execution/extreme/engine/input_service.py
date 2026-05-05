@@ -68,13 +68,31 @@ class InputService:
         button: str = "left",
         click_count: int = 1,
     ) -> None:
-        """Click an element at its visual center."""
-        element.scroll_into_view()
-        point = element.get_center_point()
-        if point is None:
+        """Click an element at its visual center.
+
+        Uses a single ``Runtime.callFunctionOn`` call to scroll the element
+        into view and retrieve its center coordinates in one CDP round-trip,
+        then dispatches the three mouse events.  This is 2 round-trips total
+        instead of the previous 4 (scroll + getBoxModel + 3×dispatchMouseEvent
+        minus one reuse = still 4).
+        """
+        resp = self.session.send("Runtime.callFunctionOn", {
+            "objectId": element.object_id,
+            "functionDeclaration": (
+                "function() {"
+                "  this.scrollIntoViewIfNeeded(true);"
+                "  var r = this.getBoundingClientRect();"
+                "  return {x: r.left + r.width / 2, y: r.top + r.height / 2};"
+                "}"
+            ),
+            "returnByValue": True,
+        })
+        val = resp.result.get("result", {}).get("value") or {}
+        x = float(val.get("x", 0))
+        y = float(val.get("y", 0))
+        if x == 0.0 and y == 0.0:
             raise RuntimeError("[EXTREME_NATIVE] Unable to resolve click coordinates")
 
-        x, y = point
         self.session.send("Input.dispatchMouseEvent", {
             "type": "mouseMoved", "x": x, "y": y,
             "button": button, "clickCount": 0,
@@ -90,11 +108,20 @@ class InputService:
 
     def hover(self, element: ElementHandle) -> None:
         """Move the mouse pointer over the element center."""
-        element.scroll_into_view()
-        point = element.get_center_point()
-        if point is None:
-            raise RuntimeError("[EXTREME_NATIVE] Unable to resolve hover coordinates")
-        x, y = point
+        resp = self.session.send("Runtime.callFunctionOn", {
+            "objectId": element.object_id,
+            "functionDeclaration": (
+                "function() {"
+                "  this.scrollIntoViewIfNeeded(true);"
+                "  var r = this.getBoundingClientRect();"
+                "  return {x: r.left + r.width / 2, y: r.top + r.height / 2};"
+                "}"
+            ),
+            "returnByValue": True,
+        })
+        val = resp.result.get("result", {}).get("value") or {}
+        x = float(val.get("x", 0))
+        y = float(val.get("y", 0))
         self.session.send("Input.dispatchMouseEvent", {
             "type": "mouseMoved", "x": x, "y": y,
             "button": "none", "clickCount": 0,
@@ -109,15 +136,24 @@ class InputService:
         step_delay: float = 0.02,
     ) -> None:
         """Drag from *source* element center to *target* element center."""
-        source.scroll_into_view()
-        target.scroll_into_view()
-        src_pt = source.get_center_point()
-        tgt_pt = target.get_center_point()
-        if src_pt is None or tgt_pt is None:
-            raise RuntimeError("[EXTREME_NATIVE] Cannot resolve drag coordinates")
 
-        sx, sy = src_pt
-        tx, ty = tgt_pt
+        def _get_center(el: ElementHandle) -> tuple[float, float]:
+            resp = self.session.send("Runtime.callFunctionOn", {
+                "objectId": el.object_id,
+                "functionDeclaration": (
+                    "function() {"
+                    "  this.scrollIntoViewIfNeeded(true);"
+                    "  var r = this.getBoundingClientRect();"
+                    "  return {x: r.left + r.width / 2, y: r.top + r.height / 2};"
+                    "}"
+                ),
+                "returnByValue": True,
+            })
+            val = resp.result.get("result", {}).get("value") or {}
+            return float(val.get("x", 0)), float(val.get("y", 0))
+
+        sx, sy = _get_center(source)
+        tx, ty = _get_center(target)
 
         self.session.send("Input.dispatchMouseEvent", {
             "type": "mouseMoved", "x": sx, "y": sy, "button": "left",

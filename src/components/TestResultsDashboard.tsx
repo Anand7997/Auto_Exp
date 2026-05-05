@@ -307,11 +307,64 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
     const singleResultManagedFallback = testResults.length === 1 ? effectiveManagedRun : null;
 
     const handleExportResults = () => {
+        if (testResults.length === 0) {
+            toast({
+                title: "No Data",
+                description: "There are no test results to export.",
+                variant: "destructive",
+            });
+            return;
+        }
+
+        const escapeCell = (value: unknown): string => {
+            const str = value === null || value === undefined ? '' : String(value);
+            if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+                return `"${str.replace(/"/g, '""')}"`;
+            }
+            return str;
+        };
+
+        const headers = [
+            'Result ID', 'Test Case Name', 'TC ID', 'Test Mode', 'Status',
+            'Total Steps', 'Passed Steps', 'Failed Steps', 'Execution Time',
+            'Executor Type', 'Execution Date', 'Error Message',
+            'Username', 'Agent Pool', 'Environment Profile',
+        ];
+
+        const rows = testResults.map(r => [
+            escapeCell(r.result_id),
+            escapeCell(r.testcase_name),
+            escapeCell(r.tc_id),
+            escapeCell(r.test_mode),
+            escapeCell(r.status),
+            escapeCell(r.total_steps),
+            escapeCell(r.passed_steps),
+            escapeCell(r.failed_steps),
+            escapeCell(r.execution_time),
+            escapeCell(r.executor_type),
+            escapeCell(r.execution_date),
+            escapeCell(r.error_message),
+            escapeCell(r.username),
+            escapeCell(r.agent_pool),
+            escapeCell(r.environment_profile),
+        ]);
+
+        const csvContent = [headers.join(','), ...rows.map(row => row.join(','))].join('\n');
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        const safeName = (selectedTestCase?.name || 'results').replace(/[^a-zA-Z0-9_-]/g, '_');
+        link.download = `${safeName}_results_${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+
         toast({
-            title: "Export Started",
-            description: "Test results are being exported to CSV...",
+            title: "Export Complete",
+            description: `${testResults.length} result(s) exported to CSV.`,
         });
-        // TODO: Implement actual export functionality
     };
 
     const handleRerunTests = async () => {

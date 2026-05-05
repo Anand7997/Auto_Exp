@@ -309,6 +309,103 @@ def test_implement_solution_applies_confirmed_preview_and_creates_backup(monkeyp
         shutil.rmtree(backup_root.parent, ignore_errors=True)
 
 
+def test_implement_solution_rebuilds_preview_when_cached_preview_is_missing(monkeypatch):
+    from ai import debugging_analysis_service as service
+
+    preview_cursor = ScriptedCursor(
+        [
+            {
+                "contains": "FROM TestCases WHERE testcase_id = ?",
+                "params": ["TC_LOGIN_001"],
+                "fetchone": (101, "TC_LOGIN_001", "Login smoke"),
+            },
+            {
+                "contains": "FROM pages WHERE page_name = ? AND object_name = ?",
+                "params": ["LoginPage", "email_input"],
+                "fetchall": [(88, "LoginPage", "email_input", "//old-email")],
+            },
+            {
+                "contains": "FROM [dbo].[TestSteps]",
+                "params": ["email_input", "LoginPage", "//input[@name='email']"],
+                "fetchall": [(990, 202, 5, "//legacy-email", "email_input", "LoginPage")],
+            },
+        ]
+    )
+    apply_cursor = ScriptedCursor(
+        [
+            {
+                "contains": "UPDATE [dbo].[TestSteps]",
+                "params": ["//input[@name='email']", "input", "", "", 12],
+                "rowcount": 1,
+            },
+            {
+                "contains": "UPDATE pages SET xpath = ?, updated_at = GETUTCDATE() WHERE id = ?",
+                "params": ["//input[@name='email']", 88],
+                "rowcount": 1,
+            },
+            {
+                "contains": "UPDATE [dbo].[TestSteps] SET xpath = ? WHERE id = ?",
+                "params": ["//input[@name='email']", 990],
+                "rowcount": 1,
+            },
+        ]
+    )
+    preview_conn = FakeConnection(preview_cursor)
+    apply_conn = FakeConnection(apply_cursor)
+    connections = [preview_conn, apply_conn]
+    backup_root = Path.cwd() / ".pytest_debug_backups_case_rebuild" / ".debug_fix_backups"
+    backup_root.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        monkeypatch.setattr(service, "DEBUG_BACKUP_ROOT", backup_root)
+        monkeypatch.setattr(service, "get_db_connection", lambda **kwargs: connections.pop(0))
+        monkeypatch.setattr(
+            service,
+            "fetch_teststeps_for_testcase",
+            lambda cur, testcase_id: [
+                {
+                    "id": 12,
+                    "step_no": 2,
+                    "xpath": "//old-email",
+                    "action_type": "input",
+                    "values": "",
+                    "expected_result": "",
+                    "page": "LoginPage",
+                    "element_name": "email_input",
+                }
+            ],
+        )
+        monkeypatch.setattr(service, "_build_file_patch_operations", lambda **kwargs: [])
+        service._PREVIEW_CACHE.clear()
+
+        result = service.implement_solution(
+            testcase_id="TC_LOGIN_001",
+            solution_id="ai_heal_123",
+            implementation_data={
+                "step_no": 2,
+                "new_xpath": "//input[@name='email']",
+                "new_action_type": "input",
+                "new_value": "",
+                "new_expected_result": "",
+                "page_name": "LoginPage",
+                "element_name": "email_input",
+            },
+            preview_id="missing-preview-id",
+            confirm=True,
+            applied_by="tester@example.com",
+        )
+
+        assert result["success"] is True
+        assert result["preview_rebuilt"] is True
+        assert result["preview_id"] != "missing-preview-id"
+        assert len(result["changes_applied"]) == 3
+        assert apply_conn.committed is True
+        assert preview_conn.closed is True
+        assert apply_conn.closed is True
+    finally:
+        shutil.rmtree(backup_root.parent, ignore_errors=True)
+
+
 def test_implement_solution_falls_back_to_result_context_when_testcase_identifier_is_wrong(monkeypatch):
     from ai import debugging_analysis_service as service
 

@@ -561,17 +561,50 @@ const TestConfigDashboard: React.FC<TestConfigDashboardProps> = ({
     }
 
     try {
-      // TODO: Save to database table
+      setIsLoading(true);
+      const projectName = selectedProject?.name || selectedProject?.project_name || '';
+      const moduleName = selectedModule?.name || selectedModule?.module_name || '';
+      const tcName = selectedTestCase?.name || '';
+
+      const response = await fetch(buildApiUrl(`/api/teststeps/${encodeURIComponent(tcName)}/bulk`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clear_existing: true,
+          project_name: projectName,
+          module_name: moduleName,
+          steps: testSteps.map((step, idx) => ({
+            tc_id: step.tc_id || tcName,
+            step_no: idx + 1,
+            test_step_description: step.test_step_description || '',
+            element_name: step.element_name || '',
+            action_type: step.action_type || 'CLICK',
+            xpath: step.xpath || '',
+            values: step.values || '',
+            project_name: projectName,
+            module_name: moduleName,
+          })),
+        }),
+      });
+
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.error || `Server error ${response.status}`);
+      }
+
       toast({
         title: "Success",
-        description: `Configuration saved to the ${selectedTestCase.name} automation table.`,
+        description: `${testSteps.length} step(s) saved to "${tcName}".`,
       });
-    } catch (error) {
+      if (onSave) onSave();
+    } catch (error: any) {
       toast({
         title: "Error",
-        description: "Failed to save configuration",
+        description: error?.message || "Failed to save configuration",
         variant: "destructive"
       });
+    } finally {
+      setIsLoading(false);
     }
   };
 

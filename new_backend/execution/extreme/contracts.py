@@ -159,7 +159,12 @@ class CommandResult:
             "metadata": self.metadata,
         }
         if self.error is not None:
-            payload["error"] = asdict(self.error) if hasattr(self.error, "__dataclass_fields__") else self.error
+            from dataclasses import fields as _dc_fields
+            try:
+                _dc_fields(self.error)  # type: ignore[arg-type]
+                payload["error"] = asdict(self.error)  # type: ignore[arg-type]
+            except TypeError:
+                payload["error"] = self.error
         if self.selector_resolution is not None:
             payload["selector_resolution"] = self._serialize_selector_resolution(self.selector_resolution)
         return payload

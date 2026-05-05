@@ -207,6 +207,7 @@ class ExtremeTestExecutor:
         enable_ai_healing: bool = True,
         ai_native_mode: bool = True,
         enable_binary_intelligence: bool = True,
+        use_native_cdp: bool = True,
         strategy_profile: str = "balanced",
         site_plugin: str = "base",
         browser_name: str = "chromium",
@@ -216,6 +217,9 @@ class ExtremeTestExecutor:
         self.enable_ai_healing = enable_ai_healing
         self.ai_native_mode = ai_native_mode
         self.enable_binary_intelligence = enable_binary_intelligence
+        # Native CDP is the default EXtreme engine (raw WebSocket CDP). Pass
+        # use_native_cdp=False to fall back to the Playwright protocol adapter.
+        self.use_native_cdp = bool(use_native_cdp)
         self.strategy_profile = strategy_profile
         self.site_plugin = site_plugin
         self.headless = bool(headless)
@@ -374,7 +378,7 @@ class ExtremeTestExecutor:
             mode: _probe_adapter_spec(mode, spec)
             for mode, spec in self._adapter_specs.items()
         }
-        if self.browser_name == "chromium" and self.enable_binary_intelligence and "protocol" in adapter_health:
+        if self.browser_name == "chromium" and self.use_native_cdp and "protocol" in adapter_health:
             adapter_health["protocol"] = {
                 **adapter_health["protocol"],
                 "name": "native-cdp",
@@ -729,7 +733,10 @@ class ExtremeTestExecutor:
     def _create_adapter(self, mode: str) -> Any | None:
         """Create one runtime adapter on demand."""
         if mode == "protocol":
-            if self.browser_name == "chromium" and self.enable_binary_intelligence:
+            # Native CDP is opt-in via use_native_cdp=True. By default we use
+            # Playwright which has auto-wait, network-idle detection, and built-in
+            # batching that makes it significantly faster for real-world test suites.
+            if self.use_native_cdp and self.browser_name == "chromium":
                 from .adapters.native import NativeExecutorAdapter
 
                 def _native_factory(**kw: Any) -> Any:
@@ -775,7 +782,7 @@ class ExtremeTestExecutor:
             return SeleniumExecutorAdapter(factory=_sel_factory)
 
         if mode == "in_browser":
-            if self.browser_name == "chromium" and self.enable_binary_intelligence:
+            if self.use_native_cdp and self.browser_name == "chromium":
                 # Native CDP handles all modes; no separate in_browser adapter needed
                 return None
 

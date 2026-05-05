@@ -234,10 +234,10 @@ class DOMService:
             el = self.query_selector(selector)
             if el is not None:
                 if visible and not el.is_visible():
-                    time.sleep(0.2)
+                    time.sleep(0.1)
                     continue
                 return el
-            time.sleep(0.2)
+            time.sleep(0.1)
         return None
 
     def get_document_title(self) -> str:

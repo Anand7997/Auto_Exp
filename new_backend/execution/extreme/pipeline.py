@@ -154,12 +154,10 @@ class ExtremeCommandPipeline:
             error_message = ""
             if not success and command_result.error is not None:
                 err = command_result.error
-                if hasattr(err, "error_message"):
-                    error_message = err.error_message
-                elif isinstance(err, dict):
-                    error_message = err.get("message", str(err))
+                if isinstance(err, dict):
+                    error_message = err.get("error_message") or err.get("message") or str(err)
                 else:
-                    error_message = str(err)
+                    error_message = getattr(err, "error_message", None) or str(err)
             operation_artifacts = list(command_result.artifacts or [])
             operation_data = command_result.data or {}
 
@@ -231,7 +229,7 @@ class ExtremeCommandPipeline:
                 command=command,
                 selector_resolution=selector_resolution,
                 error_message=error_message,
-                trace=trace.__dict__,
+                trace=[trace.__dict__],
                 selector_history=selector_history,
             )
 

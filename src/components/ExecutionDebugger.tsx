@@ -58,6 +58,14 @@ interface ExecutionDebuggerProps {
 }
 
 type LogSeverityFilter = 'all' | 'info' | 'warn' | 'error' | 'debug';
+type ImplementationTaskState = 'pending' | 'in_progress' | 'complete';
+
+interface ImplementationTask {
+  id: string;
+  label: string;
+  detail: string;
+  patchId?: string;
+}
 
 const LOG_SEVERITY_OPTIONS: LogSeverityFilter[] = ['all', 'error', 'warn', 'info', 'debug'];
 
@@ -242,6 +250,83 @@ function getSolutionPriority(solution: Solution): number {
   return 3;
 }
 
+function formatPatchTaskLabel(kind?: string, path?: string): string {
+  const target = path || 'target';
+  switch (kind) {
+    case 'db_step_update':
+      return `Update failed step record in ${target}`;
+    case 'db_page_object_update':
+      return `Sync governed page object in ${target}`;
+    case 'db_linked_step_xpath_sync':
+      return `Propagate linked step locator updates in ${target}`;
+    case 'source_file_replace':
+      return `Patch source locator usage in ${target}`;
+    default:
+      return `Apply planned change in ${target}`;
+  }
+}
+
+function buildImplementationTasks(
+  preview?: PreviewFixResponse,
+  solution?: Solution | null,
+  flaw?: Flaw | null,
+): ImplementationTask[] {
+  const stepLabel = flaw?.step_no ? `Step ${flaw.step_no}` : 'selected step';
+  const tasks: ImplementationTask[] = [
+    {
+      id: 'scope',
+      label: `Validate ${stepLabel} implementation scope`,
+      detail: `Review ${solution?.title || 'the selected fix'} and confirm the affected files and records.`,
+    },
+    {
+      id: 'backup',
+      label: 'Create rollback checkpoint',
+      detail: 'Prepare the backup manifest before any code or database updates are written.',
+    },
+  ];
+
+  for (const patch of preview?.patches || []) {
+    tasks.push({
+      id: `patch-${patch.operation_id}`,
+      label: formatPatchTaskLabel(patch.kind, patch.path),
+      detail: patch.summary,
+      patchId: patch.operation_id,
+    });
+  }
+
+  tasks.push({
+    id: 'finalize',
+    label: 'Finalize implementation metadata',
+    detail: 'Store the backup reference and leave the failed-step rerun path ready for verification.',
+  });
+
+  return tasks;
+}
+
+function getImplementationTaskState(
+  index: number,
+  cursor: number,
+  isApplying: boolean,
+  isApplied: boolean,
+): ImplementationTaskState {
+  if (isApplied) {
+    return 'complete';
+  }
+  if (isApplying) {
+    if (index < cursor) {
+      return 'complete';
+    }
+    if (index === cursor) {
+      return 'in_progress';
+    }
+    return 'pending';
+  }
+  if (cursor > 0 && index < cursor) {
+    return 'complete';
+  }
+  return 'pending';
+}
+
 const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
   const { toast } = useToast();
 
@@ -268,6 +353,9 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
   const [rerunByFlawId, setRerunByFlawId] = useState<Record<string, RerunStepResponse>>({});
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [previewModalSolutionId, setPreviewModalSolutionId] = useState<string | null>(null);
+  const [selectedPreviewPatchId, setSelectedPreviewPatchId] = useState<string | null>(null);
+  const [implementationTaskCursor, setImplementationTaskCursor] = useState(-1);
+  const [implementationError, setImplementationError] = useState<string | null>(null);
   const [loadingExecutions, setLoadingExecutions] = useState(false);
   const [loadingDiagnostics, setLoadingDiagnostics] = useState(false);
   const [loadingSolutions, setLoadingSolutions] = useState(false);
@@ -292,12 +380,21 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
   const currentPreview = selectedSolution ? previewBySolutionId[selectedSolution.solution_id] : undefined;
   const currentRerun = selectedFlaw ? rerunByFlawId[selectedFlaw.flaw_id] : undefined;
   const highlightedLogIds = new Set(selectedFlaw?.log_line_ids || []);
+  // Prefer solutions that have a concrete auto-applicable fix payload; fall back
+  // to any solution with analysis content so the consensus card always has
+  // something to delegate to.
   const providerImplementationCandidates = ['openai', 'anthropic']
-    .map((provider) =>
-      solutions
+    .map((provider) => {
+      const providerSolutions = solutions
         .filter((solution) => solution.provider === provider && solution.can_implement)
-        .sort((left, right) => getSolutionPriority(left) - getSolutionPriority(right))[0] ?? null,
-    )
+        .sort((left, right) => getSolutionPriority(left) - getSolutionPriority(right));
+      // Prefer a concrete-fix solution; fall back to any analysis solution
+      return (
+        providerSolutions.find((s) => s.has_concrete_fix) ??
+        providerSolutions[0] ??
+        null
+      );
+    })
     .filter((solution): solution is Solution => Boolean(solution));
   const recommendedProvider = consensusSolution?.recommended_provider ?? null;
   const highlyRecommendedSolution =
@@ -310,6 +407,20 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
         solution.solution_id !== highlyRecommendedSolution?.solution_id &&
         solution.provider !== highlyRecommendedSolution?.provider,
     ) ?? null;
+  const previewModalSolution = solutions.find((solution) => solution.solution_id === previewModalSolutionId) ?? null;
+  const previewModalFlaw = selectedFlaw;
+  const previewModalData = previewModalSolution ? previewBySolutionId[previewModalSolution.solution_id] : undefined;
+  const previewModalTasks = buildImplementationTasks(previewModalData, previewModalSolution, previewModalFlaw);
+  const selectedPreviewPatch =
+    previewModalData?.patches?.find((patch) => patch.operation_id === selectedPreviewPatchId) ??
+    previewModalData?.patches?.[0] ??
+    null;
+  const appliedPreviewFix = previewModalSolution ? appliedFixes[previewModalSolution.solution_id] : undefined;
+  const isApplyingPreview = Boolean(previewModalSolutionId && applyingSolutionId === previewModalSolutionId);
+  const completedPreviewTaskCount = previewModalTasks.filter((_, index) =>
+    getImplementationTaskState(index, implementationTaskCursor, isApplyingPreview, Boolean(appliedPreviewFix)) === 'complete',
+  ).length;
+  const previewImplementationStatus = appliedPreviewFix ? 'Applied' : isApplyingPreview ? 'Applying' : 'Ready';
 
   const loadExecutions = useCallback(
     async ({ silent = false }: { silent?: boolean } = {}) => {
@@ -508,7 +619,10 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
   }, [loadSolutions, selectedFlawId]);
 
   useEffect(() => {
-    if (!selectedSolution || !selectedFlaw || !selectedSolution.can_implement) {
+    // Only auto-fetch the diff preview for solutions that have a concrete
+    // auto-applicable fix payload (new_xpath / new_action_type / etc.).
+    // Analysis-only solutions have nothing to diff-preview.
+    if (!selectedSolution || !selectedFlaw || !selectedSolution.has_concrete_fix) {
       return;
     }
     if (previewBySolutionId[selectedSolution.solution_id] || previewingSolutionId === selectedSolution.solution_id) {
@@ -516,6 +630,46 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
     }
     void ensurePreview(selectedSolution, selectedFlaw);
   }, [ensurePreview, previewBySolutionId, previewingSolutionId, selectedFlaw, selectedSolution]);
+
+  useEffect(() => {
+    if (!previewModalSolutionId) {
+      setSelectedPreviewPatchId(null);
+      setImplementationTaskCursor(-1);
+      setImplementationError(null);
+      return;
+    }
+    setSelectedPreviewPatchId((current) => {
+      const patches = previewModalData?.patches || [];
+      if (current && patches.some((patch) => patch.operation_id === current)) {
+        return current;
+      }
+      return patches[0]?.operation_id ?? null;
+    });
+    setImplementationTaskCursor(appliedPreviewFix ? Math.max(previewModalTasks.length - 1, 0) : -1);
+    setImplementationError(null);
+  }, [
+    appliedPreviewFix,
+    previewModalData?.preview_id,
+    previewModalSolutionId,
+    previewModalTasks.length,
+  ]);
+
+  useEffect(() => {
+    if (!isApplyingPreview || appliedPreviewFix || previewModalTasks.length === 0) {
+      return;
+    }
+
+    setImplementationTaskCursor((current) => (current < 0 ? 0 : current));
+    const lastAnimatedIndex = Math.max(previewModalTasks.length - 2, 0);
+    const interval = window.setInterval(() => {
+      setImplementationTaskCursor((current) => {
+        const normalized = current < 0 ? 0 : current;
+        return normalized >= lastAnimatedIndex ? normalized : normalized + 1;
+      });
+    }, 900);
+
+    return () => window.clearInterval(interval);
+  }, [appliedPreviewFix, isApplyingPreview, previewModalTasks.length]);
 
   useEffect(() => {
     if (!autoRefresh) {
@@ -569,17 +723,44 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
 
   const handleSolutionSelect = async (solution: Solution) => {
     setSelectedSolutionId(solution.solution_id);
-    if (solution.can_implement) {
+    // Only eagerly fetch the diff preview when there is a concrete auto-applicable
+    // fix payload — analysis-only solutions have nothing to preview.
+    if (solution.has_concrete_fix) {
       await ensurePreview(solution, selectedFlaw);
     }
   };
 
   const openPreviewModal = async (solution: Solution) => {
-    const preview = solution.can_implement ? await ensurePreview(solution, selectedFlaw) : null;
-    if (solution.can_implement && (!preview || !preview.success || !preview.can_apply)) {
+    // Always select the solution so the inline analysis panel is visible
+    setSelectedSolutionId(solution.solution_id);
+
+    // If the solution has no concrete auto-applicable fix payload, show a
+    // helpful informational toast and let the user review the analysis inline
+    // instead of blocking with a destructive error.
+    if (!solution.has_concrete_fix) {
+      toast({
+        title: 'Analysis available — no auto-apply payload',
+        description:
+          'This suggestion provides root-cause analysis, a code snippet, and recommendations. ' +
+          'No XPath, action, value, or expected-result correction was returned, so the fix cannot be applied automatically. ' +
+          'Review the analysis and code snippet shown below and apply the change manually.',
+      });
       return;
     }
-    setSelectedSolutionId(solution.solution_id);
+
+    const preview = await ensurePreview(solution, selectedFlaw);
+    if (!preview || !preview.success) {
+      return;
+    }
+    if (!preview.can_apply) {
+      toast({
+        title: 'No changes to apply',
+        description:
+          preview?.error ||
+          'This fix did not produce any pending code or database changes for the selected failed step.',
+      });
+      return;
+    }
     setPreviewModalSolutionId(solution.solution_id);
   };
 
@@ -610,15 +791,20 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
     }
 
     setApplyingSolutionId(solution.solution_id);
+    setImplementationError(null);
+    setImplementationTaskCursor(0);
     try {
+      const implementationData = buildImplementationData(solution, selectedFlaw, selectedExecution);
       const result = await implementSolution({
         testcase_id: testcaseId,
         solution_id: solution.solution_id,
+        implementation_data: implementationData,
         preview_id: preview.preview_id,
         confirm: true,
       });
 
       if (!result.success) {
+        setImplementationError(result.error || 'The suggested changes could not be applied.');
         toast({
           title: 'Unable to apply fix',
           description: result.error || 'The suggested changes could not be applied.',
@@ -637,12 +823,13 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
           },
         }));
       }
-      setPreviewModalSolutionId(null);
+      setImplementationTaskCursor(Math.max(previewModalTasks.length - 1, 0));
       toast({
         title: 'Fix implemented',
         description: `${result.changes_applied?.length || 0} change(s) were applied with a rollback backup.`,
       });
     } catch (error: any) {
+      setImplementationError(error.message);
       toast({
         title: 'Implementation error',
         description: error.message,
@@ -765,10 +952,6 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
     }
     group.logs.push(log);
   }
-
-  const previewModalSolution = solutions.find((solution) => solution.solution_id === previewModalSolutionId) ?? null;
-  const previewModalFlaw = selectedFlaw;
-  const previewModalData = previewModalSolution ? previewBySolutionId[previewModalSolution.solution_id] : undefined;
 
   return (
     <div className="space-y-4 p-4 sm:p-6">
@@ -1438,32 +1621,41 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
                           {!isConsensus && (
                             <Button
                               size="sm"
+                              variant={solution.has_concrete_fix ? 'default' : 'outline'}
                               onClick={() => void openPreviewModal(solution)}
-                              disabled={!solution.can_implement || previewingSolutionId === solution.solution_id}
+                              disabled={previewingSolutionId === solution.solution_id}
                             >
                               {previewingSolutionId === solution.solution_id ? (
                                 <Loader2 className="mr-1 h-4 w-4 animate-spin" />
                               ) : (
                                 <Wrench className="mr-1 h-4 w-4" />
                               )}
-                              Implement Fix
+                              {solution.has_concrete_fix ? 'Implement Fix' : 'View Fix Details'}
                             </Button>
                           )}
 
                           {isConsensus && highlyRecommendedSolution && (
                             <Button
                               size="sm"
+                              variant={highlyRecommendedSolution.has_concrete_fix ? 'default' : 'outline'}
                               onClick={() => void openPreviewModal(highlyRecommendedSolution)}
-                              disabled={!highlyRecommendedSolution.can_implement || previewingSolutionId === highlyRecommendedSolution.solution_id}
+                              disabled={previewingSolutionId === highlyRecommendedSolution.solution_id}
                             >
                               {previewingSolutionId === highlyRecommendedSolution.solution_id ? (
                                 <Loader2 className="mr-1 h-4 w-4 animate-spin" />
                               ) : (
                                 <Wrench className="mr-1 h-4 w-4" />
                               )}
-                              {highlyRecommendedSolution.provider && highlyRecommendedSolution.provider !== 'consensus'
-                                ? `Implement Highly Recommended ${formatProviderLabel(highlyRecommendedSolution.provider)} Fix`
-                                : 'Implement Highly Recommended Fix'}
+                              {(() => {
+                                const providerLabel =
+                                  highlyRecommendedSolution.provider &&
+                                  highlyRecommendedSolution.provider !== 'consensus'
+                                    ? ` ${formatProviderLabel(highlyRecommendedSolution.provider)}`
+                                    : '';
+                                return highlyRecommendedSolution.has_concrete_fix
+                                  ? `Implement Highly Recommended${providerLabel} Fix`
+                                  : `View Highly Recommended${providerLabel} Analysis`;
+                              })()}
                             </Button>
                           )}
 
@@ -1472,7 +1664,7 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
                               size="sm"
                               variant="outline"
                               onClick={() => void openPreviewModal(secondOptionSolution)}
-                              disabled={!secondOptionSolution.can_implement || previewingSolutionId === secondOptionSolution.solution_id}
+                              disabled={previewingSolutionId === secondOptionSolution.solution_id}
                             >
                               {previewingSolutionId === secondOptionSolution.solution_id ? (
                                 <Loader2 className="mr-1 h-4 w-4 animate-spin" />
@@ -1480,8 +1672,8 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
                                 <Wrench className="mr-1 h-4 w-4" />
                               )}
                               {secondOptionSolution.provider
-                                ? `Preview 2nd Option: ${formatProviderLabel(secondOptionSolution.provider)}`
-                                : 'Preview 2nd Option'}
+                                ? `${secondOptionSolution.has_concrete_fix ? 'Preview' : 'View'} 2nd Option: ${formatProviderLabel(secondOptionSolution.provider)}`
+                                : `${secondOptionSolution.has_concrete_fix ? 'Preview' : 'View'} 2nd Option`}
                             </Button>
                           )}
 
@@ -1527,65 +1719,284 @@ const ExecutionDebugger: React.FC<ExecutionDebuggerProps> = ({ onBack }) => {
         </Card>
       </div>
 
-      <Dialog open={Boolean(previewModalSolutionId)} onOpenChange={(open) => !open && setPreviewModalSolutionId(null)}>
-        <DialogContent className="max-w-6xl">
+      <Dialog open={Boolean(previewModalSolutionId)} onOpenChange={(open) => !open && !isApplyingPreview && setPreviewModalSolutionId(null)}>
+        <DialogContent className="w-[94vw] max-w-7xl">
           <DialogHeader>
-            <DialogTitle>Review diff preview before applying</DialogTitle>
+            <DialogTitle>Implementation workspace</DialogTitle>
             <DialogDescription>
-              This modal shows every file and database patch the debugger is ready to apply. Nothing is written until you confirm.
+              Review the exact patch plan, then watch the implementation checklist complete as the debugger applies the confirmed fix.
             </DialogDescription>
           </DialogHeader>
 
-          <div className="max-h-[70vh] space-y-4 overflow-y-auto pr-2">
-            {previewModalSolution && previewModalFlaw && (
-              <div className="rounded-xl border border-border/60 bg-muted/20 p-4">
-                <div className="text-sm font-semibold text-foreground">{previewModalSolution.title}</div>
-                <div className="mt-1 text-sm text-muted-foreground">
-                  {previewModalSolution.root_cause || previewModalSolution.description}
+          <div className="grid max-h-[78vh] gap-4 overflow-hidden xl:grid-cols-[minmax(0,1.7fr)_360px]">
+            <div className="min-w-0 space-y-4 overflow-hidden">
+              {previewModalSolution && previewModalFlaw && (
+                <div className="rounded-xl border border-border/60 bg-muted/20 p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-foreground">{previewModalSolution.title}</div>
+                      <div className="mt-1 text-sm text-muted-foreground">
+                        {previewModalSolution.root_cause || previewModalSolution.description}
+                      </div>
+                    </div>
+                    <Badge className={cn('text-[11px]', previewImplementationStatus === 'Applied'
+                      ? 'bg-emerald-600 text-white'
+                      : previewImplementationStatus === 'Applying'
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-slate-700 text-white')}
+                    >
+                      {previewImplementationStatus}
+                    </Badge>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Badge variant="outline">Step {previewModalFlaw.step_no}</Badge>
+                    <Badge variant="outline">{previewModalData?.operation_count || 0} operations</Badge>
+                    {previewModalSolution.provider && (
+                      <Badge className={cn('text-[11px]', providerBadgeClass[previewModalSolution.provider] || 'bg-slate-700 text-white')}>
+                        {formatProviderLabel(previewModalSolution.provider)}
+                      </Badge>
+                    )}
+                  </div>
                 </div>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <Badge variant="outline">Step {previewModalFlaw.step_no}</Badge>
-                  <Badge variant="outline">{previewModalData?.operation_count || 0} operations</Badge>
-                </div>
-              </div>
-            )}
+              )}
 
-            {previewModalData?.changes_summary && previewModalData.changes_summary.length > 0 && (
-              <div className="rounded-xl border border-border/60 bg-muted/20 p-4">
-                <div className="mb-2 text-sm font-semibold text-foreground">Change summary</div>
-                <div className="space-y-2 text-sm text-muted-foreground">
-                  {previewModalData.changes_summary.map((change) => (
-                    <div key={change}>{change}</div>
-                  ))}
-                </div>
-              </div>
-            )}
+              <div className="grid min-h-0 gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
+                <div className="min-h-0 space-y-4">
+                  <div className="rounded-xl border border-border/60 bg-background p-3">
+                    <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground">
+                      <FileCode2 className="h-4 w-4" />
+                      Implementation targets
+                    </div>
+                    <div className="space-y-2">
+                      {previewModalData?.patches?.map((patch, index) => {
+                        const isSelected = selectedPreviewPatch?.operation_id === patch.operation_id;
+                        return (
+                          <button
+                            key={patch.operation_id}
+                            type="button"
+                            onClick={() => setSelectedPreviewPatchId(patch.operation_id)}
+                            className={cn(
+                              'w-full rounded-lg border px-3 py-2 text-left transition-colors',
+                              isSelected
+                                ? 'border-primary bg-primary/10'
+                                : 'border-border/60 bg-muted/20 hover:bg-muted/40',
+                            )}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-sm font-medium text-foreground">Patch {index + 1}</span>
+                              <Badge variant="outline">{patch.kind}</Badge>
+                            </div>
+                            <div className="mt-1 truncate font-mono text-[11px] text-muted-foreground">{patch.path}</div>
+                            <div className="mt-2 text-xs text-muted-foreground">{truncate(patch.summary, 96)}</div>
+                          </button>
+                        );
+                      })}
+                      {!previewModalData?.patches?.length && (
+                        <div className="rounded-lg border border-dashed border-border/60 bg-muted/10 px-3 py-4 text-sm text-muted-foreground">
+                          No code or database patch details are available for this preview.
+                        </div>
+                      )}
+                    </div>
+                  </div>
 
-            {previewModalData?.patches?.map((patch) => (
-              <div key={patch.operation_id} className="rounded-xl border border-border/60 bg-background p-4">
-                <div className="mb-2 flex flex-wrap items-center gap-2">
-                  <Badge variant="outline">{patch.kind}</Badge>
-                  <span className="font-mono text-sm text-foreground">{patch.path}</span>
+                  {previewModalData?.affected_files && previewModalData.affected_files.length > 0 && (
+                    <div className="rounded-xl border border-border/60 bg-background p-3">
+                      <div className="mb-3 text-sm font-semibold text-foreground">Affected targets</div>
+                      <div className="space-y-2">
+                        {previewModalData.affected_files.map((target) => (
+                          <div key={`${target.kind}-${target.path}`} className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2">
+                            <div className="truncate font-mono text-[11px] text-foreground">{target.path}</div>
+                            <div className="mt-1 text-xs text-muted-foreground">{target.reason}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <div className="mb-3 text-sm text-muted-foreground">{patch.summary}</div>
-                <pre className="max-h-[26vh] overflow-auto rounded-xl bg-slate-950 p-4 text-[11px] text-slate-100">
-                  {patch.diff}
-                </pre>
+
+                <div className="min-h-0 overflow-hidden rounded-xl border border-border/60 bg-background">
+                  <div className="border-b border-border/50 px-4 py-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="outline">{selectedPreviewPatch?.kind || 'preview'}</Badge>
+                      <span className="font-mono text-sm text-foreground">
+                        {selectedPreviewPatch?.path || previewModalSolution?.code_snippet ? 'Generated implementation plan' : 'No patch selected'}
+                      </span>
+                    </div>
+                    <div className="mt-2 text-sm text-muted-foreground">
+                      {selectedPreviewPatch?.summary || previewModalSolution?.suggested_fix || 'The debugger will show the exact implementation diff here.'}
+                    </div>
+                  </div>
+
+                  <div className="max-h-[56vh] overflow-auto">
+                    {selectedPreviewPatch ? (
+                      <div className="bg-slate-950">
+                        {selectedPreviewPatch.diff.split('\n').map((line, index) => {
+                          const isAdded = line.startsWith('+') && !line.startsWith('+++');
+                          const isRemoved = line.startsWith('-') && !line.startsWith('---');
+                          const isHunk = line.startsWith('@@');
+                          const isHeader = line.startsWith('---') || line.startsWith('+++');
+                          return (
+                            <div
+                              key={`${selectedPreviewPatch.operation_id}-${index}`}
+                              className={cn(
+                                'flex font-mono text-[11px] leading-5',
+                                isAdded && 'bg-emerald-500/10 text-emerald-200',
+                                isRemoved && 'bg-red-500/10 text-red-200',
+                                isHunk && 'bg-amber-500/10 text-amber-200',
+                                isHeader && 'bg-slate-900 text-slate-300',
+                                !isAdded && !isRemoved && !isHunk && !isHeader && 'text-slate-100',
+                              )}
+                            >
+                              <span className="w-10 shrink-0 border-r border-slate-800 px-2 py-0.5 text-right text-slate-500">
+                                {index + 1}
+                              </span>
+                              <span className="min-w-0 flex-1 whitespace-pre-wrap break-all px-3 py-0.5">
+                                {line || ' '}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : previewModalSolution?.code_snippet ? (
+                      <pre className="h-full overflow-auto bg-slate-950 p-4 text-[11px] text-slate-100">
+                        {previewModalSolution.code_snippet}
+                      </pre>
+                    ) : (
+                      <div className="flex h-full min-h-[320px] items-center justify-center px-6 text-center text-sm text-muted-foreground">
+                        Select a planned patch to inspect exactly where the implementation will be applied.
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
-            ))}
+            </div>
+
+            <div className="space-y-4 overflow-y-auto pr-1">
+              <div className="rounded-xl border border-border/60 bg-background p-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-semibold text-foreground">Implementation runbook</div>
+                    <div className="text-xs text-muted-foreground">
+                      {completedPreviewTaskCount}/{previewModalTasks.length} tasks complete
+                    </div>
+                  </div>
+                  {isApplyingPreview ? <Loader2 className="h-4 w-4 animate-spin text-primary" /> : <CheckCircle2 className="h-4 w-4 text-emerald-500" />}
+                </div>
+                <div className="mt-3 h-2 overflow-hidden rounded-full bg-muted">
+                  <div
+                    className={cn(
+                      'h-full rounded-full transition-all',
+                      appliedPreviewFix ? 'bg-emerald-500' : 'bg-sky-500',
+                    )}
+                    style={{
+                      width: `${previewModalTasks.length ? (completedPreviewTaskCount / previewModalTasks.length) * 100 : 0}%`,
+                    }}
+                  />
+                </div>
+                <div className="mt-4 space-y-3">
+                  {previewModalTasks.map((task, index) => {
+                    const state = getImplementationTaskState(
+                      index,
+                      implementationTaskCursor,
+                      isApplyingPreview,
+                      Boolean(appliedPreviewFix),
+                    );
+                    return (
+                      <div
+                        key={task.id}
+                        className={cn(
+                          'rounded-xl border px-3 py-3 transition-colors',
+                          state === 'complete' && 'border-emerald-500/30 bg-emerald-500/10',
+                          state === 'in_progress' && 'border-sky-500/30 bg-sky-500/10',
+                          state === 'pending' && 'border-border/60 bg-muted/20',
+                        )}
+                      >
+                        <div className="flex items-start gap-3">
+                          <div className="pt-0.5">
+                            {state === 'complete' ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                            ) : state === 'in_progress' ? (
+                              <Loader2 className="h-4 w-4 animate-spin text-sky-500" />
+                            ) : (
+                              <div className="h-4 w-4 rounded-full border border-muted-foreground/40" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-medium text-foreground">{task.label}</div>
+                            <div className="mt-1 text-xs text-muted-foreground">{task.detail}</div>
+                            {task.patchId && (
+                              <button
+                                type="button"
+                                className="mt-2 text-xs font-medium text-primary hover:underline"
+                                onClick={() => setSelectedPreviewPatchId(task.patchId || null)}
+                              >
+                                Focus patch
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {previewModalData?.changes_summary && previewModalData.changes_summary.length > 0 && (
+                <div className="rounded-xl border border-border/60 bg-background p-4">
+                  <div className="mb-2 text-sm font-semibold text-foreground">Planned changes</div>
+                  <div className="space-y-2 text-sm text-muted-foreground">
+                    {previewModalData.changes_summary.map((change) => (
+                      <div key={change} className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2">
+                        {change}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {implementationError && (
+                <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-red-300">
+                    <AlertTriangle className="h-4 w-4" />
+                    Implementation paused
+                  </div>
+                  <div className="mt-2 text-sm text-red-100/90">{implementationError}</div>
+                </div>
+              )}
+
+              {appliedPreviewFix && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-emerald-200">
+                    <CheckCircle2 className="h-4 w-4" />
+                    Fix applied with rollback backup
+                  </div>
+                  <div className="mt-2 text-sm text-emerald-100/90">
+                    Backup ID: <span className="font-mono">{appliedPreviewFix.backupId}</span>
+                  </div>
+                  {appliedPreviewFix.appliedAt && (
+                    <div className="mt-1 text-xs text-emerald-100/70">Applied at {formatTimestamp(appliedPreviewFix.appliedAt)}</div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setPreviewModalSolutionId(null)}>
-              Cancel
+            <Button variant="outline" onClick={() => setPreviewModalSolutionId(null)} disabled={isApplyingPreview}>
+              {appliedPreviewFix ? 'Close' : 'Cancel'}
             </Button>
-            <Button onClick={() => void handleConfirmApply()} disabled={!previewModalData?.preview_id || applyingSolutionId === previewModalSolutionId}>
-              {applyingSolutionId === previewModalSolutionId ? (
+            <Button
+              onClick={() => void handleConfirmApply()}
+              disabled={!previewModalData?.preview_id || isApplyingPreview || Boolean(appliedPreviewFix)}
+            >
+              {isApplyingPreview ? (
                 <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+              ) : appliedPreviewFix ? (
+                <CheckCircle2 className="mr-1 h-4 w-4" />
               ) : (
                 <Wrench className="mr-1 h-4 w-4" />
               )}
-              Confirm & Apply Fix
+              {appliedPreviewFix ? 'Fix Applied' : 'Confirm & Apply Fix'}
             </Button>
           </DialogFooter>
         </DialogContent>

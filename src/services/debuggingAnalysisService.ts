@@ -224,6 +224,10 @@ export interface Solution {
   comparison?: SolutionComparison;
   preview_supported?: boolean;
   can_implement?: boolean;
+  /** True only when the backend produced a concrete auto-applicable payload
+   *  (new_xpath / new_action_type / new_value / new_expected_result).
+   *  False means the solution is analysis-only and must be applied manually. */
+  has_concrete_fix?: boolean;
   implementation_data?: SolutionImplementationData;
 }
 

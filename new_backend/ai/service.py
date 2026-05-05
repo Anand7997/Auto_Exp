@@ -4,6 +4,7 @@ import importlib.util
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import httpx
 from openai import OpenAI
@@ -139,11 +140,13 @@ def _extract_response_text(response) -> str:
     fragments: list[str] = []
     for item in getattr(response, "output", []) or []:
         for content in getattr(item, "content", []) or []:
-            text_value = getattr(content, "text", None)
+            text_value: Any = getattr(content, "text", None)
             if isinstance(text_value, str) and text_value.strip():
                 fragments.append(text_value.strip())
-            elif hasattr(text_value, "value") and str(text_value.value or "").strip():
-                fragments.append(str(text_value.value).strip())
+            elif text_value is not None and not isinstance(text_value, str):
+                val = str(getattr(text_value, "value", None) or "").strip()
+                if val:
+                    fragments.append(val)
     return "\n".join(fragment for fragment in fragments if fragment).strip()
 
 
@@ -196,7 +199,7 @@ def create_chat_completion(
         return _extract_anthropic_response_text(response.json())
 
     api_key, _ = resolve_brd_openai_settings(runtime_config.model)
-    openai_kwargs: dict[str, object] = {"api_key": api_key, "timeout": request_timeout}
+    openai_kwargs: dict[str, Any] = {"api_key": api_key, "timeout": request_timeout}
     if max_retries is not None:
         openai_kwargs["max_retries"] = max(0, int(max_retries))
     client = OpenAI(**openai_kwargs)

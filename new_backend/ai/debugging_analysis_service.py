@@ -25,7 +25,7 @@ import uuid
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from common.db import fetch_teststeps_for_testcase, get_db_connection
 from common.types import ExecutionRequest
@@ -42,6 +42,17 @@ from ai.debugging_analysis_helpers import (
 
 logger = logging.getLogger(__name__)
 
+def _ai_unavailable(*_args: Any, **_kwargs: Any) -> Any:
+    """Placeholder used when AI service imports are unavailable."""
+    raise RuntimeError("AI service is unavailable (optional import failed)")
+
+
+ai_heal_locator: Callable[..., Any] = _ai_unavailable
+ai_triage_failure: Callable[..., Any] = _ai_unavailable
+create_chat_completion: Callable[..., Any] = _ai_unavailable
+get_available_ai_providers: Callable[..., Any] = _ai_unavailable
+identify_provider_for_model: Callable[..., Any] = _ai_unavailable
+
 try:
     from ai.ai_authoring_service import (
         ai_heal_locator,
@@ -52,6 +63,11 @@ try:
 
     _AI_AVAILABLE = True
 except ImportError:
+    ai_heal_locator = None  # type: ignore[assignment]
+    ai_triage_failure = None  # type: ignore[assignment]
+    create_chat_completion = None  # type: ignore[assignment]
+    get_available_ai_providers = None  # type: ignore[assignment]
+    identify_provider_for_model = None  # type: ignore[assignment]
     _AI_AVAILABLE = False
 
 
@@ -1062,24 +1078,50 @@ def _decorate_solution(
     action_type: str | None,
     testcase_name: str | None,
 ) -> dict[str, Any]:
+    new_xpath = _clean_candidate_locator(base.get("healed_xpath") or base.get("corrected_xpath"))
+    new_action_type = base.get("new_action_type")
+    new_value = base.get("new_value")
+    new_expected_result = base.get("new_expected_result")
+
+    # Fallback: if the AI returned a code_snippet that contains xpath-like
+    # patterns and no explicit corrected_xpath, try to extract one.
+    if not new_xpath and base.get("code_snippet"):
+        import re as _re
+        snippet = str(base["code_snippet"])
+        xpath_match = _re.search(r"(//[\w@\[\]='\-\.\*/]+)", snippet)
+        if xpath_match:
+            candidate = xpath_match.group(1).strip()
+            original = str(base.get("original_xpath") or "").strip()
+            if candidate and candidate != original and len(candidate) > 3:
+                new_xpath = candidate
+
     implementation_data = {
         "step_no": step_no,
-        "new_xpath": _clean_candidate_locator(base.get("healed_xpath") or base.get("corrected_xpath")),
-        "new_action_type": base.get("new_action_type"),
-        "new_value": base.get("new_value"),
-        "new_expected_result": base.get("new_expected_result"),
+        "new_xpath": new_xpath,
+        "new_action_type": new_action_type,
+        "new_value": new_value,
+        "new_expected_result": new_expected_result,
         "page_name": page_name,
         "element_name": element_name,
         "testcase_public_id": testcase_public_id,
         "testcase_name": testcase_name,
         "action_type": action_type,
     }
-    can_implement = bool(
+    has_concrete_fix = bool(
         implementation_data.get("new_xpath")
         or implementation_data.get("new_action_type")
         or implementation_data.get("new_value") is not None
         or implementation_data.get("new_expected_result") is not None
     )
+    # A solution is also considered implementable when it carries a meaningful
+    # suggested_fix or code_snippet — the user can review and manually apply it,
+    # and the frontend will show the analysis panel rather than a hard error.
+    has_analysis_content = bool(
+        str(base.get("suggested_fix") or "").strip()
+        or str(base.get("code_snippet") or "").strip()
+        or str(base.get("root_cause") or "").strip()
+    )
+    can_implement = has_concrete_fix or has_analysis_content
     return {
         **base,
         "root_cause": base.get("root_cause") or base.get("description") or base.get("reasoning") or "",
@@ -1094,8 +1136,9 @@ def _decorate_solution(
             _estimate_side_effects(category, implementation_data.get("new_xpath")),
         ),
         "confidence_label": _confidence_label(base.get("confidence")),
-        "preview_supported": can_implement,
+        "preview_supported": has_concrete_fix,
         "can_implement": can_implement,
+        "has_concrete_fix": has_concrete_fix,
         "implementation_data": implementation_data,
     }
 
@@ -1755,7 +1798,35 @@ def implement_solution(
     if preview_id:
         if not confirm:
             return {"success": False, "error": "Explicit confirmation is required before applying the preview"}
-        return _apply_preview_plan(preview_id, applied_by=applied_by)
+        applied = _apply_preview_plan(preview_id, applied_by=applied_by)
+        if applied.get("success"):
+            return applied
+
+        preview_missing = str(applied.get("error") or "").strip().lower() == "preview not found or expired"
+        if implementation_data and preview_missing:
+            rebuilt_preview = preview_solution_fix(
+                testcase_id=testcase_id,
+                solution_id=solution_id,
+                implementation_data=implementation_data,
+            )
+            if not rebuilt_preview.get("success"):
+                return rebuilt_preview
+            rebuilt_preview_id = str(rebuilt_preview.get("preview_id") or "").strip()
+            if not rebuilt_preview.get("can_apply") or not rebuilt_preview_id:
+                return {
+                    "success": False,
+                    "error": "No implementable changes were generated for this solution",
+                    "preview": rebuilt_preview,
+                }
+            reapplied = _apply_preview_plan(rebuilt_preview_id, applied_by=applied_by)
+            if not reapplied.get("success"):
+                return reapplied
+            return {
+                **reapplied,
+                "preview_id": rebuilt_preview_id,
+                "preview_rebuilt": True,
+            }
+        return applied
 
     preview = preview_solution_fix(
         testcase_id=testcase_id,
@@ -1897,8 +1968,8 @@ def rerun_failed_step(
     user_email: str | None = None,
 ) -> dict[str, Any]:
     """Execute only the targeted failed step and return updated inline results."""
-    step_no = _coerce_step_no(step_no)
-    if step_no is None:
+    resolved_step_no = _coerce_step_no(step_no)
+    if resolved_step_no is None:
         return {"success": False, "error": "step_no is required"}
 
     conn = get_db_connection()
@@ -2058,8 +2129,29 @@ def _generate_ai_comprehensive_fix(
         f"Action: {action_type or 'N/A'}\n"
         f"Page: {page_name or 'N/A'}\n"
         f"Executor: {executor_type or 'selenium'}\n\n"
-        "Respond in JSON with keys: root_cause, fix_description, corrected_xpath (if applicable), "
-        "code_snippet, confidence (0-1), side_effects (list of strings), additional_recommendations (list of strings)."
+        "Respond ONLY with a valid JSON object containing these keys:\n"
+        "  root_cause          — string: concise explanation of why the test failed\n"
+        "  fix_description     — string: human-readable description of the recommended fix\n"
+        "  corrected_xpath     — string or null: a corrected XPath locator if the locator is broken or missing; "
+        "null if the failure is not locator-related\n"
+        "  corrected_action_type — string or null: a corrected action type (e.g. 'click', 'type', 'assert_text') "
+        "if the action itself is wrong; null otherwise\n"
+        "  corrected_value     — string or null: a corrected input value or test-data value if the current value "
+        "is wrong or missing; null otherwise\n"
+        "  corrected_expected_result — string or null: a corrected expected result string if the assertion "
+        "baseline is wrong; null otherwise\n"
+        "  code_snippet        — string: a ready-to-use code snippet that demonstrates the fix (always provide this)\n"
+        "  confidence          — number between 0 and 1\n"
+        "  side_effects        — array of strings listing potential side effects of applying this fix\n"
+        "  additional_recommendations — array of strings with extra advice\n\n"
+        "IMPORTANT RULES:\n"
+        "1. Always provide a non-empty code_snippet showing how to apply the fix.\n"
+        "2. Provide at least one corrected_* field with a concrete non-null value whenever the failure "
+        "has a clear automated fix (broken locator → corrected_xpath, wrong action → corrected_action_type, "
+        "wrong value → corrected_value, wrong assertion → corrected_expected_result).\n"
+        "3. If the failure is environmental or requires manual intervention, set all corrected_* fields to null "
+        "but still provide a detailed root_cause, fix_description, and code_snippet.\n"
+        "4. Never return 'N/A', 'n/a', 'none', or 'null' as a string — use JSON null instead."
     )
 
     try:
@@ -2076,20 +2168,38 @@ def _generate_ai_comprehensive_fix(
         parsed = extract_json(text)
         if not parsed:
             return None
-        return {
+        corrected_xpath = _clean_candidate_locator(parsed.get("corrected_xpath"))
+        corrected_action = str(parsed.get("corrected_action_type") or "").strip() or None
+        if corrected_action and corrected_action.lower() in {"n/a", "na", "none", "null", "not applicable"}:
+            corrected_action = None
+        corrected_value = parsed.get("corrected_value")
+        if isinstance(corrected_value, str) and corrected_value.strip().lower() in {"", "n/a", "na", "none", "null", "not applicable"}:
+            corrected_value = None
+        corrected_expected = parsed.get("corrected_expected_result")
+        if isinstance(corrected_expected, str) and corrected_expected.strip().lower() in {"", "n/a", "na", "none", "null", "not applicable"}:
+            corrected_expected = None
+
+        result_dict: dict[str, Any] = {
             "solution_id": f"ai_comp_{uuid.uuid4().hex[:8]}",
             "type": "ai_comprehensive",
             "title": "AI Comprehensive Fix",
             "description": parsed.get("fix_description", "AI-generated fix"),
             "suggested_fix": parsed.get("fix_description", "AI-generated fix"),
             "root_cause": parsed.get("root_cause", parsed.get("fix_description", "")),
-            "corrected_xpath": _clean_candidate_locator(parsed.get("corrected_xpath")),
+            "corrected_xpath": corrected_xpath,
             "code_snippet": parsed.get("code_snippet", ""),
             "confidence": min(float(parsed.get("confidence", 0.65)), 1.0),
             "recommendations": parsed.get("additional_recommendations", []),
             "side_effects": parsed.get("side_effects", []),
             "model_used": selected_model,
         }
+        if corrected_action:
+            result_dict["new_action_type"] = corrected_action
+        if corrected_value is not None:
+            result_dict["new_value"] = corrected_value
+        if corrected_expected is not None:
+            result_dict["new_expected_result"] = corrected_expected
+        return result_dict
     except Exception as exc:
         _log_ai_debug_failure("AI comprehensive fix generation failed", exc)
         return None
