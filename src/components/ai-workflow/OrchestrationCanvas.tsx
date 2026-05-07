@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
@@ -7,16 +7,19 @@ import {
   Brain,
   CheckCircle2,
   Circle,
+  Cpu,
   Database,
   FileText,
+  Link2,
   Loader2,
-  MoreHorizontal,
-  PenTool,
   Play,
   Save,
+  ServerCog,
   Sparkles,
   TestTube,
+  Trash2,
   Upload,
+  Variable,
   X,
 } from 'lucide-react';
 import type {
@@ -30,6 +33,16 @@ import type {
 
 type GenerationMode = 'manual' | 'file';
 type CanvasView = 'graph' | 'table';
+export type WorkflowCanvasNodeId =
+  | 'project'
+  | 'module'
+  | 'testcase'
+  | 'values'
+  | 'executor'
+  | 'brd'
+  | 'model'
+  | 'generation'
+  | 'persistence';
 
 interface OrchestrationCanvasProps {
   stages: WorkflowStage[];
@@ -49,203 +62,108 @@ interface OrchestrationCanvasProps {
   onSetGenMode: (mode: GenerationMode) => void;
   onOpenFilePanel: () => void;
   onGenerate: () => void;
+  onBlockSelect: (nodeId: WorkflowCanvasNodeId) => void;
 }
 
 type NodeStatus = WorkflowStage['status'];
-type NodeTone = 'teal' | 'blue' | 'violet' | 'amber' | 'slate' | 'green';
+type NodeTone = 'blue' | 'violet' | 'amber' | 'slate' | 'green' | 'rose';
 
-interface GraphNode {
-  id: string;
+interface CanvasNode {
+  id: WorkflowCanvasNodeId;
   title: string;
   subtitle: string;
   detail?: string;
-  bodyTitle?: string;
-  bodyValue?: string;
   status: NodeStatus;
   tone: NodeTone;
   x: number;
   y: number;
-  w: number;
-  h: number;
   icon: React.ComponentType<{ className?: string }>;
 }
 
-const toneStyles: Record<NodeTone, { tile: string; badge: string; detail: string }> = {
-  teal: {
-    tile: 'bg-cyan-500 text-white',
-    badge: 'bg-cyan-50 text-cyan-700 border-cyan-200',
-    detail: 'bg-cyan-50 text-cyan-800',
-  },
-  blue: {
-    tile: 'bg-blue-500 text-white',
-    badge: 'bg-blue-50 text-blue-700 border-blue-200',
-    detail: 'bg-blue-50 text-blue-800',
-  },
-  violet: {
-    tile: 'bg-violet-500 text-white',
-    badge: 'bg-violet-50 text-violet-700 border-violet-200',
-    detail: 'bg-violet-50 text-violet-800',
-  },
-  amber: {
-    tile: 'bg-amber-500 text-white',
-    badge: 'bg-amber-50 text-amber-700 border-amber-200',
-    detail: 'bg-amber-50 text-amber-800',
-  },
-  slate: {
-    tile: 'bg-slate-500 text-white',
-    badge: 'bg-slate-100 text-slate-600 border-slate-200',
-    detail: 'bg-slate-100 text-slate-700',
-  },
-  green: {
-    tile: 'bg-emerald-500 text-white',
-    badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    detail: 'bg-emerald-50 text-emerald-800',
-  },
+interface CanvasConnection {
+  from: WorkflowCanvasNodeId;
+  to: WorkflowCanvasNodeId;
+}
+
+const nodePositions: Record<WorkflowCanvasNodeId, { x: number; y: number }> = {
+  project: { x: 56, y: 78 },
+  module: { x: 330, y: 78 },
+  testcase: { x: 604, y: 78 },
+  values: { x: 56, y: 330 },
+  executor: { x: 330, y: 330 },
+  brd: { x: 56, y: 560 },
+  model: { x: 330, y: 560 },
+  generation: { x: 604, y: 330 },
+  persistence: { x: 604, y: 560 },
 };
 
-const statusTone: Record<NodeStatus, string> = {
-  pending: 'text-slate-400',
-  'in-progress': 'text-blue-600',
-  complete: 'text-emerald-600',
-  error: 'text-rose-600',
+const defaultConnections: CanvasConnection[] = [
+  { from: 'project', to: 'module' },
+  { from: 'module', to: 'testcase' },
+  { from: 'values', to: 'testcase' },
+  { from: 'executor', to: 'testcase' },
+  { from: 'brd', to: 'testcase' },
+  { from: 'model', to: 'testcase' },
+  { from: 'testcase', to: 'generation' },
+  { from: 'generation', to: 'persistence' },
+];
+
+const toneStyles: Record<NodeTone, { icon: string; card: string; badge: string }> = {
+  blue: {
+    icon: 'bg-blue-500 text-white',
+    card: 'border-blue-100',
+    badge: 'bg-blue-50 text-blue-700 border-blue-200',
+  },
+  violet: {
+    icon: 'bg-violet-500 text-white',
+    card: 'border-violet-100',
+    badge: 'bg-violet-50 text-violet-700 border-violet-200',
+  },
+  amber: {
+    icon: 'bg-amber-500 text-white',
+    card: 'border-amber-100',
+    badge: 'bg-amber-50 text-amber-700 border-amber-200',
+  },
+  slate: {
+    icon: 'bg-slate-600 text-white',
+    card: 'border-slate-200',
+    badge: 'bg-slate-100 text-slate-700 border-slate-200',
+  },
+  green: {
+    icon: 'bg-emerald-500 text-white',
+    card: 'border-emerald-100',
+    badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  },
+  rose: {
+    icon: 'bg-rose-500 text-white',
+    card: 'border-rose-100',
+    badge: 'bg-rose-50 text-rose-700 border-rose-200',
+  },
 };
 
 function StatusIcon({ status }: { status: NodeStatus }) {
-  if (status === 'complete') {
-    return <CheckCircle2 className="h-4 w-4 text-emerald-600" />;
-  }
-  if (status === 'in-progress') {
-    return <Loader2 className="h-4 w-4 animate-spin text-blue-600" />;
-  }
-  if (status === 'error') {
-    return <X className="h-4 w-4 text-rose-600" />;
-  }
+  if (status === 'complete') return <CheckCircle2 className="h-4 w-4 text-emerald-600" />;
+  if (status === 'in-progress') return <Loader2 className="h-4 w-4 animate-spin text-blue-600" />;
+  if (status === 'error') return <X className="h-4 w-4 text-rose-600" />;
   return <Circle className="h-4 w-4 text-slate-300" />;
 }
 
-function StatusLabel({ status }: { status: NodeStatus }) {
-  const label =
-    status === 'in-progress'
-      ? 'In progress'
-      : status === 'complete'
-        ? 'Complete'
-        : status === 'error'
-          ? 'Error'
-          : 'Pending';
-
-  return (
-    <span className={`text-xs font-medium ${statusTone[status]}`}>
-      {label}
-    </span>
-  );
+function statusLabel(status: NodeStatus) {
+  if (status === 'complete') return 'Ready';
+  if (status === 'in-progress') return 'In progress';
+  if (status === 'error') return 'Needs action';
+  return 'Waiting';
 }
 
-function GraphNodeCard({
-  node,
-  dimmed,
-}: {
-  node: GraphNode;
-  dimmed: boolean;
-}) {
-  const styles = toneStyles[node.tone];
-  const Icon = node.icon;
-
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 24 }}
-      animate={{ opacity: dimmed ? 0.35 : 1, y: 0 }}
-      transition={{ type: 'spring', stiffness: 130, damping: 16 }}
-      className="absolute overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_18px_40px_rgba(15,23,42,0.06)]"
-      style={{ left: node.x, top: node.y, width: node.w, minHeight: node.h }}
-    >
-      <div className="flex items-start gap-4 p-5">
-        <div className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl ${styles.tile}`}>
-          <Icon className="h-6 w-6" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="truncate text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-400">
-                {node.id === 'start' ? 'Starting Point' : 'Workflow node'}
-              </p>
-              <h3 className="mt-1 truncate text-[20px] font-semibold text-slate-900">{node.title}</h3>
-              <p className="mt-1 truncate text-sm text-slate-500">{node.subtitle}</p>
-            </div>
-            <button
-              type="button"
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-100 text-slate-400 transition-colors hover:bg-slate-50 hover:text-slate-600"
-            >
-              <MoreHorizontal className="h-4 w-4" />
-            </button>
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center gap-2">
-            <Badge variant="outline" className={`rounded-full ${styles.badge}`}>
-              <StatusIcon status={node.status} />
-              <span className="ml-1">{node.status === 'in-progress' ? 'Running' : node.status === 'complete' ? 'Ready' : node.status === 'error' ? 'Action needed' : 'Waiting'}</span>
-            </Badge>
-            {node.detail && (
-              <Badge variant="outline" className="rounded-full border-slate-200 bg-slate-50 text-slate-600">
-                {node.detail}
-              </Badge>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {(node.bodyTitle || node.bodyValue) && (
-        <div className="border-t border-slate-100 px-5 py-4">
-          {node.bodyTitle && <p className="text-base font-semibold text-slate-900">{node.bodyTitle}</p>}
-          {node.bodyValue && (
-            <div className={`mt-2 inline-flex max-w-full items-center rounded-2xl px-3 py-2 text-sm ${styles.detail}`}>
-              <span className="truncate">{node.bodyValue}</span>
-            </div>
-          )}
-        </div>
-      )}
-    </motion.div>
-  );
+function nodeCenter(node: CanvasNode) {
+  return { x: node.x + 124, y: node.y + 74 };
 }
 
-function ConnectorSvg() {
-  return (
-    <svg
-      className="pointer-events-none absolute inset-0 h-full w-full"
-      viewBox="0 0 980 700"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      {[
-        'M248 122H300',
-        'M540 122H588',
-        'M430 170V196H456V222',
-        'M692 170V196H576V222',
-        'M400 392V430H188V468',
-        'M456 392V468',
-        'M592 522H636',
-      ].map((path, index) => (
-        <path
-          key={index}
-          d={path}
-          stroke="#CBD5E1"
-          strokeWidth="3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      ))}
-    </svg>
-  );
-}
-
-function PlusMarker({ left, top }: { left: number; top: number }) {
-  return (
-    <div
-      className="absolute flex h-11 w-11 items-center justify-center rounded-2xl border border-slate-200 bg-white text-slate-400 shadow-[0_10px_30px_rgba(15,23,42,0.06)]"
-      style={{ left, top }}
-    >
-      <span className="text-xl leading-none">+</span>
-    </div>
-  );
+function connectionPath(from: CanvasNode, to: CanvasNode) {
+  const a = nodeCenter(from);
+  const b = nodeCenter(to);
+  const bend = Math.max(48, Math.abs(b.x - a.x) / 2);
+  return `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}`;
 }
 
 export function OrchestrationCanvas({
@@ -266,351 +184,388 @@ export function OrchestrationCanvas({
   onSetGenMode,
   onOpenFilePanel,
   onGenerate,
+  onBlockSelect,
 }: OrchestrationCanvasProps) {
-  const projectName = selectedProject?.name || selectedProject?.project_name || 'Choose project';
-  const moduleName = selectedModule?.module_name || 'Choose module';
-  const testCaseName = selectedTC?.name || selectedTC?.test_case_name || 'Select or create a test case';
+  const [activeNodeIds, setActiveNodeIds] = useState<WorkflowCanvasNodeId[]>([]);
+  const [connections, setConnections] = useState<CanvasConnection[]>([]);
+  const [connectingFrom, setConnectingFrom] = useState<WorkflowCanvasNodeId | null>(null);
   const searchNeedle = searchQuery.trim().toLowerCase();
   const finishedCount = stages.filter((stage) => stage.status === 'complete').length;
 
   const getStageStatus = (id: string): NodeStatus =>
     stages.find((stage) => stage.id === id)?.status ?? 'pending';
 
-  const manualReady = genMode === 'manual' && nlPrompt.trim().length > 0;
-  const docsReady = genMode === 'file' && selectedBrdFiles.length > 0;
-  const decisionStatus: NodeStatus = !selectedModule
-    ? 'pending'
-    : manualReady || docsReady
-      ? 'complete'
-      : 'in-progress';
-
-  const decisionValue =
-    genMode === 'manual'
-      ? nlPrompt.trim() || 'Describe the flow in natural language.'
-      : selectedBrdFiles.length > 0
-        ? `${selectedBrdFiles.length} document${selectedBrdFiles.length === 1 ? '' : 's'} selected`
-        : 'Pick requirement documents from the library.';
-
-  const generationDetail =
-    genResult
+  const nodesById = useMemo<Record<WorkflowCanvasNodeId, CanvasNode>>(() => {
+    const generationDetail = genResult
       ? `${genResult.steps.length} steps generated`
       : generating
-        ? 'Analyzing current workflow input'
-        : `Model: ${selectedAiModel}`;
+        ? 'Running AI workflow'
+        : 'Ready after testcase links are set';
 
-  const persistenceDetail =
-    saveError
+    const persistenceDetail = saveError
       ? saveError
       : savedCount !== null
-        ? `${savedCount} steps stored`
-        : 'Writes generated output into QA-talyst';
+        ? `${savedCount} steps saved`
+        : 'Save generated assets';
 
-  const graphNodes = useMemo<GraphNode[]>(
-    () => [
-      {
-        id: 'start',
-        title: 'Starting Point',
-        subtitle: 'Open the AI workflow builder',
-        detail: 'Always ready',
-        bodyTitle: 'Builder context',
-        bodyValue: 'Define the target workspace and choose the AI input path.',
-        status: 'complete',
-        tone: 'teal',
-        x: 28,
-        y: 72,
-        w: 220,
-        h: 156,
-        icon: Sparkles,
-      },
-      {
+    return {
+      project: {
         id: 'project',
         title: 'Project',
-        subtitle: projectName,
-        detail: selectedProject ? 'Workspace selected' : 'Select one',
-        bodyTitle: 'Workspace target',
-        bodyValue: selectedProject?.description || 'Projects anchor the generated assets and downstream modules.',
+        subtitle: selectedProject?.name || selectedProject?.project_name || 'Choose project',
+        detail: selectedProject ? 'Selected' : 'Drop then choose',
         status: getStageStatus('project'),
         tone: 'blue',
-        x: 300,
-        y: 72,
-        w: 240,
-        h: 156,
         icon: Database,
+        ...nodePositions.project,
       },
-      {
+      module: {
         id: 'module',
         title: 'Module',
-        subtitle: moduleName,
-        detail: selectedModule ? 'Module selected' : 'Waiting for project',
-        bodyTitle: 'Execution scope',
-        bodyValue: selectedModule?.description || 'Modules group the test cases and AI runs for a feature area.',
+        subtitle: selectedModule?.module_name || 'Choose module',
+        detail: selectedModule ? 'Selected' : 'Connect project first',
         status: getStageStatus('module'),
         tone: 'blue',
-        x: 588,
-        y: 72,
-        w: 236,
-        h: 156,
         icon: TestTube,
+        ...nodePositions.module,
       },
-      {
-        id: 'decision',
-        title: genMode === 'manual' ? 'Manual Prompt' : 'Requirement Documents',
-        subtitle: genMode === 'manual' ? 'Natural-language authoring path' : 'Document-driven authoring path',
-        detail: genMode === 'manual' ? 'Prompt path' : 'Document path',
-        bodyTitle: genMode === 'manual' ? 'Prompt readiness' : 'Document readiness',
-        bodyValue: decisionValue,
-        status: decisionStatus,
-        tone: 'violet',
-        x: 300,
-        y: 222,
-        w: 300,
-        h: 188,
-        icon: Brain,
-      },
-      {
+      testcase: {
         id: 'testcase',
-        title: selectedTC ? 'Test Case' : 'Target Test Case',
-        subtitle: testCaseName,
-        detail: selectedTC ? (selectedTC.testcase_id || selectedTC.tc_id || 'Selected') : genMode === 'file' ? 'Optional for batch mode' : 'Required',
-        bodyTitle: selectedTC ? 'Generation target' : 'Batch rule',
-        bodyValue: selectedTC
-          ? 'Generated steps will be written back to this selected test case.'
-          : genMode === 'file'
-            ? 'If no test case is selected, the workflow can create new cases from the selected documents.'
-            : 'Create or select a test case before generating manual AI steps.',
+        title: 'Test Case',
+        subtitle: selectedTC?.name || selectedTC?.test_case_name || 'Select or create testcase',
+        detail: selectedTC?.testcase_id || selectedTC?.tc_id || (genMode === 'file' ? 'Batch optional' : 'Required'),
         status: getStageStatus('testcase'),
         tone: 'amber',
-        x: 68,
-        y: 468,
-        w: 236,
-        h: 164,
         icon: FileText,
+        ...nodePositions.testcase,
       },
-      {
+      values: {
+        id: 'values',
+        title: 'Run Values',
+        subtitle: nlPrompt.trim() || 'Drag values needed for this run',
+        detail: nlPrompt.trim() ? 'Prompt/value input' : 'Needs values',
+        status: nlPrompt.trim() ? 'complete' : 'pending',
+        tone: 'violet',
+        icon: Variable,
+        ...nodePositions.values,
+      },
+      executor: {
+        id: 'executor',
+        title: 'Executor',
+        subtitle: 'Selenium / Playwright execution target',
+        detail: 'Connect to testcase',
+        status: activeNodeIds.includes('executor') ? 'complete' : 'pending',
+        tone: 'slate',
+        icon: ServerCog,
+        ...nodePositions.executor,
+      },
+      brd: {
+        id: 'brd',
+        title: 'BRD File',
+        subtitle:
+          selectedBrdFiles.length === 0
+            ? 'Choose a BRD from uploaded files'
+            : selectedBrdFiles.length === 1
+              ? selectedBrdFiles[0].filename
+              : `${selectedBrdFiles.length} BRD files selected`,
+        detail: selectedBrdFiles.length > 0 ? 'Document input' : 'Needs file',
+        status: selectedBrdFiles.length > 0 ? 'complete' : 'pending',
+        tone: 'green',
+        icon: Upload,
+        ...nodePositions.brd,
+      },
+      model: {
+        id: 'model',
+        title: 'AI Model',
+        subtitle: selectedAiModel,
+        detail: 'Connect to testcase',
+        status: 'complete',
+        tone: 'rose',
+        icon: Brain,
+        ...nodePositions.model,
+      },
+      generation: {
         id: 'generation',
-        title: 'AI Generation',
-        subtitle: generating ? 'Running the orchestration pipeline' : generationDetail,
+        title: 'Generate',
+        subtitle: generationDetail,
         detail: selectedAiModel,
-        bodyTitle: genResult ? 'Latest result' : 'Engine selection',
-        bodyValue: genResult
-          ? `${Math.round(genResult.confidence_score * 100)}% confidence using ${genResult.model_used}`
-          : 'The selected model is applied when the workflow is submitted.',
         status: getStageStatus('generation'),
         tone: 'blue',
-        x: 340,
-        y: 468,
-        w: 236,
-        h: 164,
         icon: Play,
+        ...nodePositions.generation,
       },
-      {
+      persistence: {
         id: 'persistence',
         title: 'Persist Output',
-        subtitle: savedCount !== null ? `${savedCount} step${savedCount === 1 ? '' : 's'} saved` : 'Awaiting generated output',
-        detail: saveError ? 'Needs attention' : 'Database sync',
-        bodyTitle: saveError ? 'Save error' : 'Persistence',
-        bodyValue: persistenceDetail,
+        subtitle: persistenceDetail,
+        detail: savedCount !== null ? 'Saved' : 'Database sync',
         status: getStageStatus('persistence'),
         tone: saveError ? 'amber' : 'green',
-        x: 608,
-        y: 468,
-        w: 248,
-        h: 164,
         icon: Save,
+        ...nodePositions.persistence,
       },
-    ],
-    [
-      decisionStatus,
-      decisionValue,
-      genMode,
-      generating,
-      genResult,
-      getStageStatus,
-      moduleName,
-      persistenceDetail,
-      projectName,
-      saveError,
-      savedCount,
-      selectedAiModel,
-      selectedModule,
-      selectedProject,
-      selectedTC,
-      testCaseName,
-    ],
-  );
+    };
+  }, [
+    activeNodeIds,
+    genMode,
+    generating,
+    genResult,
+    getStageStatus,
+    nlPrompt,
+    saveError,
+    savedCount,
+    selectedAiModel,
+    selectedBrdFiles,
+    selectedModule,
+    selectedProject,
+    selectedTC,
+  ]);
 
-  const visibleNodes = graphNodes.filter((node) => {
+  const activeNodes = activeNodeIds.map((id) => nodesById[id]).filter(Boolean);
+  const visibleNodes = activeNodes.filter((node) => {
     if (!searchNeedle) return true;
-    const haystack = `${node.title} ${node.subtitle} ${node.detail || ''} ${node.bodyTitle || ''} ${node.bodyValue || ''}`.toLowerCase();
-    return haystack.includes(searchNeedle);
+    return `${node.title} ${node.subtitle} ${node.detail || ''}`.toLowerCase().includes(searchNeedle);
   });
 
-  return (
-    <div className="flex h-full flex-col">
-      <div className="border-b border-slate-200 px-5 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-white shadow-sm">
-              <Sparkles className="h-5 w-5 text-blue-600" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">
-                {viewMode === 'graph' ? 'Workflow graph' : 'Workflow table'}
-              </h2>
-              <p className="text-sm text-slate-500">
-                {visibleNodes.length} visible node{visibleNodes.length === 1 ? '' : 's'} in the current builder view
-              </p>
-            </div>
-          </div>
+  const addNode = (id: WorkflowCanvasNodeId) => {
+    setActiveNodeIds((previous) => (previous.includes(id) ? previous : [...previous, id]));
+    if (id === 'brd') {
+      onSetGenMode('file');
+      onOpenFilePanel();
+    }
+    if (id === 'values') {
+      onSetGenMode('manual');
+    }
+  };
 
-          <div className="flex items-center gap-3">
-            <div className="min-w-[180px]">
-              <div className="mb-1 flex items-center justify-between text-xs text-slate-500">
-                <span>Workflow progress</span>
-                <span>{finishedCount}/{stages.length}</span>
-              </div>
-              <Progress value={(finishedCount / stages.length) * 100} className="h-2 bg-slate-200" />
-            </div>
-            <Badge variant="outline" className="rounded-full border-slate-200 bg-white text-slate-600">
-              {genMode === 'manual' ? 'Prompt path' : 'Document path'}
-            </Badge>
-          </div>
+  const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const raw = event.dataTransfer.getData('application/x-ai-workflow-node');
+    if (!raw) return;
+    const payload = JSON.parse(raw) as { id?: WorkflowCanvasNodeId };
+    if (payload.id) addNode(payload.id);
+  };
+
+  const handleConnectClick = (id: WorkflowCanvasNodeId) => {
+    if (!connectingFrom) {
+      setConnectingFrom(id);
+      return;
+    }
+
+    if (connectingFrom !== id) {
+      setConnections((previous) => {
+        const exists = previous.some((connection) => connection.from === connectingFrom && connection.to === id);
+        return exists ? previous : [...previous, { from: connectingFrom, to: id }];
+      });
+    }
+    setConnectingFrom(null);
+  };
+
+  const removeNode = (id: WorkflowCanvasNodeId) => {
+    setActiveNodeIds((previous) => previous.filter((nodeId) => nodeId !== id));
+    setConnections((previous) => previous.filter((connection) => connection.from !== id && connection.to !== id));
+    if (connectingFrom === id) setConnectingFrom(null);
+  };
+
+  const autoWire = () => {
+    const nextConnections = defaultConnections.filter(
+      (connection) => activeNodeIds.includes(connection.from) && activeNodeIds.includes(connection.to),
+    );
+    setConnections(nextConnections);
+  };
+
+  const getNodeActionLabel = (id: WorkflowCanvasNodeId) => {
+    if (id === 'values') return nlPrompt.trim() ? 'Edit values' : 'Add values';
+    if (id === 'generation') return 'Run';
+    if (id === 'persistence') return 'Preview';
+    if (id === 'executor') return 'Choose';
+    return 'Select';
+  };
+
+  if (viewMode === 'table') {
+    return (
+      <div className="flex h-full flex-col">
+        <div className="border-b border-slate-200 px-5 py-4">
+          <h2 className="text-base font-semibold text-slate-900">Dropped Workflow Components</h2>
+          <p className="text-sm text-slate-500">{activeNodes.length} component{activeNodes.length === 1 ? '' : 's'} on canvas</p>
         </div>
-      </div>
-
-      {viewMode === 'table' ? (
         <div className="flex-1 overflow-auto p-5">
-          <div className="overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_14px_32px_rgba(15,23,42,0.05)]">
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
             <table className="w-full text-left">
               <thead className="bg-slate-50">
                 <tr>
-                  <th className="px-5 py-4 text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">Stage</th>
+                  <th className="px-5 py-4 text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">Component</th>
                   <th className="px-5 py-4 text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">Status</th>
                   <th className="px-5 py-4 text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">Detail</th>
                 </tr>
               </thead>
               <tbody>
-                {stages
-                  .filter((stage) => {
-                    if (!searchNeedle) return true;
-                    return `${stage.label} ${stage.detail || ''}`.toLowerCase().includes(searchNeedle);
-                  })
-                  .map((stage) => (
-                    <tr key={stage.id} className="border-t border-slate-100">
-                      <td className="px-5 py-4 text-sm font-semibold text-slate-900">{stage.label}</td>
-                      <td className="px-5 py-4">
-                        <div className="flex items-center gap-2">
-                          <StatusIcon status={stage.status} />
-                          <StatusLabel status={stage.status} />
-                        </div>
-                      </td>
-                      <td className="px-5 py-4 text-sm text-slate-600">
-                        {stage.detail || 'Waiting for configuration'}
-                      </td>
-                    </tr>
-                  ))}
+                {visibleNodes.map((node) => (
+                  <tr key={node.id} className="border-t border-slate-100">
+                    <td className="px-5 py-4 text-sm font-semibold text-slate-900">{node.title}</td>
+                    <td className="px-5 py-4">
+                      <div className="flex items-center gap-2">
+                        <StatusIcon status={node.status} />
+                        <span className="text-sm text-slate-600">{statusLabel(node.status)}</span>
+                      </div>
+                    </td>
+                    <td className="px-5 py-4 text-sm text-slate-600">{node.subtitle}</td>
+                  </tr>
+                ))}
+                {activeNodes.length === 0 && (
+                  <tr>
+                    <td colSpan={3} className="px-5 py-12 text-center text-sm text-slate-500">
+                      Drag components from the sidebar to build a workflow table.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         </div>
-      ) : (
-        <div className="relative flex-1 overflow-auto bg-[#f7f5f1]">
-          <div
-            className="relative min-h-full min-w-[980px]"
-            style={{
-              backgroundImage: 'radial-gradient(circle at 1px 1px, rgba(148, 163, 184, 0.24) 1px, transparent 0)',
-              backgroundSize: '24px 24px',
-            }}
-          >
-            <div className="absolute left-10 top-8">
-              <Badge className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500 shadow-sm hover:bg-white">
-                Starting point
-              </Badge>
-            </div>
+      </div>
+    );
+  }
 
-            <ConnectorSvg />
-
-            {graphNodes.map((node) => {
-              const dimmed =
-                !!searchNeedle &&
-                !`${node.title} ${node.subtitle} ${node.detail || ''} ${node.bodyTitle || ''} ${node.bodyValue || ''}`
-                  .toLowerCase()
-                  .includes(searchNeedle);
-
-              return <GraphNodeCard key={node.id} node={node} dimmed={dimmed} />;
-            })}
-
-            <PlusMarker left={262} top={102} />
-            <PlusMarker left={556} top={102} />
-            <PlusMarker left={172} top={430} />
-            <PlusMarker left={584} top={500} />
-
-            <div className="absolute right-6 top-[250px] flex items-center">
-              <button
-                type="button"
-                className="mr-2 flex h-12 w-12 items-center justify-center rounded-2xl border-2 border-blue-400 bg-white text-blue-600 shadow-[0_16px_40px_rgba(59,130,246,0.18)]"
-              >
-                <span className="text-3xl leading-none">+</span>
-              </button>
-              <div className="w-56 rounded-[24px] border border-slate-200 bg-white p-3 shadow-[0_24px_48px_rgba(15,23,42,0.12)]">
-                <div className="space-y-2">
-                  <button
-                    type="button"
-                    onClick={() => onSetGenMode('manual')}
-                    className="flex w-full items-center gap-3 rounded-2xl border border-slate-200 px-3 py-3 text-left transition-colors hover:bg-slate-50"
-                  >
-                    <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-100 text-slate-600">
-                      <PenTool className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">Manual Prompt</p>
-                      <p className="text-xs text-slate-500">Switch the workflow to prompt-driven authoring.</p>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSetGenMode('file');
-                      onOpenFilePanel();
-                    }}
-                    className="flex w-full items-center gap-3 rounded-2xl border border-slate-200 px-3 py-3 text-left transition-colors hover:bg-slate-50"
-                  >
-                    <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-100 text-slate-600">
-                      <Upload className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">Requirement Docs</p>
-                      <p className="text-xs text-slate-500">Choose BRDs and feasibility files for AI generation.</p>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onGenerate}
-                    className="flex w-full items-center gap-3 rounded-2xl border border-blue-200 bg-blue-50 px-3 py-3 text-left transition-colors hover:bg-blue-100"
-                  >
-                    <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-500 text-white">
-                      <Play className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-semibold text-blue-900">Run Workflow</p>
-                      <p className="text-xs text-blue-700">Submit the configured graph to the AI pipeline.</p>
-                    </div>
-                  </button>
-                </div>
+  return (
+    <div className="flex h-full flex-col">
+      <div className="border-b border-slate-200 px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Drag Workflow Canvas</h2>
+            <p className="text-sm text-slate-500">
+              Drag blocks from the sidebar, then use the link button on two blocks to connect them.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <div className="min-w-[170px]">
+              <div className="mb-1 flex items-center justify-between text-xs text-slate-500">
+                <span>Configured</span>
+                <span>{finishedCount}/{stages.length}</span>
               </div>
+              <Progress value={(finishedCount / stages.length) * 100} className="h-2 bg-slate-200" />
             </div>
-
-            <div className="absolute bottom-8 left-8 flex gap-3 md:hidden">
-              {graphNodes.map((node) => (
-                <div key={node.id} className="rounded-2xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
-                  <p className="text-sm font-semibold text-slate-900">{node.title}</p>
-                  <p className="text-xs text-slate-500">{node.subtitle}</p>
-                </div>
-              ))}
-            </div>
+            <Button type="button" variant="outline" onClick={autoWire} disabled={activeNodes.length < 2} className="h-10 rounded-xl">
+              <Link2 className="mr-2 h-4 w-4" />
+              Auto connect
+            </Button>
+            <Button type="button" onClick={onGenerate} disabled={generating} className="h-10 rounded-xl bg-blue-600 text-white hover:bg-blue-500">
+              {generating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
+              Run
+            </Button>
           </div>
         </div>
-      )}
+      </div>
+
+      <div
+        className="relative flex-1 overflow-auto bg-[#f7f5f1]"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={handleDrop}
+      >
+        <div
+          className="relative min-h-full min-w-[920px]"
+          style={{
+            backgroundImage: 'radial-gradient(circle at 1px 1px, rgba(148, 163, 184, 0.24) 1px, transparent 0)',
+            backgroundSize: '24px 24px',
+          }}
+        >
+          <svg className="pointer-events-none absolute inset-0 h-full w-full" width="920" height="760">
+            {connections.map((connection) => {
+              const from = nodesById[connection.from];
+              const to = nodesById[connection.to];
+              if (!activeNodeIds.includes(connection.from) || !activeNodeIds.includes(connection.to)) return null;
+              return (
+                <path
+                  key={`${connection.from}-${connection.to}`}
+                  d={connectionPath(from, to)}
+                  fill="none"
+                  stroke="#2563EB"
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              );
+            })}
+          </svg>
+
+          {activeNodes.length === 0 && (
+            <div className="absolute left-1/2 top-1/2 w-[420px] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-dashed border-slate-300 bg-white/90 p-8 text-center shadow-sm">
+              <Cpu className="mx-auto h-10 w-10 text-blue-600" />
+              <h3 className="mt-4 text-lg font-semibold text-slate-900">Build the workflow from the sidebar</h3>
+              <p className="mt-2 text-sm text-slate-500">
+                Drop a testcase, run values, executor, BRD file, and AI model here. Connect the blocks to define how generation should run.
+              </p>
+            </div>
+          )}
+
+          {visibleNodes.map((node) => {
+            const styles = toneStyles[node.tone];
+            const Icon = node.icon;
+            const isConnecting = connectingFrom === node.id;
+
+            return (
+              <motion.div
+                key={node.id}
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className={`absolute w-[248px] rounded-2xl border bg-white p-4 shadow-[0_18px_40px_rgba(15,23,42,0.08)] ${styles.card}`}
+                style={{ left: node.x, top: node.y }}
+              >
+                <div className="flex items-start gap-3">
+                  <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${styles.icon}`}>
+                    <Icon className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-900">{node.title}</p>
+                        <p className="mt-1 line-clamp-2 text-xs text-slate-500">{node.subtitle}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeNode(node.id)}
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <Badge variant="outline" className={`rounded-full ${styles.badge}`}>
+                        <StatusIcon status={node.status} />
+                        <span className="ml-1">{statusLabel(node.status)}</span>
+                      </Badge>
+                      {node.detail && (
+                        <Badge variant="outline" className="rounded-full border-slate-200 bg-slate-50 text-slate-600">
+                          {node.detail}
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-4 flex gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => onBlockSelect(node.id)}
+                    className="h-9 flex-1 rounded-xl border-blue-200 text-blue-700 hover:bg-blue-50"
+                  >
+                    {getNodeActionLabel(node.id)}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={isConnecting ? 'default' : 'outline'}
+                    onClick={() => handleConnectClick(node.id)}
+                    className={`h-9 flex-1 rounded-xl ${isConnecting ? 'bg-blue-600 text-white hover:bg-blue-500' : ''}`}
+                  >
+                    <Link2 className="mr-2 h-4 w-4" />
+                    {isConnecting ? 'Pick target' : 'Connect'}
+                  </Button>
+                </div>
+              </motion.div>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }

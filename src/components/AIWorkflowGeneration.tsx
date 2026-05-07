@@ -10,15 +10,24 @@ import { buildApiUrl } from '@/config/api';
 import {
   ArrowLeft,
   ArrowRight,
+  Brain,
+  Cpu,
+  Database,
   Download,
   Eye,
+  FileSpreadsheet,
   FileText,
   Filter,
+  Link2,
   Loader2,
   MoreHorizontal,
   Search,
+  ServerCog,
   Sparkles,
   Table2,
+  TestTube,
+  Upload,
+  Variable,
   Workflow,
   X,
 } from 'lucide-react';
@@ -43,13 +52,29 @@ import {
   saveGeneratedSteps,
 } from '@/services/aiWorkflowService';
 import { ConfigurationPanel } from '@/components/ai-workflow/ConfigurationPanel';
-import { OrchestrationCanvas } from '@/components/ai-workflow/OrchestrationCanvas';
+import { OrchestrationCanvas, type WorkflowCanvasNodeId } from '@/components/ai-workflow/OrchestrationCanvas';
 import { PreviewModal } from '@/components/ai-workflow/WorkflowModals';
 
 type GenerationMode = 'manual' | 'file';
 
 interface AIWorkflowGenerationProps {
   onBack?: () => void;
+}
+
+interface ExcelValueFile {
+  id: number;
+  file_name?: string;
+  original_name?: string;
+  uploaded_at?: string;
+  file_size?: number;
+}
+
+interface MappedExcelValues {
+  found: boolean;
+  excelFileId: number | null;
+  excelSheetName: string;
+  availableSheets: string[];
+  dataSets: number;
 }
 
 const OPENAI_MODEL_OPTIONS = [
@@ -62,6 +87,105 @@ const OPENAI_MODEL_OPTIONS = [
   { value: 'gpt-4.1', label: 'GPT-4.1' },
   { value: 'gpt-4.1-mini', label: 'GPT-4.1 Mini' },
 ];
+
+const DRAG_COMPONENTS: Array<{
+  id: WorkflowCanvasNodeId;
+  label: string;
+  helper: string;
+  icon: React.ComponentType<{ className?: string }>;
+  tone: string;
+}> = [
+  {
+    id: 'project',
+    label: 'Project',
+    helper: 'Workspace for generated assets',
+    icon: Database,
+    tone: 'bg-blue-50 text-blue-700 border-blue-100',
+  },
+  {
+    id: 'module',
+    label: 'Module',
+    helper: 'Feature area for testcase output',
+    icon: TestTube,
+    tone: 'bg-sky-50 text-sky-700 border-sky-100',
+  },
+  {
+    id: 'testcase',
+    label: 'Testcase',
+    helper: 'Target case to run or enrich',
+    icon: FileText,
+    tone: 'bg-amber-50 text-amber-700 border-amber-100',
+  },
+  {
+    id: 'values',
+    label: 'Run values',
+    helper: 'Inputs needed to run the testcase',
+    icon: Variable,
+    tone: 'bg-violet-50 text-violet-700 border-violet-100',
+  },
+  {
+    id: 'executor',
+    label: 'Executor',
+    helper: 'Attach Selenium or Playwright runner',
+    icon: ServerCog,
+    tone: 'bg-slate-100 text-slate-700 border-slate-200',
+  },
+  {
+    id: 'brd',
+    label: 'BRD file',
+    helper: 'Document source for testcase generation',
+    icon: Upload,
+    tone: 'bg-emerald-50 text-emerald-700 border-emerald-100',
+  },
+  {
+    id: 'model',
+    label: 'AI model',
+    helper: 'Connect model to testcase',
+    icon: Brain,
+    tone: 'bg-rose-50 text-rose-700 border-rose-100',
+  },
+  {
+    id: 'generation',
+    label: 'Generate',
+    helper: 'Run the AI workflow',
+    icon: Cpu,
+    tone: 'bg-indigo-50 text-indigo-700 border-indigo-100',
+  },
+  {
+    id: 'persistence',
+    label: 'Save output',
+    helper: 'Persist generated testcases and steps',
+    icon: Sparkles,
+    tone: 'bg-emerald-50 text-emerald-700 border-emerald-100',
+  },
+];
+
+function DraggableWorkflowCard({
+  component,
+}: {
+  component: (typeof DRAG_COMPONENTS)[number];
+}) {
+  const Icon = component.icon;
+
+  return (
+    <div
+      draggable
+      onDragStart={(event) => {
+        event.dataTransfer.setData('application/x-ai-workflow-node', JSON.stringify({ id: component.id }));
+        event.dataTransfer.effectAllowed = 'copy';
+      }}
+      className="flex cursor-grab items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm transition-all hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-md active:cursor-grabbing"
+    >
+      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${component.tone}`}>
+        <Icon className="h-4 w-4" />
+      </div>
+      <div className="min-w-0">
+        <p className="truncate text-sm font-semibold text-slate-900">{component.label}</p>
+        <p className="line-clamp-1 text-xs text-slate-500">{component.helper}</p>
+      </div>
+    </div>
+  );
+}
 
 const AIWorkflowGeneration: React.FC<AIWorkflowGenerationProps> = ({ onBack }) => {
   const { toast } = useToast();
@@ -96,6 +220,7 @@ const AIWorkflowGeneration: React.FC<AIWorkflowGenerationProps> = ({ onBack }) =
   const [brdFilterType, setBrdFilterType] = useState<string>('all');
   const [selectedAiModel, setSelectedAiModel] = useState<string>('gpt-5.4');
   const [isBatchModelSelectionOpen, setIsBatchModelSelectionOpen] = useState(false);
+  const [isCanvasModelPickerOpen, setIsCanvasModelPickerOpen] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [genResult, setGenResult] = useState<AIGenerationResult | null>(null);
   const [showPreview, setShowPreview] = useState(false);
@@ -104,6 +229,24 @@ const AIWorkflowGeneration: React.FC<AIWorkflowGenerationProps> = ({ onBack }) =
   const [saveError, setSaveError] = useState<string | null>(null);
   const [canvasView, setCanvasView] = useState<'graph' | 'table'>('graph');
   const [canvasSearchQuery, setCanvasSearchQuery] = useState('');
+  const [canvasPicker, setCanvasPicker] = useState<'project' | 'module' | 'testcase' | null>(null);
+  const [canvasPickerSearch, setCanvasPickerSearch] = useState('');
+  const [isValuesDialogOpen, setIsValuesDialogOpen] = useState(false);
+  const [excelValueFiles, setExcelValueFiles] = useState<ExcelValueFile[]>([]);
+  const [mappedExcelValues, setMappedExcelValues] = useState<MappedExcelValues>({
+    found: false,
+    excelFileId: null,
+    excelSheetName: '',
+    availableSheets: [],
+    dataSets: 0,
+  });
+  const [excelValuesLoading, setExcelValuesLoading] = useState(false);
+  const [excelValuesError, setExcelValuesError] = useState<string | null>(null);
+  const [selectedExcelValueFileId, setSelectedExcelValueFileId] = useState<number | null>(null);
+  const [excelValueSheets, setExcelValueSheets] = useState<string[]>([]);
+  const [selectedExcelValueSheet, setSelectedExcelValueSheet] = useState('');
+  const [excelSheetsLoading, setExcelSheetsLoading] = useState(false);
+  const [excelValueMapping, setExcelValueMapping] = useState(false);
 
   const updStage = useCallback((id: string, update: Partial<WorkflowStage>) => {
     setStages((previous) => previous.map((stage) => (stage.id === id ? { ...stage, ...update } : stage)));
@@ -416,6 +559,24 @@ const AIWorkflowGeneration: React.FC<AIWorkflowGenerationProps> = ({ onBack }) =
     return matchesSearch && matchesUploadMode && matchesType;
   });
 
+  const filteredCanvasProjects = projects.filter((project) =>
+    `${project.name || project.project_name || ''} ${project.description || ''}`
+      .toLowerCase()
+      .includes(canvasPickerSearch.trim().toLowerCase()),
+  );
+
+  const filteredCanvasModules = modules.filter((module) =>
+    `${module.module_name || ''} ${module.description || ''}`
+      .toLowerCase()
+      .includes(canvasPickerSearch.trim().toLowerCase()),
+  );
+
+  const filteredCanvasTestCases = testCases.filter((testCase) =>
+    `${testCase.name || testCase.test_case_name || ''} ${testCase.testcase_id || testCase.tc_id || ''}`
+      .toLowerCase()
+      .includes(canvasPickerSearch.trim().toLowerCase()),
+  );
+
   const persistGeneratedSteps = async (result: AIGenerationResult, testCase: TestCase) => {
     const identifier = tcId(testCase);
     if (!identifier) {
@@ -620,6 +781,262 @@ const AIWorkflowGeneration: React.FC<AIWorkflowGenerationProps> = ({ onBack }) =
     setShowFilePanel(true);
   };
 
+  const loadExcelValueOptions = async () => {
+    setExcelValuesLoading(true);
+    setExcelValuesError(null);
+    try {
+      const filesResponse = await fetch(buildApiUrl('/api/excel-files'));
+      if (!filesResponse.ok) {
+        throw new Error('Failed to load uploaded Excel files');
+      }
+      const filesPayload = await filesResponse.json();
+      const files = Array.isArray(filesPayload.files) ? filesPayload.files : [];
+      setExcelValueFiles(files);
+
+      if (!selectedTC) {
+        setMappedExcelValues({
+          found: false,
+          excelFileId: null,
+          excelSheetName: '',
+          availableSheets: [],
+          dataSets: 0,
+        });
+        if (files.length > 0) {
+          const firstFileId = Number(files[0].id);
+          setSelectedExcelValueFileId(firstFileId);
+          void loadExcelValueSheets(firstFileId);
+        }
+        return;
+      }
+
+      const encodedName = encodeURIComponent(tcDisplayName(selectedTC));
+      const selectedTcId = selectedTC.id ? `?testcaseId=${encodeURIComponent(String(selectedTC.id))}` : '';
+      const mappedResponse = await fetch(buildApiUrl(`/api/testcases/${encodedName}/mapped-excel${selectedTcId}`));
+
+      if (!mappedResponse.ok) {
+        setMappedExcelValues({
+          found: false,
+          excelFileId: null,
+          excelSheetName: '',
+          availableSheets: [],
+          dataSets: 0,
+        });
+        return;
+      }
+
+      const mappedPayload = await mappedResponse.json();
+      const availableSheets = Array.isArray(mappedPayload.availableSheets)
+        ? mappedPayload.availableSheets
+            .map((sheet: unknown) => String(sheet || '').trim())
+            .filter((sheet: string) => sheet.length > 0)
+        : [];
+
+      setMappedExcelValues({
+        found: mappedPayload.found !== false && availableSheets.length > 0,
+        excelFileId: Number(mappedPayload.excelFileId || 0) || null,
+        excelSheetName: String(mappedPayload.excelSheetName || mappedPayload.excel_sheet_name || '').trim(),
+        availableSheets,
+        dataSets: Number(mappedPayload.dataSets || 0),
+      });
+
+      const mappedFileId = Number(mappedPayload.excelFileId || 0);
+      const nextFileId = mappedFileId > 0 ? mappedFileId : Number(files[0]?.id || 0);
+      if (nextFileId > 0) {
+        setSelectedExcelValueFileId(nextFileId);
+        void loadExcelValueSheets(nextFileId, String(mappedPayload.excelSheetName || mappedPayload.excel_sheet_name || '').trim());
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to load Excel values';
+      setExcelValuesError(message);
+      setExcelValueFiles([]);
+      setMappedExcelValues({
+        found: false,
+        excelFileId: null,
+        excelSheetName: '',
+        availableSheets: [],
+        dataSets: 0,
+      });
+      setSelectedExcelValueFileId(null);
+      setExcelValueSheets([]);
+      setSelectedExcelValueSheet('');
+    } finally {
+      setExcelValuesLoading(false);
+    }
+  };
+
+  const loadExcelValueSheets = async (fileId: number, preferredSheet = '') => {
+    if (!fileId) {
+      setExcelValueSheets([]);
+      setSelectedExcelValueSheet('');
+      return;
+    }
+
+    setExcelSheetsLoading(true);
+    try {
+      const response = await fetch(buildApiUrl(`/api/excel-files/${fileId}/sheets`));
+      if (!response.ok) {
+        throw new Error('Failed to load Excel sheets');
+      }
+      const payload = await response.json();
+      const sheets = Array.isArray(payload.sheets)
+        ? payload.sheets
+            .map((sheet: any) => String(sheet.sheet_name || sheet.name || sheet || '').trim())
+            .filter((sheet: string) => sheet.length > 0)
+        : [];
+      setExcelValueSheets(sheets);
+      setSelectedExcelValueSheet(preferredSheet && sheets.includes(preferredSheet) ? preferredSheet : sheets[0] || '');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to load Excel sheets';
+      setExcelValuesError(message);
+      setExcelValueSheets([]);
+      setSelectedExcelValueSheet('');
+    } finally {
+      setExcelSheetsLoading(false);
+    }
+  };
+
+  const handleExcelValueFileSelect = (fileId: number) => {
+    setSelectedExcelValueFileId(fileId);
+    void loadExcelValueSheets(fileId);
+  };
+
+  const handleMapExcelValueToTestcase = async () => {
+    if (!selectedTC) {
+      toast({
+        title: 'Testcase required',
+        description: 'Select or connect a testcase block before mapping Excel values.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    if (!selectedExcelValueFileId || !selectedExcelValueSheet) {
+      toast({
+        title: 'Excel sheet required',
+        description: 'Select an uploaded Excel file and sheet/page first.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    setExcelValueMapping(true);
+    try {
+      const parseResponse = await fetch(
+        buildApiUrl(`/api/excel-files/${selectedExcelValueFileId}/parse?sheet_name=${encodeURIComponent(selectedExcelValueSheet)}`),
+      );
+      const parsePayload = await parseResponse.json().catch(() => ({}));
+      if (!parseResponse.ok) {
+        throw new Error(parsePayload?.error || 'Could not parse selected Excel sheet');
+      }
+
+      const dataSets = Number(parsePayload?.data_sets || 0);
+      if (!Number.isFinite(dataSets) || dataSets <= 0) {
+        throw new Error('Selected sheet/page does not contain mappable values');
+      }
+
+      const encodedName = encodeURIComponent(tcDisplayName(selectedTC));
+      const updateResponse = await fetch(buildApiUrl(`/api/testcases/${encodedName}/mapped-excel`), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          testcaseId: selectedTC.id,
+          excelFileId: selectedExcelValueFileId,
+          sheetName: selectedExcelValueSheet,
+          dataSets,
+        }),
+      });
+
+      if (!updateResponse.ok) {
+        const errorPayload = await updateResponse.json().catch(() => ({}));
+        throw new Error(errorPayload?.error || 'Failed to map Excel sheet to testcase');
+      }
+
+      setNlPrompt(`Use Excel values from sheet "${selectedExcelValueSheet}" for testcase "${tcDisplayName(selectedTC)}".`);
+      updStage('testcase', { status: 'complete', detail: tcDisplayName(selectedTC) });
+      toast({
+        title: 'Excel Values Connected',
+        description: `"${selectedExcelValueSheet}" is mapped to "${tcDisplayName(selectedTC)}" with ${dataSets} dataset${dataSets === 1 ? '' : 's'}.`,
+      });
+      await loadExcelValueOptions();
+    } catch (error) {
+      toast({
+        title: 'Mapping Failed',
+        description: error instanceof Error ? error.message : 'Could not map Excel values to testcase',
+        variant: 'destructive',
+      });
+    } finally {
+      setExcelValueMapping(false);
+    }
+  };
+
+  const openValuesDialog = () => {
+    setGenMode('manual');
+    setIsValuesDialogOpen(true);
+    void loadExcelValueOptions();
+  };
+
+  const openCanvasPicker = (picker: 'project' | 'module' | 'testcase') => {
+    setCanvasPicker(picker);
+    setCanvasPickerSearch('');
+  };
+
+  const handleCanvasBlockSelect = (nodeId: WorkflowCanvasNodeId) => {
+    if (nodeId === 'project') {
+      void loadProjects();
+      openCanvasPicker('project');
+      return;
+    }
+
+    if (nodeId === 'module') {
+      if (!selectedProject) {
+        toast({ title: 'Project required', description: 'Select a project before choosing a module.', variant: 'destructive' });
+        return;
+      }
+      void loadModules(selectedProject.id);
+      openCanvasPicker('module');
+      return;
+    }
+
+    if (nodeId === 'testcase') {
+      if (!selectedModule) {
+        toast({ title: 'Module required', description: 'Select a module before choosing a testcase.', variant: 'destructive' });
+        return;
+      }
+      void loadTestCases(selectedModule.id);
+      openCanvasPicker('testcase');
+      return;
+    }
+
+    if (nodeId === 'brd') {
+      handleOpenFilePanel();
+      return;
+    }
+
+    if (nodeId === 'values') {
+      openValuesDialog();
+      return;
+    }
+
+    if (nodeId === 'model') {
+      setIsCanvasModelPickerOpen(true);
+      return;
+    }
+
+    if (nodeId === 'generation') {
+      void handleGenerate();
+      return;
+    }
+
+    if (nodeId === 'persistence') {
+      setShowPreview(true);
+      return;
+    }
+
+    toast({ title: 'Executor selected', description: 'Connect the executor block to the testcase block.' });
+  };
+
   const completedStageCount = stages.filter((stage) => stage.status === 'complete').length;
   const primaryActionDisabled =
     generating ||
@@ -635,6 +1052,20 @@ const AIWorkflowGeneration: React.FC<AIWorkflowGenerationProps> = ({ onBack }) =
           year: 'numeric',
         })}`
       : 'Draft not saved yet';
+
+  const formatExcelFileSize = (bytes?: number) => {
+    const value = Number(bytes || 0);
+    if (!value) return 'Unknown size';
+    const units = ['Bytes', 'KB', 'MB', 'GB'];
+    const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
+    return `${Number((value / Math.pow(1024, index)).toFixed(2))} ${units[index]}`;
+  };
+
+  const formatExcelDate = (value?: string) => {
+    if (!value) return 'Upload date unavailable';
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+  };
 
   return (
     <div className="rounded-[32px] bg-[#e9e5df] p-3 sm:p-5">
@@ -777,10 +1208,94 @@ const AIWorkflowGeneration: React.FC<AIWorkflowGenerationProps> = ({ onBack }) =
 
         <div className="flex flex-1 min-h-0 flex-col lg:flex-row">
           <motion.div
+            className="w-full border-b border-slate-200 bg-[#fcfbf8] lg:w-[410px] lg:border-b-0 lg:border-r"
+            initial={{ opacity: 0, x: -18 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ type: 'spring', stiffness: 120, damping: 16, delay: 0.12 }}
+          >
+            <div className="flex h-full min-h-0 flex-col">
+              <div className="border-b border-slate-200 bg-white px-5 py-4">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-900 text-white shadow-sm">
+                    <Workflow className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">Workflow Sidebar</h2>
+                    <p className="mt-1 text-sm text-slate-500">
+                      Drag components onto the canvas, then connect the blocks.
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-4 grid grid-cols-1 gap-2">
+                  {DRAG_COMPONENTS.map((component) => (
+                    <DraggableWorkflowCard key={component.id} component={component} />
+                  ))}
+                </div>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-hidden">
+                <ConfigurationPanel
+                  projectName={projectName}
+                  setProjectName={setProjectName}
+                  selectedProject={selectedProject}
+                  projects={projects}
+                  projLoading={projLoading}
+                  onSelectProject={handleSelectProject}
+                  onOpenProjectList={() => {
+                    void loadProjects();
+                  }}
+                  onCreateProject={handleCreateProject}
+                  onClearProject={handleClearProject}
+                  projCreating={projCreating}
+                  moduleName={moduleName}
+                  setModuleName={setModuleName}
+                  selectedModule={selectedModule}
+                  modules={modules}
+                  modLoading={modLoading}
+                  onSelectModule={handleSelectModule}
+                  onOpenModuleList={() => {
+                    if (selectedProject) void loadModules(selectedProject.id);
+                  }}
+                  onCreateModule={handleCreateModule}
+                  onClearModule={handleClearModule}
+                  modCreating={modCreating}
+                  moduleDisabled={!selectedProject}
+                  tcName={tcName}
+                  setTcName={setTcName}
+                  selectedTC={selectedTC}
+                  testCases={testCases}
+                  tcLoading={tcLoading}
+                  onSelectTC={handleSelectTC}
+                  onOpenTCList={() => {
+                    if (selectedModule) void loadTestCases(selectedModule.id);
+                  }}
+                  onCreateTC={handleCreateTC}
+                  onClearTC={handleClearTC}
+                  tcCreating={tcCreating}
+                  tcDisabled={!selectedModule}
+                  genMode={genMode}
+                  setGenMode={setGenMode}
+                  nlPrompt={nlPrompt}
+                  setNlPrompt={setNlPrompt}
+                  selectedBrdFiles={selectedBrdFiles}
+                  onSelectFile={handleOpenFilePanel}
+                  onClearSelectedFiles={handleClearSelectedBrdFiles}
+                  onGenerate={handleGenerate}
+                  generating={generating}
+                  genDisabled={!selectedModule || (genMode === 'manual' && !selectedTC)}
+                  selectedAiModel={selectedAiModel}
+                  setSelectedAiModel={setSelectedAiModel}
+                  openaiModels={OPENAI_MODEL_OPTIONS}
+                />
+              </div>
+            </div>
+          </motion.div>
+
+          <motion.div
             className="min-h-0 min-w-0 flex-1 bg-[#f7f5f1]"
             initial={{ opacity: 0, x: 18 }}
             animate={{ opacity: 1, x: 0 }}
-            transition={{ type: 'spring', stiffness: 120, damping: 16, delay: 0.12 }}
+            transition={{ type: 'spring', stiffness: 120, damping: 16, delay: 0.2 }}
           >
             <OrchestrationCanvas
               stages={stages}
@@ -800,71 +1315,347 @@ const AIWorkflowGeneration: React.FC<AIWorkflowGenerationProps> = ({ onBack }) =
               onSetGenMode={setGenMode}
               onOpenFilePanel={handleOpenFilePanel}
               onGenerate={handleGenerate}
-            />
-          </motion.div>
-
-          <motion.div
-            className="w-full border-t border-slate-200 bg-[#fcfbf8] lg:w-[370px] lg:border-l lg:border-t-0"
-            initial={{ opacity: 0, x: 18 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ type: 'spring', stiffness: 120, damping: 16, delay: 0.2 }}
-          >
-            <ConfigurationPanel
-              projectName={projectName}
-              setProjectName={setProjectName}
-              selectedProject={selectedProject}
-              projects={projects}
-              projLoading={projLoading}
-              onSelectProject={handleSelectProject}
-              onOpenProjectList={() => {
-                void loadProjects();
-              }}
-              onCreateProject={handleCreateProject}
-              onClearProject={handleClearProject}
-              projCreating={projCreating}
-              moduleName={moduleName}
-              setModuleName={setModuleName}
-              selectedModule={selectedModule}
-              modules={modules}
-              modLoading={modLoading}
-              onSelectModule={handleSelectModule}
-              onOpenModuleList={() => {
-                if (selectedProject) void loadModules(selectedProject.id);
-              }}
-              onCreateModule={handleCreateModule}
-              onClearModule={handleClearModule}
-              modCreating={modCreating}
-              moduleDisabled={!selectedProject}
-              tcName={tcName}
-              setTcName={setTcName}
-              selectedTC={selectedTC}
-              testCases={testCases}
-              tcLoading={tcLoading}
-              onSelectTC={handleSelectTC}
-              onOpenTCList={() => {
-                if (selectedModule) void loadTestCases(selectedModule.id);
-              }}
-              onCreateTC={handleCreateTC}
-              onClearTC={handleClearTC}
-              tcCreating={tcCreating}
-              tcDisabled={!selectedModule}
-              genMode={genMode}
-              setGenMode={setGenMode}
-              nlPrompt={nlPrompt}
-              setNlPrompt={setNlPrompt}
-              selectedBrdFiles={selectedBrdFiles}
-              onSelectFile={handleOpenFilePanel}
-              onClearSelectedFiles={handleClearSelectedBrdFiles}
-              onGenerate={handleGenerate}
-              generating={generating}
-              genDisabled={!selectedModule || (genMode === 'manual' && !selectedTC)}
-              selectedAiModel={selectedAiModel}
-              setSelectedAiModel={setSelectedAiModel}
-              openaiModels={OPENAI_MODEL_OPTIONS}
+              onBlockSelect={handleCanvasBlockSelect}
             />
           </motion.div>
         </div>
       </motion.div>
+
+      <Dialog open={canvasPicker !== null} onOpenChange={(open) => !open && setCanvasPicker(null)}>
+        <DialogContent className="bg-white sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle className="text-gray-900">
+              {canvasPicker === 'project'
+                ? 'Select Project'
+                : canvasPicker === 'module'
+                  ? 'Select Module'
+                  : 'Select Testcase'}
+            </DialogTitle>
+            <DialogDescription>
+              This selection updates the dropped workflow block on the canvas.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Input
+                value={canvasPickerSearch}
+                onChange={(event) => setCanvasPickerSearch(event.target.value)}
+                placeholder="Search..."
+                className="bg-slate-50 pl-10"
+              />
+            </div>
+
+            <div className="max-h-[360px] space-y-2 overflow-y-auto">
+              {canvasPicker === 'project' && projLoading ? (
+                <div className="flex items-center justify-center py-8 text-sm text-slate-500">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Loading projects...
+                </div>
+              ) : canvasPicker === 'module' && modLoading ? (
+                <div className="flex items-center justify-center py-8 text-sm text-slate-500">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Loading modules...
+                </div>
+              ) : canvasPicker === 'testcase' && tcLoading ? (
+                <div className="flex items-center justify-center py-8 text-sm text-slate-500">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Loading testcases...
+                </div>
+              ) : canvasPicker === 'project' ? (
+                filteredCanvasProjects.length === 0 ? (
+                  <div className="py-8 text-center text-sm text-slate-500">No projects found.</div>
+                ) : (
+                  filteredCanvasProjects.map((project) => (
+                    <button
+                      key={project.id}
+                      type="button"
+                      onClick={() => {
+                        handleSelectProject(project);
+                        setCanvasPicker(null);
+                      }}
+                      className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-left transition-colors hover:bg-blue-50"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-900">{projDisplayName(project)}</p>
+                        <p className="truncate text-xs text-slate-500">{project.description || 'Existing project'}</p>
+                      </div>
+                      <Badge className="bg-blue-600 text-white hover:bg-blue-600">Select</Badge>
+                    </button>
+                  ))
+                )
+              ) : canvasPicker === 'module' ? (
+                filteredCanvasModules.length === 0 ? (
+                  <div className="py-8 text-center text-sm text-slate-500">No modules found.</div>
+                ) : (
+                  filteredCanvasModules.map((module) => (
+                    <button
+                      key={module.id}
+                      type="button"
+                      onClick={() => {
+                        handleSelectModule(module);
+                        setCanvasPicker(null);
+                      }}
+                      className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-left transition-colors hover:bg-blue-50"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-900">{modDisplayName(module)}</p>
+                        <p className="truncate text-xs text-slate-500">{module.description || 'Module in selected project'}</p>
+                      </div>
+                      <Badge className="bg-blue-600 text-white hover:bg-blue-600">Select</Badge>
+                    </button>
+                  ))
+                )
+              ) : filteredCanvasTestCases.length === 0 ? (
+                <div className="py-8 text-center text-sm text-slate-500">No testcases found.</div>
+              ) : (
+                filteredCanvasTestCases.map((testCase) => (
+                  <button
+                    key={testCase.id}
+                    type="button"
+                    onClick={() => {
+                      handleSelectTC(testCase);
+                      setCanvasPicker(null);
+                    }}
+                    className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-left transition-colors hover:bg-blue-50"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-slate-900">{tcDisplayName(testCase)}</p>
+                      <p className="truncate text-xs text-slate-500">
+                        {testCase.testcase_id || testCase.tc_id || testCase.priority || 'Existing testcase'}
+                      </p>
+                    </div>
+                    <Badge className="bg-blue-600 text-white hover:bg-blue-600">Select</Badge>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={isCanvasModelPickerOpen} onOpenChange={setIsCanvasModelPickerOpen}>
+        <DialogContent className="bg-white sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-gray-900">Select AI Model</DialogTitle>
+            <DialogDescription>Choose the model connected to the testcase block.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            {OPENAI_MODEL_OPTIONS.map((model) => (
+              <button
+                key={model.value}
+                type="button"
+                onClick={() => {
+                  setSelectedAiModel(model.value);
+                  setIsCanvasModelPickerOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-xl border p-3 text-left transition-colors ${
+                  selectedAiModel === model.value
+                    ? 'border-blue-300 bg-blue-50 text-blue-900'
+                    : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-blue-50'
+                }`}
+              >
+                <span className="text-sm font-semibold">{model.label}</span>
+                {selectedAiModel === model.value && <Badge className="bg-blue-600 text-white hover:bg-blue-600">Selected</Badge>}
+              </button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={isValuesDialogOpen} onOpenChange={setIsValuesDialogOpen}>
+        <DialogContent className="bg-white sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-gray-900">Select Values From Excel</DialogTitle>
+            <DialogDescription>
+              Showing Excel values added through the Development phase Select Excel Values flow.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-5">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <p className="text-sm font-semibold text-slate-900">
+                {selectedTC ? tcDisplayName(selectedTC) : 'No testcase selected'}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                {selectedTC
+                  ? 'Choose an uploaded Excel file and sheet/page, then map it to this testcase.'
+                  : 'Select or connect a testcase block first before mapping values.'}
+              </p>
+            </div>
+
+            {excelValuesLoading ? (
+              <div className="flex items-center justify-center py-10 text-sm text-slate-500">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Loading Excel values...
+              </div>
+            ) : excelValuesError ? (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
+                {excelValuesError}
+              </div>
+            ) : (
+              <>
+                <section>
+                  <div className="mb-3 flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-slate-900">Uploaded Excel Files</h3>
+                    <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700">
+                      {excelValueFiles.length} file{excelValueFiles.length === 1 ? '' : 's'}
+                    </Badge>
+                  </div>
+
+                  {excelValueFiles.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center">
+                      <FileSpreadsheet className="mx-auto h-8 w-8 text-slate-300" />
+                      <p className="mt-2 text-sm font-medium text-slate-700">No uploaded Excel files found</p>
+                    </div>
+                  ) : (
+                    <div className="max-h-64 space-y-2 overflow-y-auto">
+                      {excelValueFiles.map((file) => {
+                        const isSelected = selectedExcelValueFileId === file.id;
+                        const isMappedFile = mappedExcelValues.excelFileId === file.id;
+                        const displayName = file.original_name || file.file_name || `Excel file ${file.id}`;
+                        return (
+                          <button
+                            key={file.id}
+                            type="button"
+                            onClick={() => handleExcelValueFileSelect(file.id)}
+                            className={`flex w-full items-center justify-between gap-3 rounded-xl border p-3 text-left transition-colors ${
+                              isSelected
+                                ? 'border-blue-300 bg-blue-50'
+                                : isMappedFile
+                                  ? 'border-emerald-300 bg-emerald-50'
+                                  : 'border-slate-200 bg-white hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-3">
+                              <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                                isSelected ? 'bg-blue-100 text-blue-700' : 'bg-emerald-100 text-emerald-700'
+                              }`}>
+                                <FileSpreadsheet className="h-5 w-5" />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-semibold text-slate-900">{displayName}</p>
+                                <p className="truncate text-xs text-slate-500">
+                                  {formatExcelFileSize(file.file_size)} - {formatExcelDate(file.uploaded_at)}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2">
+                              {isMappedFile && <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">Mapped</Badge>}
+                              {isSelected && <Badge className="bg-blue-600 text-white hover:bg-blue-600">Selected</Badge>}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                <section>
+                  <div className="mb-3 flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-slate-900">Select Sheet / Page</h3>
+                    <Badge variant="outline" className="border-sky-200 bg-sky-50 text-sky-700">
+                      {excelValueSheets.length} sheet{excelValueSheets.length === 1 ? '' : 's'}
+                    </Badge>
+                  </div>
+
+                  {!selectedExcelValueFileId ? (
+                    <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center">
+                      <FileSpreadsheet className="mx-auto h-8 w-8 text-slate-300" />
+                      <p className="mt-2 text-sm font-medium text-slate-700">Select an uploaded Excel file first</p>
+                    </div>
+                  ) : excelSheetsLoading ? (
+                    <div className="flex items-center justify-center rounded-xl border border-slate-200 bg-white py-8 text-sm text-slate-500">
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Loading sheets...
+                    </div>
+                  ) : excelValueSheets.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center">
+                      <FileSpreadsheet className="mx-auto h-8 w-8 text-slate-300" />
+                      <p className="mt-2 text-sm font-medium text-slate-700">No sheets found in this Excel file</p>
+                    </div>
+                  ) : (
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {excelValueSheets.map((sheetName) => {
+                        const active = selectedExcelValueSheet === sheetName;
+                        const isMappedSheet =
+                          mappedExcelValues.excelFileId === selectedExcelValueFileId &&
+                          mappedExcelValues.excelSheetName === sheetName;
+                        return (
+                          <button
+                            key={sheetName}
+                            type="button"
+                            onClick={() => setSelectedExcelValueSheet(sheetName)}
+                            className={`rounded-xl border p-3 text-left transition-colors ${
+                              active
+                                ? 'border-sky-300 bg-sky-50'
+                                : 'border-slate-200 bg-white'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-semibold text-slate-900">{sheetName}</p>
+                                <p className="mt-1 text-xs text-slate-500">Excel sheet/page</p>
+                              </div>
+                              <div className="flex shrink-0 flex-col items-end gap-1">
+                                {active && <Badge className="bg-sky-600 text-white hover:bg-sky-600">Selected</Badge>}
+                                {isMappedSheet && <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">Mapped</Badge>}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                {mappedExcelValues.found && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+                    Current testcase mapping: <span className="font-semibold">{mappedExcelValues.excelSheetName}</span>
+                    {mappedExcelValues.dataSets > 0 && (
+                      <span> with {mappedExcelValues.dataSets} dataset{mappedExcelValues.dataSets === 1 ? '' : 's'}</span>
+                    )}
+                  </div>
+                )}
+
+                <Button
+                  type="button"
+                  onClick={() => {
+                    void handleMapExcelValueToTestcase();
+                  }}
+                  disabled={!selectedTC || !selectedExcelValueFileId || !selectedExcelValueSheet || excelValueMapping}
+                  className="w-full bg-blue-600 text-white hover:bg-blue-700"
+                >
+                  {excelValueMapping ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <Link2 className="mr-2 h-4 w-4" />
+                  )}
+                  Map / Connect Sheet To Testcase
+                </Button>
+              </>
+            )}
+
+            <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+              <Button variant="outline" onClick={() => setIsValuesDialogOpen(false)}>
+                Close
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  void loadExcelValueOptions();
+                }}
+                disabled={excelValuesLoading}
+              >
+                {excelValuesLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Refresh
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Sheet open={showFilePanel} onOpenChange={setShowFilePanel}>
         <SheetContent className="w-[400px] bg-white sm:w-[540px]">
