@@ -321,7 +321,7 @@ const ExtremeLivePanel: React.FC<ExtremeLivePanelProps> = ({ executionId, onClos
       })
       .catch(() => {});
 
-    const socket = io(buildApiUrl(''), { transports: ['websocket', 'polling'] });
+    const socket = io(buildApiUrl(''), { transports: ['polling'] });
 
     socket.on('connect', () => {
       socket.emit('join_extreme_live', { execution_id: executionId });

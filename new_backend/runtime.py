@@ -28,11 +28,13 @@ from common.auth_context import get_current_user, get_current_user_email
 from common.db import (
     check_db_connection,
     ensure_teststeps_table,
+    fetch_audit_log,
     fetch_legacy_teststeps_table,
     fetch_teststeps_for_testcase,
     get_db_connection as shared_get_db_connection,
     insert_teststep,
     replace_teststeps_for_testcase,
+    write_audit_row,
 )
 from common.types import ExecutionRequest
 from config import get_settings

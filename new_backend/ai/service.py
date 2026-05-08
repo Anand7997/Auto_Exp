@@ -180,11 +180,18 @@ def create_chat_completion(
         headers = {
             "x-api-key": api_key,
             "anthropic-version": settings.ai.anthropic_version,
+            "anthropic-beta": "prompt-caching-2024-07-31",
             "content-type": "application/json",
         }
         payload = {
             "model": runtime_config.model,
-            "system": system_prompt,
+            "system": [
+                {
+                    "type": "text",
+                    "text": system_prompt,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
             "messages": [{"role": "user", "content": user_prompt}],
             "max_tokens": max_tokens,
             "temperature": temperature,
@@ -219,6 +226,69 @@ def create_chat_completion(
         text={"format": {"type": "json_object"}},
     )
     return _extract_response_text(response)
+
+
+def create_streaming_completion(
+    system_prompt: str,
+    user_prompt: str,
+    max_tokens: int = 4000,
+    temperature: float = 0.3,
+    selected_model: str | None = None,
+    timeout_seconds: float | None = None,
+):
+    """Generator that yields SSE-formatted text chunks from Anthropic streaming API."""
+    settings = get_settings()
+    runtime_config = get_brd_runtime_config(selected_model, provider="anthropic")
+    request_timeout = float(timeout_seconds) if timeout_seconds is not None else settings.ai.timeout_seconds
+    api_key, _ = resolve_anthropic_settings(runtime_config.model)
+
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": settings.ai.anthropic_version,
+        "anthropic-beta": "prompt-caching-2024-07-31",
+        "content-type": "application/json",
+    }
+    payload = {
+        "model": runtime_config.model,
+        "system": [
+            {
+                "type": "text",
+                "text": system_prompt,
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
+        "messages": [{"role": "user", "content": user_prompt}],
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "stream": True,
+    }
+
+    import json as _json
+
+    with httpx.stream(
+        "POST",
+        ANTHROPIC_MESSAGES_URL,
+        headers=headers,
+        json=payload,
+        timeout=request_timeout,
+    ) as response:
+        response.raise_for_status()
+        for line in response.iter_lines():
+            if not line or not line.startswith("data:"):
+                continue
+            raw = line[len("data:"):].strip()
+            if raw == "[DONE]":
+                break
+            try:
+                event = _json.loads(raw)
+            except Exception:
+                continue
+            delta = event.get("delta") or {}
+            text = delta.get("text") or ""
+            if text:
+                yield f"data: {_json.dumps({'text': text})}\n\n"
+
+    yield "data: [DONE]\n\n"
 
 
 def generate_test_value(

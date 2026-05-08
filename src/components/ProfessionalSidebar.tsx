@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
   Sidebar,
   SidebarContent,
@@ -44,8 +44,10 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
-
 import { cn } from '@/lib/utils';
+import { buildApiUrl } from '@/config/api';
+import { getAccessToken } from '@/auth/session';
+import SettingsPanel from './SettingsPanel';
 
 interface SidebarAction {
   id: string;
@@ -213,6 +215,38 @@ export function ProfessionalSidebar({
   const [expandedSections, setExpandedSections] = useState<string[]>([]);
   const [activeSectionId, setActiveSectionId] = useState<string>('');
   const [activeActionId, setActiveActionId] = useState<string>('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pendingUserCount, setPendingUserCount] = useState(0);
+  const [queuedTestCount, setQueuedTestCount] = useState(0);
+
+  useEffect(() => {
+    const fetchBadges = async () => {
+      try {
+        const token = getAccessToken();
+        const headers: Record<string, string> = {};
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+
+        const [usersRes, queueRes] = await Promise.all([
+          fetch(buildApiUrl('/api/users?status=Pending'), { headers }).catch(() => null),
+          fetch(buildApiUrl('/api/execution/lab/queued-testcases'), { headers }).catch(() => null),
+        ]);
+
+        if (usersRes?.ok) {
+          const data = await usersRes.json();
+          setPendingUserCount(Array.isArray(data) ? data.filter((u: any) => u.status === 'Pending').length : 0);
+        }
+        if (queueRes?.ok) {
+          const data = await queueRes.json();
+          const items = data?.queued_testcases ?? data ?? [];
+          setQueuedTestCount(Array.isArray(items) ? items.length : 0);
+        }
+      } catch { /* ignore */ }
+    };
+
+    void fetchBadges();
+    const id = setInterval(() => void fetchBadges(), 60_000);
+    return () => clearInterval(id);
+  }, []);
 
   const groupedSections = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -340,6 +374,7 @@ export function ProfessionalSidebar({
             <button
               className="flex h-10 w-10 items-center justify-center rounded-xl text-sidebar-foreground/65 transition hover:bg-sidebar-accent hover:text-sidebar-foreground"
               title="Settings"
+              onClick={() => setSettingsOpen(true)}
             >
               <Settings className="h-[18px] w-[18px]" />
             </button>
@@ -422,8 +457,18 @@ export function ProfessionalSidebar({
                               >
                                 <section.icon className="h-4 w-4" />
                               </div>
-                              <div className="min-w-0 flex-1 pr-2 text-[1rem] font-semibold leading-5">
+                              <div className="min-w-0 flex-1 pr-2 text-[1rem] font-semibold leading-5 flex items-center gap-2">
                                 {section.shortTitle}
+                                {section.id === 'auth' && pendingUserCount > 0 && (
+                                  <span className="ml-auto flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-bold text-destructive-foreground">
+                                    {pendingUserCount}
+                                  </span>
+                                )}
+                                {section.id === 'execution' && queuedTestCount > 0 && (
+                                  <span className="ml-auto flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground">
+                                    {queuedTestCount}
+                                  </span>
+                                )}
                               </div>
                               {section.quickActions.length > 0 &&
                                 (isExpanded ? (
@@ -501,6 +546,7 @@ export function ProfessionalSidebar({
       )}
 
       <SidebarRail className="hidden" />
+      <SettingsPanel open={settingsOpen} onOpenChange={setSettingsOpen} />
     </Sidebar>
   );
 }

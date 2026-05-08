@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -22,6 +22,7 @@ import {
   FunctionSquare
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { buildApiUrl } from '@/config/api';
 import AuthorizeUsers from './AuthorizeUsers';
 import AuthorizeFunctions from './AuthorizeFunctions';
 import LogoImage from '@/qa-talyst-logo.svg';
@@ -41,23 +42,51 @@ interface DashboardProps {
   onEnterApp: () => void;
 }
 
+type HealthStatus = { label: string; status: string; ok: boolean };
+
 const Dashboard: React.FC<DashboardProps> = ({ user, onLogout, onEnterApp }) => {
   const [currentTime, setCurrentTime] = useState(new Date());
+  const [systemStatuses, setSystemStatuses] = useState<HealthStatus[]>([
+    { label: 'Database', status: 'Checking…', ok: true },
+    { label: 'Backend', status: 'Checking…', ok: true },
+    { label: 'Frontend', status: 'Active', ok: true },
+    { label: 'AI Provider', status: 'Checking…', ok: true },
+  ]);
   const { toast } = useToast();
 
   useEffect(() => {
     const timer = setInterval(() => {
       setCurrentTime(new Date());
     }, 1000);
-
     return () => clearInterval(timer);
   }, []);
 
+  const fetchHealth = useCallback(async () => {
+    try {
+      const res = await fetch(buildApiUrl('/api/health'));
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      setSystemStatuses([
+        { label: 'Database', status: data.database ? 'Connected' : 'Unreachable', ok: !!data.database },
+        { label: 'Backend', status: 'Running', ok: true },
+        { label: 'Frontend', status: 'Active', ok: true },
+        { label: 'AI Provider', status: data.ai_provider ? 'Ready' : 'Not configured', ok: !!data.ai_provider },
+      ]);
+    } catch {
+      setSystemStatuses(prev => prev.map(s =>
+        s.label === 'Database' ? { ...s, status: 'Unreachable', ok: false } : s
+      ));
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchHealth();
+    const id = setInterval(() => void fetchHealth(), 60_000);
+    return () => clearInterval(id);
+  }, [fetchHealth]);
+
   const handleLogout = () => {
-    toast({
-      title: "Logged Out",
-      description: "You have been successfully logged out.",
-    });
+    toast({ title: "Logged Out", description: "You have been successfully logged out." });
     onLogout();
   };
 
@@ -261,11 +290,10 @@ const Dashboard: React.FC<DashboardProps> = ({ user, onLogout, onEnterApp }) => 
                         variant="outline"
                         className="h-20 flex flex-col items-center justify-center space-y-2 border-border/50 bg-secondary/30 hover:bg-cyan-500/10 hover:border-cyan-500/30 transition-all duration-300 rounded-xl"
                         size="lg"
-                        disabled
+                        onClick={onEnterApp}
                       >
-                        <BarChart3 className="w-6 h-6 text-cyan-500/50" />
-                        <span className="text-muted-foreground">View Analytics</span>
-                        <span className="text-xs text-muted-foreground/50">(Coming Soon)</span>
+                        <BarChart3 className="w-6 h-6 text-cyan-500" />
+                        <span>View Analytics</span>
                       </Button>
                     </div>
                   </CardContent>
@@ -287,12 +315,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, onLogout, onEnterApp }) => 
                       animate="visible"
                       variants={{ hidden: {}, visible: { transition: { staggerChildren: 0.08, delayChildren: 0.2 } } }}
                     >
-                      {[
-                        { label: 'Database', status: 'Connected', color: 'green' },
-                        { label: 'Backend', status: 'Running', color: 'green' },
-                        { label: 'Frontend', status: 'Active', color: 'green' },
-                        { label: 'Tests', status: 'Ready', color: 'yellow' }
-                      ].map((item, i) => (
+                      {systemStatuses.map((item, i) => (
                         <motion.div
                           key={i}
                           variants={{ hidden: { opacity: 0, y: 16 }, visible: { opacity: 1, y: 0 } }}
@@ -302,12 +325,12 @@ const Dashboard: React.FC<DashboardProps> = ({ user, onLogout, onEnterApp }) => 
                         >
                           <div className="flex justify-center mb-2.5">
                             <span className="relative flex h-2.5 w-2.5">
-                              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full ${item.color === 'green' ? 'bg-green-400' : 'bg-yellow-400'} opacity-50`} />
-                              <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${item.color === 'green' ? 'bg-green-500' : 'bg-yellow-500'}`} />
+                              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full ${item.ok ? 'bg-green-400' : 'bg-red-400'} opacity-50`} />
+                              <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${item.ok ? 'bg-green-500' : 'bg-red-500'}`} />
                             </span>
                           </div>
                           <p className="text-sm font-semibold text-foreground">{item.label}</p>
-                          <p className={`text-[11px] mt-0.5 ${item.color === 'green' ? 'text-green-600 dark:text-green-400' : 'text-yellow-600 dark:text-yellow-400'}`}>{item.status}</p>
+                          <p className={`text-[11px] mt-0.5 ${item.ok ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>{item.status}</p>
                         </motion.div>
                       ))}
                     </motion.div>
@@ -322,11 +345,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, onLogout, onEnterApp }) => 
                   </TabsContent>
 
                   <TabsContent value="functions" className="mt-6">
-                    <AuthorizeFunctions onFunctionSelect={(func) => {
-                      // Navigate to user management for the selected function
-                      // This would need to be implemented based on the dashboard structure
-                      console.log('Function selected:', func);
-                    }} />
+                    <AuthorizeFunctions onFunctionSelect={() => {}} />
                   </TabsContent>
                 </>
               )}

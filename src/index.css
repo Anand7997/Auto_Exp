@@ -49,6 +49,15 @@
     --neon-pink: 330 90% 55%;
     --neon-green: 150 80% 38%;
     --neon-orange: 25 95% 50%;
+
+    /* Semantic chart colors — use hsl(var(--chart-success)) etc. */
+    --chart-success: 142 71% 38%;
+    --chart-danger:  0 72% 50%;
+    --chart-warning: 38 92% 48%;
+    --chart-info:    199 89% 42%;
+    --chart-neutral: 215 16% 47%;
+    --chart-purple:  262 83% 58%;
+    --chart-cyan:    185 100% 38%;
   }
 
   .dark {
@@ -88,6 +97,14 @@
     --sidebar-accent-foreground: 262 60% 86%;
     --sidebar-border: 225 15% 14%;
     --sidebar-ring: 262 83% 58%;
+
+    --chart-success: 142 71% 48%;
+    --chart-danger:  0 72% 58%;
+    --chart-warning: 38 92% 56%;
+    --chart-info:    199 89% 52%;
+    --chart-neutral: 215 16% 60%;
+    --chart-purple:  262 83% 68%;
+    --chart-cyan:    185 100% 50%;
   }
 }
 

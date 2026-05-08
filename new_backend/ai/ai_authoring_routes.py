@@ -842,4 +842,45 @@ def create_ai_authoring_blueprint() -> Blueprint:
             traceback.print_exc()
             return jsonify({"error": str(exc)}), 500
 
+    @bp.route('/api/ai/suggest-next-step', methods=['POST'])
+    def suggest_next_step():
+        """Suggest the next logical test step given the previous steps as context."""
+        if is_preflight_request():
+            return jsonify({}), 204
+
+        data = request.get_json(silent=True) or {}
+        previous_steps = data.get('previous_steps') or []
+        testcase_name = str(data.get('testcase_name') or '').strip()
+
+        if not previous_steps:
+            return jsonify({'error': 'previous_steps is required'}), 400
+
+        from ai.service import create_chat_completion, AIServiceError as _AIServiceError
+        import json as _json
+
+        system_prompt = (
+            "You are a senior QA test designer. Given the previous test steps of an automated test case, "
+            "suggest the single most logical next step. "
+            "Return valid JSON only with this shape: "
+            '{"step_no": <int>, "description": <str>, "page": <str>, "element_name": <str>, "action_type": <str>, "test_data": <str>, "expected_result": <str>}'
+        )
+        steps_text = "\n".join(
+            f"{s.get('step_no', i+1)}. [{s.get('action_type', '')}] {s.get('description', '')} on '{s.get('element_name', '')}' ({s.get('page', '')})"
+            for i, s in enumerate(previous_steps[-5:])
+        )
+        user_prompt = (
+            f"Test case: {testcase_name or 'Unknown'}\n\n"
+            f"Previous steps:\n{steps_text}\n\n"
+            "What is the most logical next step? Return one step as JSON."
+        )
+
+        try:
+            raw = create_chat_completion(system_prompt, user_prompt, max_tokens=400, temperature=0.4)
+            step_data = _json.loads(raw[raw.find('{'):raw.rfind('}')+1])
+            return jsonify({'step': step_data})
+        except _AIServiceError as exc:
+            return jsonify({'error': str(exc)}), 503
+        except Exception as exc:
+            return jsonify({'error': str(exc)}), 500
+
     return bp

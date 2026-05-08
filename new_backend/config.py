@@ -64,6 +64,7 @@ class DatabaseConfig:
     driver: str
     encrypt: bool
     trust_server_certificate: bool
+    pool_size: int = 10
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,7 @@ def get_settings() -> AppConfig:
         driver=_env("DB_DRIVER", "ODBC Driver 17 for SQL Server", required=True),
         encrypt=_env_bool("DB_ENCRYPT", False),
         trust_server_certificate=_env_bool("DB_TRUST_SERVER_CERTIFICATE", True),
+        pool_size=int(_env("DB_POOL_SIZE", "10")),
     )
     jwt = JWTConfig(
         access_secret=_env("JWT_ACCESS_SECRET", required=True),

@@ -654,6 +654,28 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
     }
   };
 
+  const getXPathConfidence = (xpath: string): { level: 'high' | 'medium' | 'low'; label: string; style: string } => {
+    if (!xpath) return { level: 'low', label: 'No XPath', style: 'bg-red-100 text-red-700' };
+    if (/data-testid|data-cy|data-qa|aria-label/i.test(xpath))
+      return { level: 'high', label: 'High Confidence', style: 'bg-green-100 text-green-700' };
+    if (/\[@id=|@name=/.test(xpath))
+      return { level: 'high', label: 'High Confidence', style: 'bg-green-100 text-green-700' };
+    if (/\[@class=/.test(xpath) || /text\(/.test(xpath))
+      return { level: 'medium', label: 'Medium', style: 'bg-yellow-100 text-yellow-700' };
+    return { level: 'low', label: 'Low — may be brittle', style: 'bg-red-100 text-red-700' };
+  };
+
+  const getXPathType = (xpath: string): string => {
+    if (/data-testid/i.test(xpath)) return 'data-testid';
+    if (/data-cy|data-qa/i.test(xpath)) return 'data-*';
+    if (/aria-label/i.test(xpath)) return 'aria';
+    if (/\[@id=/.test(xpath)) return 'id';
+    if (/\[@name=/.test(xpath)) return 'name';
+    if (/\[@class=/.test(xpath)) return 'class';
+    if (/text\(/.test(xpath)) return 'text';
+    return 'xpath-complex';
+  };
+
   return (
     <Card className="bg-gradient-to-r from-blue-50 to-blue-100 border-blue-200">
       <CardHeader className="pb-3">
@@ -712,62 +734,74 @@ const MapExtensionController: React.FC<MapExtensionControllerProps> = ({
                     ✅ Captured XPaths ({storedXPaths.length} stored in database)
                   </h4>
                   
+                  {/* Bulk accept high-confidence button */}
+                  {storedXPaths.some(x => getXPathConfidence(x.xpath).level === 'high') && (
+                    <div className="mb-3 flex items-center justify-between rounded-lg bg-green-50 border border-green-200 px-3 py-2">
+                      <span className="text-xs text-green-700 font-medium">
+                        {storedXPaths.filter(x => getXPathConfidence(x.xpath).level === 'high').length} high-confidence XPaths ready
+                      </span>
+                      <Button
+                        size="sm"
+                        className="bg-green-600 text-white hover:bg-green-700 text-xs gap-1"
+                        onClick={() => {
+                          const highConf = storedXPaths.filter(x => getXPathConfidence(x.xpath).level === 'high');
+                          if (onImplementXPaths) {
+                            onImplementXPaths(highConf.map(x => ({ element_name: x.element_name, xpath: x.xpath, page_name: x.page_name, page_url: x.page_url })));
+                            toast({ title: `${highConf.length} high-confidence XPaths accepted` });
+                          }
+                        }}
+                      >
+                        <CheckCircle className="w-3.5 h-3.5" />
+                        Accept All High Confidence
+                      </Button>
+                    </div>
+                  )}
+
                   <div className="space-y-3 max-h-64 overflow-y-auto">
-                    {storedXPaths.map((xpathData, index) => (
-                      <div key={xpathData.id} className="p-4 bg-white border-2 border-green-200 rounded-lg hover:shadow-md transition-shadow">
-                        <div className="flex items-start justify-between mb-2">
-                          <div className="flex items-center">
-                            <div className="w-8 h-8 bg-green-500 rounded-full flex items-center justify-center text-white font-bold text-sm mr-3">
-                              {index + 1}
-                            </div>
-                            <div className="flex-1">
-                              <div className="font-bold text-gray-900">{xpathData.element_name}</div>
-                              <div className="text-xs text-gray-500">
-                                Page: <span className="font-semibold text-gray-700">{xpathData.page_name}</span>
+                    {storedXPaths.map((xpathData, index) => {
+                      const conf = getXPathConfidence(xpathData.xpath);
+                      const xtype = getXPathType(xpathData.xpath);
+                      return (
+                        <div key={xpathData.id} className={`p-3 bg-white border-2 rounded-lg hover:shadow-md transition-shadow ${conf.level === 'high' ? 'border-green-200' : conf.level === 'medium' ? 'border-yellow-200' : 'border-red-200'}`}>
+                          <div className="flex items-start justify-between mb-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <div className="w-7 h-7 bg-primary rounded-full flex items-center justify-center text-primary-foreground font-bold text-xs shrink-0">
+                                {index + 1}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-semibold text-foreground text-sm truncate">{xpathData.element_name}</div>
+                                <div className="text-xs text-muted-foreground truncate">
+                                  {xpathData.page_name}
+                                </div>
                               </div>
                             </div>
+                            <div className="flex items-center gap-1 shrink-0 ml-2">
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${conf.style}`}>{conf.label}</span>
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-secondary text-muted-foreground">{xtype}</span>
+                              <Button size="sm" variant="outline" onClick={() => navigator.clipboard.writeText(xpathData.xpath)} className="h-6 w-6 p-0">
+                                <Copy className="w-3 h-3" />
+                              </Button>
+                            </div>
                           </div>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => navigator.clipboard.writeText(xpathData.xpath)}
-                            className="text-xs border-gray-300 text-gray-600 hover:bg-gray-100"
-                          >
-                            <Copy className="w-3 h-3 mr-1" />
-                            Copy
-                          </Button>
+                          <div className="bg-muted/40 p-2 rounded-md border border-border/30">
+                            <code className="text-xs font-mono text-foreground break-all leading-relaxed">{xpathData.xpath}</code>
+                          </div>
                         </div>
-                        
-                        <div className="bg-gray-100 p-3 rounded-md border border-gray-300 mb-2">
-                          <code className="text-xs font-mono text-gray-800 break-all leading-relaxed">
-                            {xpathData.xpath}
-                          </code>
-                        </div>
-                        
-                        <div className="text-xs text-gray-500">
-                          📅 {new Date(xpathData.created_at).toLocaleString()}
-                        </div>
-                        <div className="text-xs text-gray-500 mt-1 break-all">
-                          URL: {xpathData.page_url || 'Unknown URL'}
-                        </div>
-                        <div className="text-xs text-gray-500 mt-1">
-                          Domain: {xpathData.page_domain || 'Unknown Domain'}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
-                  <div className="mt-6 pt-4 border-t-2 border-green-300 space-y-3">
+                  <div className="mt-4 pt-4 border-t-2 border-green-300 space-y-3">
                     <Button
                       onClick={handleImplementXPaths}
-                      className="w-full bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 text-white font-bold text-lg py-6 rounded-lg shadow-lg"
+                      className="w-full bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 text-white font-bold py-4 rounded-lg shadow-lg"
                       size="lg"
                     >
                       <Globe className="w-5 h-5 mr-2" />
-                      🚀 Implement XPaths to Test Steps
+                      Implement All XPaths to Test Steps
                     </Button>
-                    <p className="text-xs text-gray-600 text-center bg-gray-50 p-2 rounded">
-                      ✅ This will auto-populate Test Steps 1, 2, 3... with the {storedXPaths.length} stored XPath(s) in ascending order
+                    <p className="text-xs text-muted-foreground text-center">
+                      Auto-populates test steps with {storedXPaths.length} captured XPath(s) in order
                     </p>
                   </div>
                 </div>

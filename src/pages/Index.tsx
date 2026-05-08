@@ -22,7 +22,8 @@ import { UserManagement } from '@/components/UserManagement';
 import QueuedLabDashboard from '@/components/QueuedLabDashboard';
 import AIWorkflowGeneration from '@/components/AIWorkflowGeneration';
 import ExecutionDebugger from '@/components/ExecutionDebugger';
-import { Database, Sun, Moon, Brain } from 'lucide-react';
+import { Sun, Moon, Brain } from 'lucide-react';
+import StatusIndicator from '@/components/StatusIndicator';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
@@ -69,7 +70,6 @@ const Index = () => {
   const authLoading = adminUsersAuth.loading || adminPermissionsAuth.loading;
  
   const handleSectionAction = (sectionId: string, actionId: string) => {
-    console.log(`Section: ${sectionId}, Action: ${actionId}`);
     setCurrentSection(sectionId);
  
     // Check authorization for different sections
@@ -774,14 +774,7 @@ const Index = () => {
                   </div>
                 </div>
                 <div className="flex items-center gap-2.5 flex-shrink-0">
-                  <div className="glass-card px-3 py-1.5 rounded-lg hidden lg:flex items-center gap-2 text-xs text-muted-foreground">
-                    <Database className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-                    <span className="font-medium">Automation DB</span>
-                    <span className="relative flex h-2 w-2">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-50" />
-                      <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500" />
-                    </span>
-                  </div>
+                  <StatusIndicator />
                   <button
                     onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
                     className="p-2 rounded-lg hover:bg-secondary/60 transition-colors border border-border/30"

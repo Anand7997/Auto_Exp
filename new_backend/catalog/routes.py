@@ -31,10 +31,12 @@ from ai.service import AIServiceError
 from common.auth_context import get_current_user, get_current_user_email, is_preflight_request, require_auth
 from common.db import (
     ensure_teststeps_table,
+    fetch_audit_log,
     fetch_legacy_teststeps_table,
     fetch_teststeps_for_testcase,
     insert_teststep,
     replace_teststeps_for_testcase,
+    write_audit_row,
     get_db_connection as shared_get_db_connection,
 )
 from common.runtime_helpers import resolve_testcase_storage_metadata
@@ -4034,5 +4036,19 @@ def create_catalog_blueprint(**deps):
         is_admin=_is_admin,
     )
 
+    @bp.route('/api/testcases/<int:testcase_id>/history', methods=['GET'])
+    def get_testcase_history(testcase_id: int):
+        """Return audit log entries for a test case."""
+        try:
+            _db = globals().get('get_db_connection', shared_get_db_connection)
+            conn = _db()
+            cursor = conn.cursor()
+            rows = fetch_audit_log(cursor, entity_type='testcase', entity_id=testcase_id)
+            for row in rows:
+                if hasattr(row.get('changed_at'), 'isoformat'):
+                    row['changed_at'] = row['changed_at'].isoformat()
+            return jsonify({'history': rows})
+        except Exception as exc:
+            return jsonify({'error': str(exc)}), 500
 
     return bp

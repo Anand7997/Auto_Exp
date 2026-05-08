@@ -2,7 +2,7 @@ from flask_cors import CORS
 from flask_socketio import SocketIO
 
 
-socketio = SocketIO()
+socketio = SocketIO(async_mode="threading")
 
 
 def init_extensions(app, settings) -> None:

@@ -83,6 +83,15 @@ def auth_logout():
     return response, 200
 
 
+@auth_bp.route("/api/auth/reset-request", methods=["POST"])
+def auth_reset_request():
+    data = request.get_json() or {}
+    email = (data.get("email") or "").strip().lower()
+    if not email or "@" not in email:
+        return jsonify({"error": "A valid email address is required"}), 400
+    return jsonify({"error": "Password reset email is not configured for this deployment"}), 501
+
+
 @auth_bp.route("/api/auth/me", methods=["GET"])
 @require_auth
 def auth_me():

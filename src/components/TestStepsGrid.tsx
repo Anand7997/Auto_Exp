@@ -1,4 +1,5 @@
-import React, { useState, useEffect, forwardRef, useImperativeHandle } from 'react';
+import React, { useState, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
+import { Reorder } from 'framer-motion';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -7,7 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
   Edit, Trash2, ArrowUp, ArrowDown, PlusCircle, Save, X, RefreshCw,
-  CheckCircle, Copy, Layers3,
+  CheckCircle, Copy, Layers3, GripVertical, Sparkles,
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
@@ -293,6 +294,51 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
   const [activePressKeyPicker, setActivePressKeyPicker] = useState<string | number | null>(null);
   const [activeAssertionPicker, setActiveAssertionPicker] = useState<string | number | null>(null);
   const { toast } = useToast();
+  const [isSuggestingStep, setIsSuggestingStep] = useState(false);
+
+  const handleReorder = useCallback((newOrder: TestStep[]) => {
+    const reordered = newOrder.map((s, i) => ({ ...s, step_no: i + 1 }));
+    onTestStepsChange(reordered);
+  }, [onTestStepsChange]);
+
+  const suggestNextStep = useCallback(async () => {
+    setIsSuggestingStep(true);
+    try {
+      const context = testSteps.slice(-3).map(s => ({
+        step_no: s.step_no,
+        description: s.test_step_description,
+        action_type: s.action_type,
+        element_name: s.element_name,
+        page: s.page,
+      }));
+      const res = await fetch(buildApiUrl('/api/ai/suggest-next-step'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ previous_steps: context, testcase_name: testCaseName }),
+      });
+      if (!res.ok) throw new Error('AI suggestion failed');
+      const data = await res.json();
+      const suggestion = data.step;
+      if (!suggestion) throw new Error('No suggestion returned');
+      const newStep: TestStep = {
+        id: Date.now(),
+        tc_id: testCaseName || '',
+        step_no: testSteps.length + 1,
+        test_step_description: suggestion.description || suggestion.step_description || '',
+        element_name: suggestion.element_name || '',
+        action_type: suggestion.action_type || 'CLICK',
+        xpath: suggestion.xpath || '',
+        values: suggestion.test_data || suggestion.values || '',
+        page: suggestion.page || '',
+      };
+      onTestStepsChange([...testSteps, newStep]);
+      toast({ title: 'Step suggested', description: newStep.test_step_description });
+    } catch (e: any) {
+      toast({ title: 'Suggestion failed', description: e.message, variant: 'destructive' });
+    } finally {
+      setIsSuggestingStep(false);
+    }
+  }, [testSteps, testCaseName, onTestStepsChange, toast]);
 
   const applyObjectRenameAndXPathUpdate = (change?: {
     old_object_name?: string;
@@ -1191,10 +1237,16 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
             </p>
           </div>
         ) : (
+          <>
           <div className="overflow-x-auto">
             <table className="w-full border-collapse border border-gray-200">
               <thead>
                 <tr className="bg-gray-50">
+                  {!readOnlyMode && (
+                    <th className="border border-gray-200 px-2 py-3 text-center text-sm font-medium text-gray-700 w-10">
+                      <span className="sr-only">Reorder</span>
+                    </th>
+                  )}
                   <th className="border border-gray-200 px-4 py-3 text-left text-sm font-medium text-gray-700 w-16">
                     Step #
                   </th>
@@ -1221,10 +1273,12 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
                   </th>
                 </tr>
               </thead>
-              <tbody>
+              <Reorder.Group as="tbody" axis="y" values={testSteps} onReorder={handleReorder}>
                 {/* New Step Input Row */}
                 {isAddingNewStep && !readOnlyMode && (
                   <tr className="bg-blue-50 border-2 border-blue-200">
+                    <td className="border border-gray-200 px-2 py-3" />
+
                     {/* Step Number */}
                     <td className="border border-gray-200 px-4 py-3 text-center">
                       <div className="w-8 h-8 bg-green-500 rounded-full flex items-center justify-center text-white font-bold text-sm mx-auto">
@@ -1446,10 +1500,17 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
                 )}
 
                 {testSteps.map((step, index) => (
-                  <tr key={step.id} className="hover:bg-gray-50">
+                  <Reorder.Item as="tr" key={step.id} value={step} className="hover:bg-muted/20">
+                    {/* Drag Handle */}
+                    {!readOnlyMode && (
+                      <td className="border border-border/30 px-2 py-3 cursor-grab active:cursor-grabbing text-center">
+                        <GripVertical className="h-4 w-4 text-muted-foreground mx-auto" />
+                      </td>
+                    )}
+
                     {/* Step Number */}
-                    <td className="border border-gray-200 px-4 py-3 text-center">
-                      <div className="w-8 h-8 bg-blue-500 rounded-full flex items-center justify-center text-white font-bold text-sm mx-auto">
+                    <td className="border border-border/30 px-4 py-3 text-center">
+                      <div className="w-8 h-8 bg-primary rounded-full flex items-center justify-center text-primary-foreground font-bold text-sm mx-auto">
                         {step.step_no}
                       </div>
                     </td>
@@ -1712,11 +1773,30 @@ const TestStepsGrid = forwardRef<TestStepsGridRef, TestStepsGridProps>(({
                         </div>
                       )}
                     </td>
-                  </tr>
+                  </Reorder.Item>
                 ))}
-              </tbody>
+              </Reorder.Group>
             </table>
           </div>
+
+          {/* Suggest Next Step button */}
+          {!readOnlyMode && testSteps.length > 0 && (
+            <div className="flex justify-center mt-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={suggestNextStep}
+                disabled={isSuggestingStep}
+                className="gap-1.5 border-violet-300 text-violet-700 hover:bg-violet-50 dark:border-violet-700 dark:text-violet-300"
+              >
+                {isSuggestingStep
+                  ? <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  : <Sparkles className="h-3.5 w-3.5" />}
+                {isSuggestingStep ? 'AI Thinking...' : 'Suggest Next Step'}
+              </Button>
+            </div>
+          )}
+          </>
         )}
       </CardContent>
 

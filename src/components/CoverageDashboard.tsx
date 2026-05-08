@@ -30,6 +30,8 @@ import {
   Clock,
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { Skeleton } from '@/components/ui/skeleton';
+import EmptyState from '@/components/EmptyState';
 import {
   fetchCoverageDashboard,
   fetchFlakyTests,
@@ -105,26 +107,40 @@ const CoverageDashboard: React.FC<CoverageDashboardProps> = ({ onBack }) => {
     name: s.suite,
     value: s.total,
   }));
-  const PIE_COLORS = ['#10B981', '#3B82F6', '#F59E0B', '#8B5CF6', '#EC4899'];
+  const PIE_COLORS = [
+    'hsl(var(--chart-success))',
+    'hsl(var(--chart-info))',
+    'hsl(var(--chart-warning))',
+    'hsl(var(--chart-purple))',
+    'hsl(var(--chart-danger))',
+  ];
 
   const topUnstable = coverageData?.top_unstable || [];
   const topStable = coverageData?.top_stable || [];
 
   if (isLoading) {
     return (
-      <Card className="bg-white border-gray-200">
-        <CardContent className="p-8 text-center">
-          <Activity className="w-5 h-5 animate-spin inline-block mr-2" />
-          Loading coverage analytics...
-        </CardContent>
-      </Card>
+      <div className="space-y-6 p-4">
+        <div className="flex items-center gap-3 mb-2">
+          <Skeleton className="h-12 w-12 rounded-lg" />
+          <div className="space-y-1.5">
+            <Skeleton className="h-6 w-48" />
+            <Skeleton className="h-4 w-64" />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+          {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-24 rounded-xl" />)}
+        </div>
+        <Skeleton className="h-8 w-full rounded-lg" />
+        <Skeleton className="h-64 rounded-xl" />
+      </div>
     );
   }
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <Card className="bg-white border-gray-200">
+      <Card className="glass-card border-border/30">
         <CardHeader>
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-3">
@@ -132,16 +148,16 @@ const CoverageDashboard: React.FC<CoverageDashboardProps> = ({ onBack }) => {
                 <ShieldCheck className="w-6 h-6 text-white" />
               </div>
               <div>
-                <CardTitle className="text-2xl text-gray-900">Coverage &amp; Stability</CardTitle>
-                <p className="text-gray-600">Traceability, flaky detection, failure clusters</p>
+                <CardTitle className="text-2xl text-foreground">Coverage &amp; Stability</CardTitle>
+                <p className="text-muted-foreground">Traceability, flaky detection, failure clusters</p>
               </div>
             </div>
             <div className="flex items-center space-x-2">
-              <Button variant="outline" onClick={loadData} className="border-green-200 text-green-600">
+              <Button variant="outline" size="sm" onClick={loadData}>
                 <RefreshCw className="w-4 h-4 mr-2" /> Refresh
               </Button>
               {onBack && (
-                <Button variant="outline" onClick={onBack} className="border-gray-200">
+                <Button variant="outline" size="sm" onClick={onBack}>
                   <ArrowLeft className="w-4 h-4 mr-2" /> Back
                 </Button>
               )}
@@ -216,30 +232,46 @@ const CoverageDashboard: React.FC<CoverageDashboardProps> = ({ onBack }) => {
 
         {/* ── Flaky Tests Tab ──────────────────────────────────────── */}
         <TabsContent value="flaky" className="space-y-4">
-          {flakyData?.flaky_tests?.length === 0 ? (
-            <Card><CardContent className="p-6 text-center text-gray-500">No flaky tests detected. Great job!</CardContent></Card>
+          {!flakyData?.flaky_tests?.length ? (
+            <EmptyState
+              icon={Zap}
+              title="No flaky tests detected"
+              description="All tests are running consistently. Great job!"
+              compact
+            />
           ) : (
-            (flakyData?.flaky_tests || []).map((ft: any, idx: number) => (
-              <Card key={idx} className="border-l-4 border-orange-400">
-                <CardContent className="p-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h4 className="font-semibold text-gray-900">{ft.testcase_name}</h4>
-                      <p className="text-sm text-gray-500">
-                        Toggle rate: <strong>{(ft.toggle_rate * 100).toFixed(0)}%</strong> &nbsp;|&nbsp;
-                        Pass rate: <strong>{(ft.pass_rate * 100).toFixed(0)}%</strong> &nbsp;|&nbsp;
-                        Window: {ft.recent_window}
-                      </p>
+            (flakyData.flaky_tests as any[]).map((ft, idx) => {
+              const statuses: string[] = (ft.recent_statuses || []).slice(-10);
+              return (
+                <Card key={idx} className="glass-card border-l-4 border-[hsl(var(--chart-warning))]">
+                  <CardContent className="p-4">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0 flex-1">
+                        <h4 className="font-semibold text-foreground truncate">{ft.testcase_name}</h4>
+                        <p className="text-sm text-muted-foreground mt-0.5">
+                          Toggle rate: <strong>{(ft.toggle_rate * 100).toFixed(0)}%</strong> &nbsp;·&nbsp;
+                          Pass rate: <strong>{(ft.pass_rate * 100).toFixed(0)}%</strong> &nbsp;·&nbsp;
+                          Last {statuses.length} runs
+                        </p>
+                      </div>
+                      {/* Sparkline — last 10 runs */}
+                      <div className="flex items-center gap-0.5 shrink-0" title="Last 10 run results">
+                        {statuses.map((s, i) => (
+                          <span
+                            key={i}
+                            className={`inline-block w-2.5 rounded-sm transition-all ${
+                              s === 'PASS'
+                                ? 'h-4 bg-[hsl(var(--chart-success))]'
+                                : 'h-2 bg-[hsl(var(--chart-danger))]'
+                            }`}
+                          />
+                        ))}
+                      </div>
                     </div>
-                    <div className="flex space-x-1">
-                      {(ft.recent_statuses || []).slice(0, 8).map((s: string, i: number) => (
-                        <span key={i} className={`w-3 h-3 rounded-full ${s === 'PASS' ? 'bg-green-500' : 'bg-red-500'}`} />
-                      ))}
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            ))
+                  </CardContent>
+                </Card>
+              );
+            })
           )}
         </TabsContent>
 

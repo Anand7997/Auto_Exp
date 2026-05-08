@@ -1,11 +1,28 @@
-﻿import React, { useState } from 'react';
+﻿import React, { useState, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Loader2, Eye, EyeOff, Mail, User, Lock } from 'lucide-react';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { Loader2, Eye, EyeOff, Mail, User, Lock, KeyRound } from 'lucide-react';
+
+type StrengthLevel = 0 | 1 | 2 | 3 | 4;
+
+function getPasswordStrength(pwd: string): StrengthLevel {
+  if (!pwd) return 0;
+  let score = 0;
+  if (pwd.length >= 8) score++;
+  if (/[A-Z]/.test(pwd)) score++;
+  if (/[0-9]/.test(pwd)) score++;
+  if (/[^A-Za-z0-9]/.test(pwd)) score++;
+  return score as StrengthLevel;
+}
+
+const STRENGTH_LABELS = ['', 'Weak', 'Fair', 'Strong', 'Very Strong'];
+const STRENGTH_COLORS = ['', 'bg-red-500', 'bg-yellow-500', 'bg-blue-500', 'bg-green-500'];
+const STRENGTH_TEXT   = ['', 'text-red-500', 'text-yellow-500', 'text-blue-500', 'text-green-500'];
 import { useToast } from '@/hooks/use-toast';
 import { AuthSession } from '@/auth/session';
 import { buildApiUrl } from '@/config/api';
@@ -22,6 +39,11 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess, onSwitchToSignup }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [signupStrength, setSignupStrength] = useState<StrengthLevel>(0);
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotSent, setForgotSent] = useState(false);
+  const [forgotLoading, setForgotLoading] = useState(false);
 
   // Sign In form state
   const [signinData, setSigninData] = useState({
@@ -38,6 +60,32 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess, onSwitchToSignup }) => {
   });
 
   const { toast } = useToast();
+
+  const handleSignupPasswordChange = useCallback((val: string) => {
+    setSignupData(prev => ({ ...prev, password: val }));
+    setSignupStrength(getPasswordStrength(val));
+  }, []);
+
+  const handleForgotPassword = async () => {
+    if (!forgotEmail.trim()) return;
+    setForgotLoading(true);
+    try {
+      const response = await fetch(buildApiUrl('/api/auth/reset-request'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: forgotEmail }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(result.error || 'Password reset is not available.');
+      }
+      setForgotSent(true);
+    } catch (error: any) {
+      toast({ title: 'Error', description: error.message || 'Could not send reset email. Try again.', variant: 'destructive' });
+    } finally {
+      setForgotLoading(false);
+    }
+  };
 
   const handleSigninSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,22 +131,9 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess, onSwitchToSignup }) => {
         onLoginSuccess(result);
       } else {
         setError(result.error || 'Login failed');
-        // If user not found, automatically switch to signup
-        if (result.error === 'Invalid email or password') {
-          toast({
-            title: "User not found",
-            description: "Redirecting to sign up page...",
-            variant: "destructive"
-          });
-          setTimeout(() => {
-            setActiveTab('signup');
-            setSignupData(prev => ({ ...prev, email: signinData.email }));
-          }, 1500);
-        }
       }
     } catch (error) {
       setError('Network error. Please try again.');
-      console.error('Login error:', error);
     } finally {
       setIsLoading(false);
     }
@@ -254,6 +289,16 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess, onSwitchToSignup }) => {
                     </div>
                   </div>
 
+                  <div className="flex justify-end -mt-1">
+                    <button
+                      type="button"
+                      onClick={() => { setForgotOpen(true); setForgotSent(false); setForgotEmail(''); }}
+                      className="text-xs text-muted-foreground hover:text-purple-600 transition-colors underline-offset-2 hover:underline"
+                    >
+                      Forgot password?
+                    </button>
+                  </div>
+
                   <AnimatePresence mode="wait">
                     {error && (
                       <motion.div
@@ -328,7 +373,7 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess, onSwitchToSignup }) => {
                         type={showPassword ? 'text' : 'password'}
                         placeholder="Create a password"
                         value={signupData.password}
-                        onChange={(e) => setSignupData(prev => ({ ...prev, password: e.target.value }))}
+                        onChange={(e) => handleSignupPasswordChange(e.target.value)}
                         className="pl-10 pr-10 bg-secondary/30 border-border/50 focus:border-cyan-500/50 focus:ring-cyan-500/20 transition-all duration-300 rounded-xl"
                         required
                       />
@@ -340,6 +385,24 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess, onSwitchToSignup }) => {
                         {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
                     </div>
+                    {signupData.password && (
+                      <div className="space-y-1">
+                        <div className="flex gap-1">
+                          {[1, 2, 3, 4].map(i => (
+                            <div
+                              key={i}
+                              className={`h-1 flex-1 rounded-full transition-all duration-300 ${
+                                i <= signupStrength ? STRENGTH_COLORS[signupStrength] : 'bg-muted'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        <p className={`text-xs font-medium ${STRENGTH_TEXT[signupStrength]}`}>
+                          {STRENGTH_LABELS[signupStrength]}
+                          {signupStrength < 3 && ' — add uppercase, numbers, or symbols'}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-2">
@@ -410,6 +473,51 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess, onSwitchToSignup }) => {
           Powered by QA-talyst Automation Excellence
         </motion.p>
       </div>
+
+      {/* Forgot Password Dialog */}
+      <Dialog open={forgotOpen} onOpenChange={setForgotOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <KeyRound className="h-5 w-5 text-primary" />
+              Reset Password
+            </DialogTitle>
+            <DialogDescription>
+              Enter your email and we'll send a reset link.
+            </DialogDescription>
+          </DialogHeader>
+          {forgotSent ? (
+            <div className="py-4 text-center space-y-2">
+              <p className="text-sm font-medium text-green-600 dark:text-green-400">Reset email sent!</p>
+              <p className="text-xs text-muted-foreground">Check your inbox for instructions.</p>
+              <Button variant="outline" size="sm" className="mt-3" onClick={() => setForgotOpen(false)}>
+                Close
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-4 pt-2">
+              <div className="relative">
+                <Mail className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                <Input
+                  type="email"
+                  placeholder="your@email.com"
+                  value={forgotEmail}
+                  onChange={(e) => setForgotEmail(e.target.value)}
+                  className="pl-10 rounded-xl"
+                />
+              </div>
+              <Button
+                className="w-full bg-gradient-to-r from-purple-600 to-violet-600 text-white rounded-xl"
+                onClick={handleForgotPassword}
+                disabled={forgotLoading || !forgotEmail.trim()}
+              >
+                {forgotLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                Send Reset Link
+              </Button>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

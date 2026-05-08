@@ -2,11 +2,14 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { ArrowLeft, BarChart3, CheckCircle, XCircle, Clock, Eye, Download, RefreshCw, ExternalLink, ChartColumn } from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import { ArrowLeft, BarChart3, CheckCircle, XCircle, Clock, Eye, Download, RefreshCw, ExternalLink, ChartColumn, Search } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import { formatExecutionDate } from '@/lib/utils';
 import { openAuthenticatedAllureReport } from '@/lib/allure';
+import EmptyState from '@/components/EmptyState';
+import { TableSkeleton } from '@/components/DashboardSkeleton';
 
 // Import the existing TestResultsDashboard
 import TestResultsDashboard from './TestResultsDashboard';
@@ -34,13 +37,26 @@ interface ReportingDashboardProps {
   onBack?: () => void;
 }
 
+type DateRange = 7 | 30 | 90 | 0;
+
 const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onBack }) => {
   const [executions, setExecutions] = useState<TestExecution[]>([]);
   const [selectedExecution, setSelectedExecution] = useState<TestExecution | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [showDetailedResults, setShowDetailedResults] = useState(false);
-  
+  const [searchTerm, setSearchTerm] = useState('');
+  const [dateRange, setDateRange] = useState<DateRange>(30);
+
   const { toast } = useToast();
+
+  const filteredExecutions = useMemo(() => {
+    const cutoff = dateRange > 0 ? Date.now() - dateRange * 86_400_000 : 0;
+    return executions.filter(ex => {
+      const matchesDate = cutoff === 0 || new Date(ex.execution_date).getTime() >= cutoff;
+      const matchesSearch = !searchTerm || ex.execution_id.toLowerCase().includes(searchTerm.toLowerCase());
+      return matchesDate && matchesSearch;
+    });
+  }, [executions, dateRange, searchTerm]);
 
   useEffect(() => {
     loadExecutions();
@@ -53,20 +69,10 @@ const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onBack }) => {
       const response = await fetch(buildApiUrl('/api/results'));
       if (response.ok) {
         const data = await response.json();
-        console.log('Raw execution data:', data);
-        
         // Group executions by testcase_name and execution date to create proper execution records
         const executionMap = new Map();
-        
+
         (data || []).forEach((result: any) => {
-          // Debug: Log each result to see what data we're getting
-          console.log('🔍 Processing execution result:', {
-            testcase_name: result.testcase_name,
-            projectname: result.projectname,
-            modulename: result.modulename,
-            testsuitename: result.testsuitename,
-            status: result.status
-          });
           
           const executionKey = `${result.testcase_name}_${result.execution_date || result.created_date}`;
           
@@ -115,10 +121,8 @@ const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onBack }) => {
           new Date(b.execution_date).getTime() - new Date(a.execution_date).getTime()
         );
         
-        console.log('Formatted executions:', formattedExecutions);
         setExecutions(formattedExecutions);
       } else {
-        console.log('No execution data found');
         setExecutions([]);
       }
     } catch (error) {
@@ -297,31 +301,22 @@ const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onBack }) => {
   }
 
   if (isLoading) {
-    return (
-      <Card className="bg-white backdrop-blur-sm border-gray-200">
-        <CardContent className="p-8 text-center">
-          <div className="flex items-center justify-center space-x-2 text-gray-600">
-            <Clock className="w-5 h-5 animate-spin" />
-            <span>Loading test execution reports...</span>
-          </div>
-        </CardContent>
-      </Card>
-    );
+    return <TableSkeleton rows={6} />;
   }
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <Card className="bg-white backdrop-blur-sm border-gray-200">
+      <Card className="glass-card border-border/30">
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center space-x-3">
-              <div className="w-12 h-12 bg-pink-500 rounded-lg flex items-center justify-center">
+              <div className="w-12 h-12 bg-pink-500 rounded-lg flex items-center justify-center shrink-0">
                 <BarChart3 className="w-6 h-6 text-white" />
               </div>
               <div>
-                <CardTitle className="text-2xl text-gray-900">Reporting Dashboard</CardTitle>
-                <p className="text-gray-600">View test execution results and detailed analytics</p>
+                <CardTitle className="text-2xl text-foreground">Reporting Dashboard</CardTitle>
+                <p className="text-muted-foreground text-sm">View test execution results and analytics</p>
               </div>
             </div>
             <div className="flex items-center space-x-2">
@@ -439,22 +434,56 @@ const ReportingDashboard: React.FC<ReportingDashboardProps> = ({ onBack }) => {
         </Card>
       </div>
 
+      {/* Search & date filter */}
+      <div className="flex flex-col sm:flex-row gap-3">
+        <div className="relative flex-1">
+          <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+          <Input
+            placeholder="Search by test case name…"
+            value={searchTerm}
+            onChange={e => setSearchTerm(e.target.value)}
+            className="pl-9"
+          />
+        </div>
+        <div className="flex gap-1.5">
+          {([7, 30, 90, 0] as DateRange[]).map(d => (
+            <Button
+              key={d}
+              size="sm"
+              variant={dateRange === d ? 'default' : 'outline'}
+              onClick={() => setDateRange(d)}
+              className="text-xs"
+            >
+              {d === 0 ? 'All' : `${d}d`}
+            </Button>
+          ))}
+        </div>
+      </div>
+
       {/* Execution History */}
-      <Card className="bg-white backdrop-blur-sm border-gray-200">
+      <Card className="glass-card border-border/30">
         <CardHeader>
-          <CardTitle className="text-lg text-gray-900">Execution History</CardTitle>
-          <p className="text-gray-600">Click on any execution to view detailed results</p>
+          <CardTitle className="text-lg text-foreground">
+            Execution History
+            {filteredExecutions.length !== executions.length && (
+              <span className="ml-2 text-sm font-normal text-muted-foreground">
+                ({filteredExecutions.length} of {executions.length})
+              </span>
+            )}
+          </CardTitle>
+          <p className="text-muted-foreground text-sm">Click any execution to view detailed results</p>
         </CardHeader>
         <CardContent>
-          {executions.length === 0 ? (
-            <div className="text-center py-8">
-              <BarChart3 className="w-12 h-12 text-gray-400 mx-auto mb-4" />
-              <p className="text-gray-600">No execution history found</p>
-              <p className="text-sm text-gray-500">Execute some test cases to see results here</p>
-            </div>
+          {filteredExecutions.length === 0 ? (
+            <EmptyState
+              icon={BarChart3}
+              title={executions.length === 0 ? 'No execution history yet' : 'No results match your filters'}
+              description={executions.length === 0 ? 'Execute test cases to see results here' : 'Try adjusting your search or date range'}
+              compact
+            />
           ) : (
             <div className="space-y-4">
-              {executions.map((execution) => (
+              {filteredExecutions.map((execution) => (
               <Card 
                 key={execution.id} 
                 className="border border-gray-200 hover:border-gray-300 transition-colors cursor-pointer"

@@ -7,7 +7,8 @@ import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Plus, Edit, Trash2, UserCheck, UserX, Save, Users, AlertCircle } from 'lucide-react';
+import { Plus, Edit, Trash2, UserCheck, UserX, Save, Users, AlertCircle, Loader2 } from 'lucide-react';
+import { Checkbox } from '@/components/ui/checkbox';
 import { useToast } from '@/hooks/use-toast';
 
 interface User {
@@ -40,6 +41,8 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
    const [showRoleModal, setShowRoleModal] = useState(false);
    const [selectedUserForApproval, setSelectedUserForApproval] = useState<User | null>(null);
    const [selectedRole, setSelectedRole] = useState<'User' | 'Admin'>('User');
+   const [checkedIds, setCheckedIds] = useState<Set<number>>(new Set());
+   const [bulkApproving, setBulkApproving] = useState(false);
 
    // CRUD state
    const [showCreateModal, setShowCreateModal] = useState(false);
@@ -95,6 +98,40 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
     setShowRoleModal(false);
     setSelectedUserForApproval(null);
     setSelectedRole('User');
+  };
+
+  const handleBulkApprove = async () => {
+    const ids = [...checkedIds];
+    if (!ids.length) return;
+    setBulkApproving(true);
+    try {
+      await Promise.all(ids.map(id =>
+        fetch(buildApiUrl('/api/users/approve'), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: id, role: 'User' }),
+        })
+      ));
+      setCheckedIds(new Set());
+      await fetchUsers();
+    } catch {
+      setError('Failed to bulk approve. Please try again.');
+    } finally {
+      setBulkApproving(false);
+    }
+  };
+
+  const handleInlineRoleChange = async (userId: number, newRole: 'User' | 'Admin') => {
+    try {
+      await fetch(buildApiUrl(`/api/users/${userId}`), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: newRole }),
+      });
+      setUsers(prev => prev.map(u => u.id === userId ? { ...u, role: newRole } : u));
+    } catch {
+      setError('Failed to update role.');
+    }
   };
 
   const handleApproveUser = async () => {
@@ -291,15 +328,30 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
 
       <div className="surface-section overflow-hidden">
         <div className="px-5 py-4 border-b border-border/40">
-          <div className="flex justify-between items-center">
+          <div className="flex justify-between items-center gap-3 flex-wrap">
             <div>
               <h3 className="text-base font-semibold text-foreground">All Users</h3>
               <p className="text-sm text-muted-foreground mt-0.5">Review and manage user access</p>
             </div>
-            <Button onClick={() => setShowCreateModal(true)} className="btn-action-primary">
-              <Plus className="w-4 h-4" />
-              Add User
-            </Button>
+            <div className="flex items-center gap-2">
+              {checkedIds.size > 0 && (
+                <Button
+                  size="sm"
+                  onClick={handleBulkApprove}
+                  disabled={bulkApproving}
+                  className="btn-action-success gap-1.5"
+                >
+                  {bulkApproving
+                    ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    : <UserCheck className="w-3.5 h-3.5" />}
+                  Approve Selected ({checkedIds.size})
+                </Button>
+              )}
+              <Button onClick={() => setShowCreateModal(true)} className="btn-action-primary">
+                <Plus className="w-4 h-4" />
+                Add User
+              </Button>
+            </div>
           </div>
         </div>
 
@@ -307,8 +359,20 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
           {users.map((user) => (
             <li key={user.id} className="px-5 py-4 hover:bg-muted/20 transition-colors">
               <div className="flex items-center justify-between gap-4">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center">
+                <div className="flex items-center gap-3 flex-1 min-w-0">
+                  {user.status === 'Pending' && (
+                    <Checkbox
+                      checked={checkedIds.has(user.id)}
+                      onCheckedChange={(checked) => {
+                        setCheckedIds(prev => {
+                          const next = new Set(prev);
+                          checked ? next.add(user.id) : next.delete(user.id);
+                          return next;
+                        });
+                      }}
+                    />
+                  )}
+                  <div className="flex items-center min-w-0">
                     <div className="flex-shrink-0">
                       <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-primary/20 to-primary/5 border border-primary/10 flex items-center justify-center">
                         <span className="text-sm font-semibold text-primary">
@@ -316,9 +380,9 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
                         </span>
                       </div>
                     </div>
-                    <div className="ml-3">
+                    <div className="ml-3 min-w-0">
                       <div className="text-sm font-semibold text-foreground">{user.username}</div>
-                      <div className="text-xs text-muted-foreground">{user.email}</div>
+                      <div className="text-xs text-muted-foreground truncate">{user.email}</div>
                     </div>
                   </div>
                 </div>
@@ -331,10 +395,19 @@ const AuthorizeUsers: React.FC<AuthorizeUsersProps> = ({ currentUser }) => {
                     }`}>
                       {user.status}
                     </span>
-                    {user.role && (
-                      <span className={user.role === 'Admin' ? 'badge-purple' : 'badge-info'}>
-                        {user.role}
-                      </span>
+                    {user.status === 'Approved' && (
+                      <Select
+                        value={user.role ?? 'User'}
+                        onValueChange={(val) => handleInlineRoleChange(user.id, val as 'User' | 'Admin')}
+                      >
+                        <SelectTrigger className="h-6 text-xs border-border/40 bg-transparent px-2 w-20">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="User">User</SelectItem>
+                          <SelectItem value="Admin">Admin</SelectItem>
+                        </SelectContent>
+                      </Select>
                     )}
                   </div>
 

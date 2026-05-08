@@ -52,6 +52,7 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import jsPDF from 'jspdf';
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import {
   BarChart,
   Bar,
@@ -113,7 +114,17 @@ const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ onBack }) => {
   const [chartType, setChartType] = useState<'bar' | 'line' | 'area'>('bar');
   const [showAdvancedMetrics, setShowAdvancedMetrics] = useState(false);
   const [refreshInterval, setRefreshInterval] = useState<NodeJS.Timeout | null>(null);
+  const [drillDownFilter, setDrillDownFilter] = useState<{ date?: string; status?: string } | null>(null);
   const { toast } = useToast();
+
+  const drillDownResults = React.useMemo(() => {
+    if (!drillDownFilter) return [];
+    return testResults.filter(r => {
+      const matchDate = !drillDownFilter.date || r.created_date?.startsWith(drillDownFilter.date);
+      const matchStatus = !drillDownFilter.status || r.status === drillDownFilter.status;
+      return matchDate && matchStatus;
+    });
+  }, [testResults, drillDownFilter]);
 
   useEffect(() => {
     loadAnalyticsData();
@@ -1382,18 +1393,29 @@ ${stats.avgExecutionTime > 30 ? '- Review test execution time optimization oppor
             </CardHeader>
             <CardContent>
               <ResponsiveContainer width="100%" height={400}>
-                <ComposedChart data={trendData}>
+                <ComposedChart
+                  data={trendData}
+                  onClick={(payload) => {
+                    if (payload?.activePayload?.[0]?.payload?.date) {
+                      setDrillDownFilter({ date: payload.activePayload[0].payload.date });
+                    }
+                  }}
+                  style={{ cursor: 'pointer' }}
+                >
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis dataKey="date" />
                   <YAxis />
                   <Tooltip />
                   <Legend />
-                  <Area type="monotone" dataKey="total" stackId="1" stroke="#3B82F6" fill="#3B82F6" fillOpacity={0.3} />
-                  <Bar dataKey="passed" stackId="2" fill="#10B981" />
-                  <Bar dataKey="failed" stackId="2" fill="#EF4444" />
-                  <Line type="monotone" dataKey="total" stroke="#8B5CF6" strokeWidth={2} />
+                  <Area type="monotone" dataKey="total" stackId="1" stroke="hsl(var(--chart-info))" fill="hsl(var(--chart-info))" fillOpacity={0.3} />
+                  <Bar dataKey="passed" stackId="2" fill="hsl(var(--chart-success))" />
+                  <Bar dataKey="failed" stackId="2" fill="hsl(var(--chart-danger))" />
+                  <Line type="monotone" dataKey="total" stroke="hsl(var(--chart-purple))" strokeWidth={2} />
                 </ComposedChart>
               </ResponsiveContainer>
+              {trendData.length > 0 && (
+                <p className="text-xs text-muted-foreground text-center mt-2">Click any bar to drill down into that day's results</p>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -1781,6 +1803,31 @@ ${stats.avgExecutionTime > 30 ? '- Review test execution time optimization oppor
           )}
         </TabsContent>
       </Tabs>
+
+      {/* Drill-down Sheet */}
+      <Sheet open={!!drillDownFilter} onOpenChange={(open) => { if (!open) setDrillDownFilter(null); }}>
+        <SheetContent className="w-[480px] overflow-y-auto">
+          <SheetHeader>
+            <SheetTitle>
+              Results for {drillDownFilter?.date ?? 'selected period'}
+              <span className="ml-2 text-sm font-normal text-muted-foreground">({drillDownResults.length} runs)</span>
+            </SheetTitle>
+          </SheetHeader>
+          <div className="mt-4 space-y-2">
+            {drillDownResults.length === 0 ? (
+              <p className="text-sm text-muted-foreground py-8 text-center">No results for this selection.</p>
+            ) : drillDownResults.map((r, i) => (
+              <div key={i} className={`rounded-lg border p-3 text-sm ${r.status === 'PASS' ? 'border-[hsl(var(--chart-success))]/30 bg-[hsl(var(--chart-success))]/5' : 'border-[hsl(var(--chart-danger))]/30 bg-[hsl(var(--chart-danger))]/5'}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-foreground truncate">{r.testcase_name}</span>
+                  <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${r.status === 'PASS' ? 'bg-[hsl(var(--chart-success))]/20 text-[hsl(var(--chart-success))]' : 'bg-[hsl(var(--chart-danger))]/20 text-[hsl(var(--chart-danger))]'}`}>{r.status}</span>
+                </div>
+                <p className="text-xs text-muted-foreground mt-1">{r.projectname} · {r.modulename}</p>
+              </div>
+            ))}
+          </div>
+        </SheetContent>
+      </Sheet>
     </div>
   );
 };

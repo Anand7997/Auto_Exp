@@ -8,7 +8,7 @@
  *  4. AI impact suggestions after UI changes
  */
 
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -30,6 +30,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { useAIStream } from '@/hooks/useAIStream';
 import {
   aiSummarizeBrdToModules,
   aiHealLocator,
@@ -67,8 +68,11 @@ const AIAssistPanel: React.FC<AIAssistPanelProps> = ({ onBack }) => {
           </CardHeader>
         </Card>
 
-        <Tabs defaultValue="brd" className="w-full min-w-0 space-y-6">
-          <TabsList className="grid h-auto w-full grid-cols-2 gap-2 rounded-xl bg-muted/60 p-2 xl:grid-cols-4">
+        <Tabs defaultValue="chat" className="w-full min-w-0 space-y-6">
+          <TabsList className="grid h-auto w-full grid-cols-3 gap-2 rounded-xl bg-muted/60 p-2 xl:grid-cols-5">
+            <TabsTrigger value="chat" className="w-full whitespace-normal px-2 py-2 text-center text-xs sm:text-sm">
+              💬 Chat
+            </TabsTrigger>
             <TabsTrigger value="brd" className="w-full whitespace-normal px-2 py-2 text-center text-xs sm:text-sm">
               BRD to Modules
             </TabsTrigger>
@@ -83,6 +87,9 @@ const AIAssistPanel: React.FC<AIAssistPanelProps> = ({ onBack }) => {
             </TabsTrigger>
           </TabsList>
 
+          <TabsContent value="chat" className="w-full min-w-0">
+            <AIChatTab />
+          </TabsContent>
           <TabsContent value="brd" className="w-full min-w-0">
             <BrdToModulesTab />
           </TabsContent>
@@ -112,6 +119,15 @@ function BrdToModulesTab() {
   const [savedModuleIds, setSavedModuleIds] = useState<Record<number, number>>({});
   const [result, setResult] = useState<any>(null);
   const { toast } = useToast();
+  const { streamText, isStreaming, startStream, reset: resetStream } = useAIStream();
+  const streamBoxRef = useRef<HTMLDivElement>(null);
+
+  // Auto-scroll the stream preview as text arrives
+  React.useEffect(() => {
+    if (streamBoxRef.current) {
+      streamBoxRef.current.scrollTop = streamBoxRef.current.scrollHeight;
+    }
+  }, [streamText]);
 
   const handleSubmit = async () => {
     if (!brdText.trim()) {
@@ -120,12 +136,41 @@ function BrdToModulesTab() {
     }
 
     setLoading(true);
+    setResult(null);
+    resetStream();
+
+    const systemPrompt =
+      'You are a senior QA architect. Given a BRD (Business Requirements Document), ' +
+      'identify the key reusable business workflows and produce a JSON array of ' +
+      'draft business modules that a test automation team can use.\n\n' +
+      'Each module must have: module_name, description, suggested_steps (array of ' +
+      '{step_order, step_description, suggested_action_type, suggested_page_hint}).\n' +
+      'Focus on reusability — extract common journeys like login, search, checkout, form-fill.\n' +
+      'Return valid JSON only.';
+
+    const userPrompt =
+      `Analyze the following BRD content and extract up to 8 reusable business modules.\n\n` +
+      `Project: ${projectName || 'Unknown'}\n\n` +
+      `BRD CONTENT (truncated to 12000 chars):\n${brdText.slice(0, 12000)}\n\n` +
+      `OUTPUT JSON SHAPE:\n{"modules":[{"module_name":"...","description":"...","suggested_steps":[{"step_order":1,"step_description":"...","suggested_action_type":"NAVIGATE","suggested_page_hint":"..."}]}],"summary":"..."}`;
+
     try {
-      const data = await aiSummarizeBrdToModules({
-        brd_text: brdText,
-        project_name: projectName,
+      const fullText = await startStream({
+        system_prompt: systemPrompt,
+        user_prompt: userPrompt,
+        max_tokens: 4000,
       });
-      setResult(data);
+
+      // Parse the JSON from the streamed text
+      const jsonMatch = fullText.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) throw new Error('AI did not return valid JSON');
+      const parsed = JSON.parse(jsonMatch[0]);
+      const modules = Array.isArray(parsed.modules) ? parsed.modules : [];
+      setResult({
+        modules,
+        module_count: modules.length,
+        brd_summary: parsed.summary || '',
+      });
       setSavedModuleIds({});
     } catch (e: any) {
       toast({ title: 'Error', description: e.message, variant: 'destructive' });
@@ -237,12 +282,30 @@ function BrdToModulesTab() {
               placeholder="Paste your BRD requirements here..."
             />
           </div>
-          <Button onClick={handleSubmit} disabled={loading} className="bg-violet-600 text-white hover:bg-violet-700">
-            {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
-            Generate Modules
+          <Button onClick={handleSubmit} disabled={loading || isStreaming} className="bg-violet-600 text-white hover:bg-violet-700">
+            {loading || isStreaming ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
+            {isStreaming ? 'AI Generating...' : 'Generate Modules'}
           </Button>
         </CardContent>
       </Card>
+
+      {isStreaming && (
+        <Card className="border-violet-200 bg-violet-50/40">
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2 text-sm text-violet-700">
+              <Sparkles className="h-4 w-4 animate-pulse" /> Live AI Output
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div
+              ref={streamBoxRef}
+              className="max-h-48 overflow-y-auto rounded bg-white/60 p-3 font-mono text-xs text-gray-700 whitespace-pre-wrap"
+            >
+              {streamText || 'Waiting for AI response...'}
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {result && (
         <Card className="border-violet-200">
@@ -677,6 +740,112 @@ function ImpactAnalysisTab() {
         </Card>
       )}
     </div>
+  );
+}
+
+function AIChatTab() {
+  const [messages, setMessages] = useState<{ role: 'user' | 'assistant'; text: string }[]>([]);
+  const [input, setInput] = useState('');
+  const [sending, setSending] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const { toast } = useToast();
+  const { streamText, isStreaming, startStream, reset: resetStream } = useAIStream();
+  React.useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [messages, streamText]);
+
+  const sendMessage = async () => {
+    const text = input.trim();
+    if (!text || sending || isStreaming) return;
+    setInput('');
+    setMessages(prev => [...prev, { role: 'user', text }]);
+    setSending(true);
+    resetStream();
+    const conversationContext = messages
+      .slice(-8)
+      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text}`)
+      .join('\n');
+
+    try {
+      const fullReply = await startStream({
+        system_prompt:
+          'You are a helpful QA automation assistant. Answer concisely and practically. ' +
+          'Help the user design, debug, and improve test cases.',
+        user_prompt: `${conversationContext ? `Conversation so far:\n${conversationContext}\n\n` : ''}User: ${text}`,
+        max_tokens: 800,
+        temperature: 0.5,
+      });
+      setMessages(prev => [...prev, { role: 'assistant', text: fullReply }]);
+    } catch (e: any) {
+      toast({ title: 'Chat error', description: e.message, variant: 'destructive' });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void sendMessage(); }
+  };
+
+  return (
+    <Card className="glass-card border-border/30">
+      <CardHeader className="pb-2">
+        <CardTitle className="text-base flex items-center gap-2">
+          <Brain className="h-4 w-4 text-primary" />
+          AI QA Assistant
+        </CardTitle>
+        <p className="text-xs text-muted-foreground">Ask about test design, locators, failures, or automation strategy. Conversation is remembered for this session.</p>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {/* Message list */}
+        <div ref={scrollRef} className="h-80 overflow-y-auto space-y-3 rounded-lg border border-border/30 bg-muted/20 p-3">
+          {messages.length === 0 && !isStreaming && (
+            <p className="text-xs text-muted-foreground text-center pt-8">
+              Ask anything about your test cases, locators, or test strategy.
+            </p>
+          )}
+          {messages.map((m, i) => (
+            <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+              <div className={`max-w-[85%] rounded-xl px-3 py-2 text-sm ${
+                m.role === 'user'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'bg-card border border-border/40 text-foreground'
+              }`}>
+                {m.text}
+              </div>
+            </div>
+          ))}
+          {isStreaming && (
+            <div className="flex justify-start">
+              <div className="max-w-[85%] rounded-xl px-3 py-2 text-sm bg-card border border-border/40 text-foreground">
+                {streamText || <span className="animate-pulse text-muted-foreground">Thinking…</span>}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Input */}
+        <div className="flex gap-2">
+          <Textarea
+            value={input}
+            onChange={e => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="Ask about test design, locators, failures… (Enter to send)"
+            rows={2}
+            className="flex-1 resize-none text-sm"
+            disabled={sending || isStreaming}
+          />
+          <Button
+            onClick={sendMessage}
+            disabled={!input.trim() || sending || isStreaming}
+            className="self-end bg-primary text-primary-foreground"
+            size="sm"
+          >
+            {sending || isStreaming ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 

@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import io from 'socket.io-client';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { motion } from '@/components/ui/motion';
 import { useToast } from '@/hooks/use-toast';
@@ -191,6 +192,7 @@ const AIWorkflowGeneration: React.FC<AIWorkflowGenerationProps> = ({ onBack }) =
   const { toast } = useToast();
 
   const [stages, setStages] = useState<WorkflowStage[]>(getDefaultWorkflowStages());
+  const [pendingCheckpoint, setPendingCheckpoint] = useState<any>(null);
   const [projectName, setProjectName] = useState('');
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -269,6 +271,30 @@ const AIWorkflowGeneration: React.FC<AIWorkflowGenerationProps> = ({ onBack }) =
 
   useEffect(() => {
     void loadProjects();
+  }, []);
+
+  // Real-time workflow node updates + human-in-the-loop checkpoint notifications
+  useEffect(() => {
+    const socket = io(buildApiUrl(''), { transports: ['polling'] });
+
+    socket.on('workflow_node_update', (data: { node_id?: string; status?: string }) => {
+      if (data.node_id && data.status) {
+        const statusMap: Record<string, WorkflowStage['status']> = {
+          running: 'active',
+          completed: 'complete',
+          failed: 'error',
+          pending: 'pending',
+        };
+        const mapped = statusMap[data.status] ?? (data.status as WorkflowStage['status']);
+        setStages(prev => prev.map(s => s.id === data.node_id ? { ...s, status: mapped } : s));
+      }
+    });
+
+    socket.on('checkpoint_pending', (checkpoint: any) => {
+      setPendingCheckpoint(checkpoint);
+    });
+
+    return () => { socket.disconnect(); };
   }, []);
 
   useEffect(() => {
@@ -1885,6 +1911,58 @@ const AIWorkflowGeneration: React.FC<AIWorkflowGenerationProps> = ({ onBack }) =
         savedCount={savedCount}
         saveError={saveError}
       />
+
+      {/* Human-in-the-loop Checkpoint Dialog */}
+      {pendingCheckpoint && (
+        <Dialog open={!!pendingCheckpoint} onOpenChange={() => setPendingCheckpoint(null)}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <span className="relative flex h-2.5 w-2.5">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-60" />
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500" />
+                </span>
+                Workflow Paused — Human Review Required
+              </DialogTitle>
+              <DialogDescription>
+                The AI workflow has paused at a checkpoint and requires your decision before continuing.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="rounded-lg border border-border/40 bg-muted/30 p-3 text-sm space-y-1">
+              <p><span className="font-medium">Checkpoint:</span> {pendingCheckpoint.checkpoint_id || 'N/A'}</p>
+              {pendingCheckpoint.description && <p className="text-muted-foreground">{pendingCheckpoint.description}</p>}
+            </div>
+            <DialogFooter className="gap-2">
+              <Button
+                variant="outline"
+                onClick={async () => {
+                  await fetch(buildApiUrl(`/api/workflows/checkpoints/${pendingCheckpoint.checkpoint_id}/decide`), {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ decision: 'reject' }),
+                  });
+                  setPendingCheckpoint(null);
+                  toast({ title: 'Checkpoint rejected', description: 'Workflow was stopped.' });
+                }}
+              >
+                Reject
+              </Button>
+              <Button
+                className="bg-primary text-primary-foreground"
+                onClick={async () => {
+                  await fetch(buildApiUrl(`/api/workflows/checkpoints/${pendingCheckpoint.checkpoint_id}/decide`), {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ decision: 'approve' }),
+                  });
+                  setPendingCheckpoint(null);
+                  toast({ title: 'Checkpoint approved', description: 'Workflow is continuing.' });
+                }}
+              >
+                Approve & Continue
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 };

@@ -748,6 +748,15 @@ def create_execution_blueprint(**deps):
 
             conn.commit()
             conn.close()
+            # Push run status update to all connected clients
+            try:
+                socketio.emit("execution_lab_update", {
+                    "run_id": run_id,
+                    "status": str(run_record.get("status") or ""),
+                    "testcase_name": str(run_record.get("test_case_name") or run_record.get("testcase_name") or ""),
+                })
+            except Exception:
+                pass
         except Exception as exc:
             print(f"[EXECUTION_LAB] Failed to sync queued testcases for {run_id}: {exc}")
 

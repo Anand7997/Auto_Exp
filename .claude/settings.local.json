@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst *)",
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst\\\\new_backend *)",
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst\\\\src *)",
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst\\\\new_backend\\\\ai *)",
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst\\\\src\\\\components *)",
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst\\\\new_backend\\\\ai\\\\workflow_engine *)",
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst\\\\src\\\\components\\\\ai-workflow *)",
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst\\\\src\\\\services *)",
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst\\\\src\\\\hooks *)",
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst\\\\src\\\\components\\\\ui *)",
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst\\\\new_backend\\\\execution *)",
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst\\\\src\\\\pages *)",
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst\\\\new_backend\\\\common *)",
+      "Bash(dir C:\\\\Users\\\\VAnand\\\\Downloads\\\\QA-talyst\\\\new_backend\\\\execution\\\\executors *)"
+    ]
+  }
+}

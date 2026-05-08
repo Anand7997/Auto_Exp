@@ -7,7 +7,11 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Badge } from '@/components/ui/badge';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Progress } from '@/components/ui/progress';
-import { Plus, Edit, Trash2, TestTube, ArrowRight, ArrowLeft, Database, Eye, List, Save, FileText, Download, Search, Filter, X, Layers3, Loader2 } from 'lucide-react';
+import { Plus, Edit, Trash2, TestTube, ArrowRight, ArrowLeft, Database, Eye, List, Save, FileText, Download, Search, Filter, X, Layers3, Loader2, SortAsc, History, Clock } from 'lucide-react';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Checkbox } from '@/components/ui/checkbox';
+import { FullPageSkeleton, TableSkeleton } from '@/components/DashboardSkeleton';
+import EmptyState from '@/components/EmptyState';
 import { useToast } from '@/hooks/use-toast';
 import { buildApiUrl } from '@/config/api';
 import { formatExecutionDate } from '@/lib/utils';
@@ -99,6 +103,42 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
     const [isLoadingSteps, setIsLoadingSteps] = useState(false); // Track when steps are being loaded from DB
     const testStepsGridRef = useRef<TestStepsGridRef>(null);
     const { toast } = useToast();
+    const [historyOpen, setHistoryOpen] = useState(false);
+    const [historyItems, setHistoryItems] = useState<any[]>([]);
+    const [historyLoading, setHistoryLoading] = useState(false);
+
+    const loadHistory = async (tcId: number) => {
+        setHistoryLoading(true);
+        setHistoryOpen(true);
+        try {
+            const res = await fetch(buildApiUrl(`/api/testcases/${tcId}/history`));
+            if (res.ok) {
+                const data = await res.json();
+                setHistoryItems(data.history || []);
+            }
+        } catch { /* ignore */ } finally {
+            setHistoryLoading(false);
+        }
+    };
+
+    const [tcSearchQuery, setTcSearchQuery] = useState('');
+    const [tcSortBy, setTcSortBy] = useState<'name' | 'priority' | 'date'>('date');
+    const [selectedTcIds, setSelectedTcIds] = useState<Set<number>>(new Set());
+
+    const displayedTestCases = React.useMemo(() => {
+        const q = tcSearchQuery.toLowerCase();
+        const filtered = q
+            ? testCases.filter(tc => tc.name.toLowerCase().includes(q) || tc.description?.toLowerCase().includes(q))
+            : testCases;
+        return [...filtered].sort((a, b) => {
+            if (tcSortBy === 'name') return a.name.localeCompare(b.name);
+            if (tcSortBy === 'priority') {
+                const order: Record<string, number> = { High: 0, Medium: 1, Low: 2 };
+                return (order[a.priority] ?? 1) - (order[b.priority] ?? 1);
+            }
+            return new Date(b.created_date).getTime() - new Date(a.created_date).getTime();
+        });
+    }, [testCases, tcSearchQuery, tcSortBy]);
 
     // BRD Selection state
     const [brdFiles, setBrdFiles] = useState<BRDFile[]>([]);
@@ -837,6 +877,17 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                             )}
                         </div>
                         <div className="flex flex-wrap justify-end gap-2">
+                            {viewingTestCase?.id && (
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => loadHistory(viewingTestCase.id)}
+                                    className="gap-1.5"
+                                >
+                                    <History className="w-3.5 h-3.5" />
+                                    History
+                                </Button>
+                            )}
                             {!developmentMode && (
                                 <Button
                                     variant="outline"
@@ -1118,7 +1169,51 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
     }
 
     if (showTestSteps) {
-        return renderTestStepsView();
+        return (
+            <>
+                {renderTestStepsView()}
+                <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
+                    <SheetContent className="w-[420px] overflow-y-auto">
+                        <SheetHeader>
+                            <SheetTitle className="flex items-center gap-2">
+                                <History className="h-5 w-5 text-primary" />
+                                Edit History — {viewingTestCase?.name}
+                            </SheetTitle>
+                        </SheetHeader>
+                        <div className="mt-4 space-y-3">
+                            {historyLoading ? (
+                                <div className="py-8 text-center text-sm text-muted-foreground">Loading history…</div>
+                            ) : historyItems.length === 0 ? (
+                                <div className="py-8 text-center text-sm text-muted-foreground">No edits recorded yet.</div>
+                            ) : historyItems.map((row, i) => (
+                                <div key={i} className="rounded-lg border border-border/40 bg-secondary/20 p-3 space-y-1">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-semibold text-foreground">{row.field_changed || 'test_steps'}</span>
+                                        <span className="text-xs text-muted-foreground flex items-center gap-1">
+                                            <Clock className="h-3 w-3" />
+                                            {new Date(row.changed_at).toLocaleString()}
+                                        </span>
+                                    </div>
+                                    {row.changed_by && (
+                                        <p className="text-xs text-muted-foreground">by {row.changed_by}</p>
+                                    )}
+                                    {row.old_value && (
+                                        <div className="mt-1 rounded bg-red-500/5 border border-red-500/20 px-2 py-1 text-xs text-red-700 dark:text-red-300 font-mono line-clamp-2">
+                                            − {row.old_value}
+                                        </div>
+                                    )}
+                                    {row.new_value && (
+                                        <div className="rounded bg-green-500/5 border border-green-500/20 px-2 py-1 text-xs text-green-700 dark:text-green-300 font-mono line-clamp-2">
+                                            + {row.new_value}
+                                        </div>
+                                    )}
+                                </div>
+                            ))}
+                        </div>
+                    </SheetContent>
+                </Sheet>
+            </>
+        );
     }
 
     return (
@@ -1382,77 +1477,118 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                 </CardContent>
             </Card>
 
+            {/* Search & Sort bar */}
+            {!isLoadingTestCases && testCases.length > 0 && (
+                <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1">
+                        <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                        <Input
+                            placeholder="Search test cases…"
+                            value={tcSearchQuery}
+                            onChange={e => setTcSearchQuery(e.target.value)}
+                            className="pl-9 text-sm"
+                        />
+                    </div>
+                    <Select value={tcSortBy} onValueChange={(v) => setTcSortBy(v as 'name' | 'priority' | 'date')}>
+                        <SelectTrigger className="w-40 text-sm">
+                            <SortAsc className="h-3.5 w-3.5 mr-1.5 text-muted-foreground" />
+                            <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                            <SelectItem value="date">Newest First</SelectItem>
+                            <SelectItem value="name">Name A→Z</SelectItem>
+                            <SelectItem value="priority">Priority</SelectItem>
+                        </SelectContent>
+                    </Select>
+                    {selectedTcIds.size > 0 && (
+                        <Button size="sm" variant="destructive" className="gap-1.5" onClick={() => {
+                            toast({ title: `${selectedTcIds.size} selected`, description: 'Bulk delete not yet implemented' });
+                        }}>
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Delete ({selectedTcIds.size})
+                        </Button>
+                    )}
+                </div>
+            )}
+
             {/* Test Cases Grid */}
             {isLoadingTestCases ? (
-                <div className="text-center py-12">
-                    <div className="w-16 h-16 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-4 animate-spin">
-                        <div className="w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full"></div>
-                    </div>
-                    <h3 className="text-lg font-semibold text-gray-700 mb-2">Loading Test Cases...</h3>
-                    <p className="text-gray-500 mb-4">
-                        Fetching test cases from all suite types using optimized bulk query
-                    </p>
-                </div>
+                <TableSkeleton rows={5} />
             ) : testCases.length === 0 ? (
-                <div className="text-center py-12">
-                    <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                        <TestTube className="w-8 h-8 text-gray-400" />
-                    </div>
-                    <h3 className="text-lg font-semibold text-gray-700 mb-2">No Test Cases</h3>
-                    <p className="text-gray-500 mb-4">
-                        {readOnlyMode 
-                            ? "No test cases are available for this module."
-                            : "Start by creating your first test case using the button above"
-                        }
-                    </p>
-                </div>
+                <EmptyState
+                    icon={TestTube}
+                    title="No test cases yet"
+                    description={readOnlyMode ? 'No test cases are available for this module.' : 'Create your first test case using the button above.'}
+                />
+            ) : displayedTestCases.length === 0 ? (
+                <EmptyState icon={Search} title="No results" description={`No test cases match "${tcSearchQuery}"`} compact />
             ) : (
-                <div className="w-full min-w-0 overflow-x-auto rounded-lg border border-gray-200">
+                <div className="w-full min-w-0 overflow-x-auto rounded-lg border border-border/40">
                     <table className="min-w-max w-full border-collapse">
                         <thead>
-                            <tr className="bg-gray-50">
-                                <th className="border border-gray-200 px-4 py-3 text-left text-sm font-medium text-gray-700 min-w-[200px]">
+                            <tr className="bg-muted/40">
+                                <th className="border border-border/30 px-3 py-3 w-10">
+                                    <Checkbox
+                                        checked={selectedTcIds.size === displayedTestCases.length && displayedTestCases.length > 0}
+                                        onCheckedChange={(checked) => {
+                                            setSelectedTcIds(checked ? new Set(displayedTestCases.map(tc => tc.id)) : new Set());
+                                        }}
+                                    />
+                                </th>
+                                <th className="border border-border/30 px-4 py-3 text-left text-sm font-medium text-foreground min-w-[200px]">
                                     Test Case Name
                                 </th>
-                                <th className="border border-gray-200 px-4 py-3 text-left text-sm font-medium text-gray-700 min-w-[300px]">
+                                <th className="border border-border/30 px-4 py-3 text-left text-sm font-medium text-foreground min-w-[300px]">
                                     Description
                                 </th>
-                                <th className="border border-gray-200 px-4 py-3 text-left text-sm font-medium text-gray-700 w-40">
+                                <th className="border border-border/30 px-4 py-3 text-left text-sm font-medium text-foreground w-40">
                                     Test Case ID
                                 </th>
-                                <th className="border border-gray-200 px-4 py-3 text-left text-sm font-medium text-gray-700 w-24">
+                                <th className="border border-border/30 px-4 py-3 text-left text-sm font-medium text-foreground w-24">
                                     Priority
                                 </th>
-                                <th className="border border-gray-200 px-4 py-3 text-left text-sm font-medium text-gray-700 w-24">
+                                <th className="border border-border/30 px-4 py-3 text-left text-sm font-medium text-foreground w-24">
                                     Status
                                 </th>
-                                <th className="border border-gray-200 px-4 py-3 text-left text-sm font-medium text-gray-700 w-32">
+                                <th className="border border-border/30 px-4 py-3 text-left text-sm font-medium text-foreground w-32">
                                     Created Date
                                 </th>
-                                <th className="border border-gray-200 px-4 py-3 text-center text-sm font-medium text-gray-700 w-40">
+                                <th className="border border-border/30 px-4 py-3 text-center text-sm font-medium text-foreground w-40">
                                     Actions
                                 </th>
                             </tr>
                         </thead>
                         <tbody>
-                            {testCases.map((testCase) => (
-                                <tr 
+                            {displayedTestCases.map((testCase) => (
+                                <tr
                                     key={testCase.id}
-                                    className={`
-                                        cursor-pointer transition-all duration-200 hover:bg-gray-50
-                                        ${selectedTestCase?.id === testCase.id
-                                            ? 'bg-blue-50 border-blue-200'
+                                    className={`cursor-pointer transition-all duration-200 ${
+                                        selectedTestCase?.id === testCase.id
+                                            ? 'bg-primary/5 border-primary/20'
                                             : highlightTestCase === testCase.name
-                                            ? 'bg-green-50 border-green-200'
-                                            : 'hover:bg-gray-50'
-                                        }
-                                    `}
+                                            ? 'bg-green-50 dark:bg-green-950/20'
+                                            : 'hover:bg-muted/30'
+                                    }`}
                                     onClick={() => handleTestCaseSelect(testCase)}
                                 >
+                                    {/* Checkbox */}
+                                    <td className="border border-border/30 px-3 py-3" onClick={e => e.stopPropagation()}>
+                                        <Checkbox
+                                            checked={selectedTcIds.has(testCase.id)}
+                                            onCheckedChange={(checked) => {
+                                                setSelectedTcIds(prev => {
+                                                    const next = new Set(prev);
+                                                    checked ? next.add(testCase.id) : next.delete(testCase.id);
+                                                    return next;
+                                                });
+                                            }}
+                                        />
+                                    </td>
+
                                     {/* Test Case Name */}
-                                    <td className="border border-gray-200 px-4 py-3">
+                                    <td className="border border-border/30 px-4 py-3">
                                         <div className="flex items-center space-x-2">
-                                            <span className="font-medium text-gray-900">{testCase.name}</span>
+                                            <span className="font-medium text-foreground">{testCase.name}</span>
                                             {highlightTestCase === testCase.name && (
                                                 <Badge className="bg-green-500 text-white animate-pulse text-xs">
                                                     ✨ Recently Synced
@@ -1462,8 +1598,8 @@ const TestCaseDashboard: React.FC<TestCaseDashboardProps> = ({
                                     </td>
 
                                     {/* Description */}
-                                    <td className="border border-gray-200 px-4 py-3">
-                                        <p className="text-gray-600 text-sm">{testCase.description}</p>
+                                    <td className="border border-border/30 px-4 py-3">
+                                        <p className="text-muted-foreground text-sm">{testCase.description}</p>
                                     </td>
 
                                     {/* Test Case ID */}

@@ -1314,23 +1314,48 @@ const RequirementsAnalysisDashboard: React.FC<RequirementsAnalysisDashboardProps
                 )}
 
                 {analyzingBrdId !== null && (
-                  <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-4">
-                    <div className="mb-3 flex items-center justify-between gap-4">
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">Analyzing BRD</p>
-                        <p className="truncate text-xs text-emerald-700/80 dark:text-emerald-300/80">{feasibilityProgressMessage}</p>
-                      </div>
-                      <span className="text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
-                        {feasibilityProgress}%
+                  <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-5 space-y-4">
+                    <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                      <span className="relative flex h-2.5 w-2.5">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
+                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
                       </span>
+                      AI Analysis in Progress
+                    </p>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {([
+                        { label: 'Reading BRD', threshold: 0 },
+                        { label: 'Extracting Signals', threshold: 15 },
+                        { label: 'Scoring Requirements', threshold: 35 },
+                        { label: 'Building Report', threshold: 65 },
+                        { label: 'Finalizing', threshold: 90 },
+                      ] as { label: string; threshold: number }[]).map((stage, i, arr) => {
+                        const active = feasibilityProgress >= stage.threshold && feasibilityProgress < (arr[i + 1]?.threshold ?? 101);
+                        const done = feasibilityProgress >= (arr[i + 1]?.threshold ?? 101);
+                        return (
+                          <React.Fragment key={stage.label}>
+                            <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium transition-all ${
+                              active ? 'bg-emerald-600 text-white shadow-sm animate-pulse' :
+                              done ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' :
+                              'bg-secondary/40 text-muted-foreground'
+                            }`}>
+                              {done && <span>✓</span>}
+                              {stage.label}
+                            </div>
+                            {i < arr.length - 1 && (
+                              <span className={`text-xs ${done ? 'text-emerald-500' : 'text-muted-foreground/40'}`}>→</span>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </div>
-                    <div className="h-2 overflow-hidden rounded-full bg-emerald-950/10 dark:bg-emerald-950/40">
+                    <div className="h-1.5 overflow-hidden rounded-full bg-emerald-950/10 dark:bg-emerald-950/40">
                       <div
                         className="h-full rounded-full bg-emerald-600 transition-all duration-700 ease-out"
                         style={{ width: `${feasibilityProgress}%` }}
                       />
                     </div>
-                    <p className="mt-2 text-xs text-muted-foreground">Most BRDs finish in 30-90 seconds. Larger files can take longer.</p>
+                    <p className="text-xs text-muted-foreground">{feasibilityProgressMessage || 'Preparing analysis…'}</p>
                   </div>
                 )}
 

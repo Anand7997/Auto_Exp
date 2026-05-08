@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -44,6 +44,9 @@ import ExecutionDebugger from './ExecutionDebugger';
 import { MaintenanceDashboard } from './MaintenanceDashboard';
 import { useAuthorization } from '@/hooks/useAuthorization';
 import { getStoredUser } from '@/auth/session';
+import CommandPalette from './CommandPalette';
+import BreadcrumbNav, { type BreadcrumbSegment } from './BreadcrumbNav';
+import KeyboardShortcutsPanel from './KeyboardShortcutsPanel';
 
 
 interface User {
@@ -76,6 +79,8 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
   const [activeTab, setActiveTab] = useState<TabType>('Home');
   const [navigationData, setNavigationData] = useState<any>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   // Authorization checks for each function
   const adminUsersAuth = useAuthorization('admin_users');
@@ -96,6 +101,40 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
       setCurrentUser(storedUser);
     }
   }, []);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+        e.preventDefault();
+        setCommandOpen((prev) => !prev);
+      }
+      if (e.shiftKey && e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  const TAB_LABELS: Record<TabType, string> = {
+    'Home': 'Home',
+    'auth': 'Access Control',
+    'requirements': 'Requirements & Feasibility',
+    'planning': 'Automation Planning',
+    'development': 'Automation Development',
+    'artificial-intelligence': 'Artificial Intelligence',
+    'ai-workflow': 'AI Workflow',
+    'execution': 'Test Lab',
+    'debugging': 'Execution Debugger',
+    'reporting': 'Reporting',
+    'maintenance': 'Maintenance',
+  };
+
+  const breadcrumbs: BreadcrumbSegment[] = activeTab === 'Home'
+    ? []
+    : [{ label: TAB_LABELS[activeTab] }];
 
   // Listen for navigation events from development dashboard
   React.useEffect(() => {
@@ -513,7 +552,25 @@ const MainDashboard: React.FC<MainDashboardProps> = ({ onFunctionSelect }) => {
 
   return (
     <div className="min-h-screen">
+      <CommandPalette
+        open={commandOpen}
+        onOpenChange={setCommandOpen}
+        onNavigate={(id) => setActiveTab(id as TabType)}
+      />
+      <KeyboardShortcutsPanel open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       <div className="container mx-auto px-4 sm:px-6 py-6">
+        {/* Breadcrumb */}
+        {breadcrumbs.length > 0 && (
+          <div className="mb-3 px-1">
+            <BreadcrumbNav
+              segments={[
+                { label: 'Home', onClick: () => setActiveTab('Home') },
+                ...breadcrumbs,
+              ]}
+            />
+          </div>
+        )}
+
         {/* Top Navigation Tabs */}
         <motion.div
           className="mb-6"

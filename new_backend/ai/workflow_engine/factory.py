@@ -31,6 +31,40 @@ from ai.workflow_engine.security.guardrails import SecurityManager
 
 logger = logging.getLogger(__name__)
 
+
+def _make_event_callback():
+    """Build a workflow event callback that emits socket events."""
+    try:
+        from extensions import socketio
+
+        def _callback(event: dict[str, Any]) -> None:
+            try:
+                socketio.emit("workflow_node_update", event)
+            except Exception:
+                pass
+
+        return _callback
+    except Exception:
+        return None
+
+
+def _make_notification_callback():
+    """Build a checkpoint notification callback that emits socket events."""
+    try:
+        from extensions import socketio
+
+        def _notify(checkpoint: Any) -> None:
+            try:
+                payload = checkpoint.to_dict() if hasattr(checkpoint, "to_dict") else {"checkpoint_id": str(checkpoint)}
+                socketio.emit("checkpoint_pending", payload)
+            except Exception:
+                pass
+
+        return _notify
+    except Exception:
+        return None
+
+
 # Singleton instance
 _engine_instance: WorkflowEngine | None = None
 _monitor_instance: WorkflowMonitor | None = None
@@ -80,6 +114,12 @@ def create_workflow_engine(
 
     if _engine_instance is not None and not force_new:
         return _engine_instance
+
+    # Inject socket-based callbacks if none provided
+    if event_callback is None:
+        event_callback = _make_event_callback()
+    if notification_callback is None:
+        notification_callback = _make_notification_callback()
 
     # 1. Create subsystems
     _learning_instance = AdaptiveLearningEngine()

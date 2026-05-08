@@ -23,7 +23,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 
 from ai.ai_authoring_service import _normalize_generated_steps, _summarize_page_object_catalog
-from ai.service import AIServiceError, generate_test_value
+from ai.service import AIServiceError, create_chat_completion, create_streaming_completion, generate_test_value
 from common.auth_context import get_current_user, get_current_user_email, is_preflight_request
 from common.db import insert_teststep
 from reporting.traceability_service import record_requirement_traceability_links
@@ -1009,5 +1009,93 @@ def create_ai_blueprint(**deps):
         except Exception as e:
             print(f"[ERROR] AI test value generation failed: {str(e)}")
             return jsonify({'error': str(e)}), 500
+
+    @bp.route('/api/ai/stream-generate', methods=['POST'])
+    def stream_generate():
+        """Stream AI response tokens via Server-Sent Events (SSE)."""
+        if is_preflight_request():
+            return Response(status=204)
+
+        data = request.get_json(silent=True) or {}
+        system_prompt = str(data.get('system_prompt') or '').strip()
+        user_prompt = str(data.get('user_prompt') or '').strip()
+        max_tokens = int(data.get('max_tokens') or 4000)
+        temperature = float(data.get('temperature') or 0.3)
+        selected_model = data.get('selected_model') or None
+
+        if not system_prompt or not user_prompt:
+            return jsonify({'error': 'system_prompt and user_prompt are required'}), 400
+
+        def generate():
+            try:
+                yield from create_streaming_completion(
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    selected_model=selected_model,
+                )
+            except AIServiceError as exc:
+                import json as _json
+                yield f"data: {_json.dumps({'error': str(exc)})}\n\n"
+            except Exception as exc:
+                import json as _json
+                yield f"data: {_json.dumps({'error': str(exc)})}\n\n"
+
+        from flask import stream_with_context
+        return Response(
+            stream_with_context(generate()),
+            mimetype='text/event-stream',
+            headers={
+                'Cache-Control': 'no-cache',
+                'X-Accel-Buffering': 'no',
+            },
+        )
+
+    @bp.route('/api/ai/chat', methods=['POST'])
+    def ai_chat():
+        """Multi-turn AI conversation with per-session memory."""
+        if is_preflight_request():
+            return jsonify({}), 204
+
+        data = request.get_json(silent=True) or {}
+        user_message = str(data.get('message') or '').strip()
+        session_id = str(data.get('session_id') or 'default').strip()
+        context = str(data.get('context') or '').strip()
+
+        if not user_message:
+            return jsonify({'error': 'message is required'}), 400
+
+        try:
+            from ai.workflow_engine.factory import get_memory_manager
+            memory = get_memory_manager()
+            memory.add_to_conversation(session_id, role='user', content=user_message)
+            history = memory.get_conversation_history(session_id, max_messages=10)
+
+            messages_text = '\n'.join(
+                f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content']}"
+                for m in history[:-1]
+            )
+            system_prompt = (
+                "You are a helpful QA automation assistant. You help users design, analyze, and improve test cases. "
+                "Keep answers concise and actionable."
+                + (f"\n\nContext: {context}" if context else "")
+            )
+            user_prompt = (
+                (f"Conversation so far:\n{messages_text}\n\n" if messages_text else "")
+                + f"User: {user_message}"
+            )
+
+            reply = create_chat_completion(
+                system_prompt, user_prompt,
+                max_tokens=1000, temperature=0.5,
+            )
+            memory.add_to_conversation(session_id, role='assistant', content=reply)
+            return jsonify({'reply': reply, 'session_id': session_id})
+
+        except AIServiceError as exc:
+            return jsonify({'error': str(exc)}), 503
+        except Exception as exc:
+            return jsonify({'error': str(exc)}), 500
 
     return bp

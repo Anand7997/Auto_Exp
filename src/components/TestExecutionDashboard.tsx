@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -14,6 +14,7 @@ import { buildApiUrl } from '@/config/api';
 import { getStoredUserEmail } from '@/auth/session';
 import { testSuiteService as TestSuiteService } from '@/services/testSuiteService';
 import { executionLabService, type ExecutionLabOverview } from '@/services/executionLabService';
+import io from 'socket.io-client';
  
 // Removed SuiteType as we're only using created test suites now
  
@@ -220,11 +221,22 @@ const TestExecutionDashboard: React.FC<TestExecutionDashboardProps> = ({ onBack 
     }
 
     loadExecutionLabOverview();
+
+    // Subscribe to real-time execution lab updates via Socket.IO polling.
+    const socket = io(buildApiUrl(''), { transports: ['polling'] });
+    socket.on('execution_lab_update', () => {
+      loadExecutionLabOverview();
+    });
+
+    // Fallback polling every 60s in case WebSocket is unavailable
     const intervalId = window.setInterval(() => {
       loadExecutionLabOverview();
-    }, 15000);
+    }, 60000);
 
-    return () => window.clearInterval(intervalId);
+    return () => {
+      socket.disconnect();
+      window.clearInterval(intervalId);
+    };
   }, [authorized, selectedAgentPool, selectedEnvironmentProfile]);
  
   // Icon mapping function for created test suites

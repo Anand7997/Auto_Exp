@@ -1,10 +1,72 @@
 from __future__ import annotations
 
+import queue
 import re
+import threading
 
 import pyodbc
 
 from config import get_settings
+
+
+class _ConnectionPool:
+    """Thread-safe pyodbc connection pool."""
+
+    def __init__(self, maxsize: int = 10) -> None:
+        self._pool: queue.Queue[pyodbc.Connection] = queue.Queue(maxsize=maxsize)
+        self._lock = threading.Lock()
+        self._maxsize = maxsize
+        self._created = 0
+
+    def _new_connection(self) -> pyodbc.Connection:
+        conn = pyodbc.connect(build_connection_string(), autocommit=True)
+        return conn
+
+    def acquire(self, autocommit: bool = True) -> pyodbc.Connection:
+        try:
+            conn = self._pool.get_nowait()
+            try:
+                conn.cursor().execute("SELECT 1")
+                conn.autocommit = autocommit
+                return conn
+            except Exception:
+                pass
+        except queue.Empty:
+            pass
+        with self._lock:
+            conn = self._new_connection()
+            conn.autocommit = autocommit
+            return conn
+
+    def release(self, conn: pyodbc.Connection) -> None:
+        try:
+            if not self._pool.full():
+                conn.autocommit = True
+                self._pool.put_nowait(conn)
+            else:
+                conn.close()
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+_pool: _ConnectionPool | None = None
+_pool_lock = threading.Lock()
+
+
+def _get_pool() -> _ConnectionPool:
+    global _pool
+    if _pool is None:
+        with _pool_lock:
+            if _pool is None:
+                try:
+                    size = get_settings().database.pool_size
+                except Exception:
+                    size = 10
+                _pool = _ConnectionPool(maxsize=size)
+    return _pool
 
 
 TESTSTEPS_TABLE_NAME = "TestSteps"
@@ -402,6 +464,72 @@ def migrate_dynamic_tables_to_teststeps(*, dry_run: bool = True, replace_existin
     return summary
 
 
+def ensure_audit_log_table(cursor) -> None:
+    """Create AuditLog table if it does not exist."""
+    cursor.execute(
+        """
+        IF NOT EXISTS (
+            SELECT 1 FROM INFORMATION_SCHEMA.TABLES
+            WHERE TABLE_NAME = 'AuditLog'
+        )
+        CREATE TABLE [dbo].[AuditLog] (
+            id         INT IDENTITY PRIMARY KEY,
+            entity_type   NVARCHAR(50) NOT NULL,
+            entity_id     INT NOT NULL,
+            field_changed NVARCHAR(100) NULL,
+            old_value     NVARCHAR(MAX) NULL,
+            new_value     NVARCHAR(MAX) NULL,
+            changed_by    NVARCHAR(255) NULL,
+            changed_at    DATETIME DEFAULT GETUTCDATE()
+        )
+        """
+    )
+
+
+def write_audit_row(
+    cursor,
+    *,
+    entity_type: str,
+    entity_id: int,
+    field_changed: str | None = None,
+    old_value: str | None = None,
+    new_value: str | None = None,
+    changed_by: str | None = None,
+) -> None:
+    """Insert one audit row.  Silently ignores errors so writes never block requests."""
+    try:
+        ensure_audit_log_table(cursor)
+        cursor.execute(
+            """
+            INSERT INTO [dbo].[AuditLog]
+                (entity_type, entity_id, field_changed, old_value, new_value, changed_by)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (entity_type, int(entity_id), field_changed, old_value, new_value, changed_by),
+        )
+    except Exception:
+        pass
+
+
+def fetch_audit_log(cursor, *, entity_type: str, entity_id: int, limit: int = 50) -> list[dict]:
+    """Return recent audit rows for an entity."""
+    try:
+        ensure_audit_log_table(cursor)
+        cursor.execute(
+            """
+            SELECT TOP (?) id, entity_type, entity_id, field_changed, old_value, new_value, changed_by, changed_at
+            FROM [dbo].[AuditLog]
+            WHERE entity_type = ? AND entity_id = ?
+            ORDER BY changed_at DESC
+            """,
+            (limit, entity_type, int(entity_id)),
+        )
+        cols = [col[0] for col in cursor.description]
+        return [dict(zip(cols, row)) for row in cursor.fetchall()]
+    except Exception:
+        return []
+
+
 def _odbc_attr(name: str, value: str | int) -> str:
     escaped = str(value).replace("}", "}}")
     return f"{name}={{{escaped}}};"
@@ -424,8 +552,12 @@ def build_connection_string() -> str:
     )
 
 
-def get_db_connection(autocommit: bool = True):
-    return pyodbc.connect(build_connection_string(), autocommit=autocommit)
+def get_db_connection(autocommit: bool = True) -> pyodbc.Connection:
+    return _get_pool().acquire(autocommit=autocommit)
+
+
+def release_db_connection(conn: pyodbc.Connection) -> None:
+    _get_pool().release(conn)
 
 
 def check_db_connection() -> tuple[bool, str | None]:

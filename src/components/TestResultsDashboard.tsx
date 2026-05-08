@@ -84,6 +84,7 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
     const [executionLabRun, setExecutionLabRun] = useState<ExecutionLabRun | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [allureStatus, setAllureStatus] = useState<{available: boolean, report_ready: boolean, report_url?: string}>({available: false, report_ready: false});
+    const [showOnlyFailures, setShowOnlyFailures] = useState(false);
     const isMountedRef = useRef(true);
 
     // Check authorization for reporting function
@@ -158,15 +159,14 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
             const endpoint = selectedTestCase.execution_id 
                 ? `/api/execution-details/${selectedTestCase.execution_id}`
                 : `/api/results/${selectedTestCase.name}`;
-                
+
             const response = await fetch(buildApiUrl(endpoint));
 
             if (response.ok && isMountedRef.current) {
                 const data = await response.json();
-                console.log('Loaded test results:', data);
 
                 let resultsArray = [];
-                
+
                 if (selectedTestCase.execution_id) {
                     // Single execution details
                     resultsArray = [data];
@@ -672,32 +672,63 @@ const TestResultsDashboard: React.FC<TestResultsDashboardProps> = ({
             )}
 
             {/* Detailed Step Results Table */}
-            <Card className="bg-white backdrop-blur-sm border-gray-200">
+            <Card className="glass-card border-border/30">
                 <CardHeader>
-                    <CardTitle className="text-gray-900">Detailed Step Results</CardTitle>
-                    <p className="text-gray-600 text-sm">Step-by-step execution details from latest test run</p>
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <div>
+                            <CardTitle className="text-foreground">Detailed Step Results</CardTitle>
+                            <p className="text-muted-foreground text-sm mt-0.5">Step-by-step execution from latest test run</p>
+                        </div>
+                        {testResults.length > 0 && testResults[0].step_results?.length > 0 && (
+                            <div className="flex flex-col gap-2">
+                                {/* Step timeline */}
+                                <div className="flex items-center gap-0.5" title="Step pass/fail timeline">
+                                    {testResults[0].step_results.map((step, i) => (
+                                        <div
+                                            key={i}
+                                            title={`Step ${step.step_no}: ${step.status}`}
+                                            className={`h-2 w-2 rounded-full ${step.status === 'PASS' ? 'bg-[hsl(var(--chart-success))]' : 'bg-[hsl(var(--chart-danger))]'}`}
+                                        />
+                                    ))}
+                                </div>
+                                {/* Show failures toggle */}
+                                <button
+                                    onClick={() => setShowOnlyFailures(v => !v)}
+                                    className={`text-xs rounded-full px-2.5 py-1 font-medium border transition-all ${
+                                        showOnlyFailures
+                                            ? 'bg-[hsl(var(--chart-danger))]/10 border-[hsl(var(--chart-danger))]/30 text-[hsl(var(--chart-danger))]'
+                                            : 'border-border bg-secondary/30 text-muted-foreground hover:bg-secondary/60'
+                                    }`}
+                                >
+                                    {showOnlyFailures ? 'Showing failures only' : 'Show only failures'}
+                                </button>
+                            </div>
+                        )}
+                    </div>
                 </CardHeader>
                 <CardContent>
                     <div className="overflow-x-auto">
                         <table className="w-full text-sm">
                             <thead>
-                                <tr className="border-b border-gray-200">
-                                    <th className="text-left py-3 px-2 text-gray-600">TC_ID</th>
-                                    <th className="text-left py-3 px-2 text-gray-600">Step_No</th>
-                                    <th className="text-left py-3 px-2 text-gray-600">Test_Step_Description</th>
-                                    <th className="text-left py-3 px-2 text-gray-600">Element_Name</th>
-                                    <th className="text-left py-3 px-2 text-gray-600">Action_Type</th>
-                                    <th className="text-left py-3 px-2 text-gray-600">XPath</th>
-                                    <th className="text-left py-3 px-2 text-gray-600">Values</th>
-                                    <th className="text-left py-3 px-2 text-gray-600">Screenshots</th>
-                                    <th className="text-left py-3 px-2 text-gray-600">Pass/Fail</th>
+                                <tr className="border-b border-border/40 bg-muted/30">
+                                    <th className="text-left py-3 px-2 text-muted-foreground">TC_ID</th>
+                                    <th className="text-left py-3 px-2 text-muted-foreground">Step_No</th>
+                                    <th className="text-left py-3 px-2 text-muted-foreground">Test_Step_Description</th>
+                                    <th className="text-left py-3 px-2 text-muted-foreground">Element_Name</th>
+                                    <th className="text-left py-3 px-2 text-muted-foreground">Action_Type</th>
+                                    <th className="text-left py-3 px-2 text-muted-foreground">XPath</th>
+                                    <th className="text-left py-3 px-2 text-muted-foreground">Values</th>
+                                    <th className="text-left py-3 px-2 text-muted-foreground">Screenshots</th>
+                                    <th className="text-left py-3 px-2 text-muted-foreground">Pass/Fail</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 {testResults.length > 0 && testResults[0].step_results && testResults[0].step_results.length > 0 ? (
-                                    testResults[0].step_results.map((step, index) => (
-                                        <tr key={index} className={`border-b border-gray-100 hover:bg-gray-50 ${
-                                            step.status === 'FAIL' ? 'bg-red-50 border-red-200' : ''
+                                    testResults[0].step_results
+                                        .filter(step => !showOnlyFailures || step.status === 'FAIL')
+                                        .map((step, index) => (
+                                        <tr key={index} className={`border-b border-border/20 hover:bg-muted/20 ${
+                                            step.status === 'FAIL' ? 'bg-[hsl(var(--chart-danger))]/5' : ''
                                         }`}>
                                             <td className="py-3 px-2 text-gray-900">{step.tc_id}</td>
                                             <td className="py-3 px-2 text-gray-900">{step.step_no}</td>
